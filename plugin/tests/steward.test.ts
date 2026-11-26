@@ -15,7 +15,7 @@ import { createSteward, openSteward } from '../server/steward.ts';
 let center: Center;
 let dir: string;
 const request: PluginSessionOpenRequest = { agentId: 'fixture-agent', workspaceId: null, provider: 'claude', cwd: '/work',
-  reason: 'create', purpose: 'interactive', title: '总管', labels: { 'task-manager/role': 'steward' }, metadata: {}, background: false,
+  reason: 'create', purpose: 'interactive', title: 'Steward', labels: { 'task-manager/role': 'steward' }, metadata: {}, background: false,
   tools: [], mcpServers: {}, env: {}, appendSystemPrompt: ['existing'] };
 const create = vi.fn(async (_options: PaseoAgentCreateOptions) => ({ id: 'new-agent' }));
 const deps = { now: () => center.now, newId: (prefix: string) => prefix + '_test' };
@@ -27,13 +27,13 @@ test('Creating a Claude steward sends its restrictions and initial question in t
   const created = await createSteward(create, dir, 'fixture-host', { provider: 'claude', model: 'claude-opus-5-5' }, {});
   expect(created).toEqual({ agentId: 'new-agent', serverId: 'fixture-host' });
   const args = create.mock.calls[0][0];
-  expect(args).toMatchObject({ cwd: join(dir, 'steward'), title: '总管', labels: request.labels, prompt: '看一下现在的全局态势，告诉我最需要注意的事',
+  expect(args).toMatchObject({ cwd: join(dir, 'steward'), title: 'Steward', labels: request.labels, prompt: 'Review my projects and tell me what needs my attention first.',
     config: { provider: 'claude/claude-opus-5-5', options: { disallowedTools: expect.arrayContaining(['Bash', 'Write', 'Edit', 'NotebookEdit']) } } });
   expect(statSync(args.cwd).mode & 0o777).toBe(0o700);
 });
 test('The project question is part of the first message.', async () => {
   await createSteward(create, dir, 'fixture-host', { provider: 'claude', model: 'fixture-model' }, { question: '目前有哪些阻塞？', projectId: 'p_fixture', requestKey: 'submitted-once' });
-  expect(create.mock.calls[0][0]).toMatchObject({ prompt: '目前有哪些阻塞？\n\n项目 ID：p_fixture', idempotencyKey: 'submitted-once' });
+  expect(create.mock.calls[0][0]).toMatchObject({ prompt: '目前有哪些阻塞？\n\nProject ID: p_fixture', idempotencyKey: 'submitted-once' });
 });
 test('The main Claude agent has an exact allowlist for files, coordination and the two board tool namespaces.', async () => {
   await createSteward(create, dir, 'fixture-host', { provider: 'claude', model: 'fixture-model' }, {});
@@ -46,7 +46,7 @@ test('The main Claude agent has an exact allowlist for files, coordination and t
     ...['list_hosts', 'list_workspaces', 'list_agents', 'get_agent_status', 'get_agent_activity', 'send_agent_prompt', 'create_agent'].map(name => 'mcp__paseo__' + name),
     ...['paseo', 'agent-pm'].flatMap(server => boardTools.map(name => 'mcp__' + server + '__' + name))].sort());
 });
-test('An ordinary agent gets no tools or instructions even when it is named 总管.', async () => {
+test('An ordinary agent gets no tools or instructions even when it is named Steward.', async () => {
   const ready = vi.fn(board);
   expect(await openSteward({ ...request, labels: {} }, ready)).toBeUndefined();
   expect(ready).not.toHaveBeenCalled();
@@ -54,12 +54,14 @@ test('An ordinary agent gets no tools or instructions even when it is named 总�
 test('Only the first opening consumes the steward cursor and appends a dated snapshot.', async () => {
   const first = await openSteward(request, board);
   expect(first?.appendSystemPrompt?.[0]).toBe('existing');
-  expect(first?.appendSystemPrompt?.join('\n')).toContain('以下是 ' + center.now.toISOString() + ' 的全局态势快照');
-  expect(first?.appendSystemPrompt?.join('\n')).toContain('回答用户的每个新问题前，先调用 pm_overview 获取最新态势');
+  expect(first?.appendSystemPrompt?.join('\n')).toContain('Portfolio snapshot at ' + center.now.toISOString());
+  expect(first?.appendSystemPrompt?.join('\n')).toContain('Before answering each new question, call pm_overview');
+  expect(first?.appendSystemPrompt?.at(-1)).toContain('Coverage');
+  expect(first?.appendSystemPrompt?.join(' ')).toContain('in English');
   const before = center.db.prepare("SELECT * FROM reader_cursors WHERE reader='steward'").get();
   center.advance(60_000);
   const next = await openSteward({ ...request, reason: 'resume' }, board);
-  expect(next?.appendSystemPrompt?.join('\n')).not.toContain('的全局态势快照');
+  expect(next?.appendSystemPrompt?.join('\n')).not.toContain('Portfolio snapshot at');
   expect(center.db.prepare("SELECT * FROM reader_cursors WHERE reader='steward'").get()).toEqual(before);
 });
 test.each(['create', 'resume', 'refresh'] as const)('A %s opening attaches exactly the ten board tools.', async reason => {
@@ -86,7 +88,7 @@ test.each(['create', 'resume', 'refresh'] as const)('The %s turn tool returns th
     const expected = await direct.handler(args);
     expect(expected.text).toContain('explicit upstream evidence');
     expect(await launch!.tools.find(t => t.name === direct.name)!.execute(args, { paseo: api, signal: new AbortController().signal,
-      agent: { id: request.agentId, workspaceId: null, parentAgentId: null, provider: 'claude', cwd: request.cwd, title: '总管', background: false, metadata: {} } }))
+      agent: { id: request.agentId, workspaceId: null, parentAgentId: null, provider: 'claude', cwd: request.cwd, title: 'Steward', background: false, metadata: {} } }))
       .toEqual(expected);
   } finally { await api.close(); }
 });
@@ -112,7 +114,7 @@ test.each([
 ])('The per-agent pre-tool rule checks the delivery parameters %j.', async (parameters, status) => {
   const run = await runPreToolHook('mcp__paseo__send_agent_prompt', { agentId: 'test-agent', prompt: 'fixture', ...parameters });
   expect(run.status).toBe(status);
-  if (status === 2) expect(run.stderr).toContain('排队');
+  if (status === 2) expect(run.stderr).toContain('queue');
 });
 
 test.each([
@@ -125,7 +127,7 @@ test.each([
   const run = await runPreToolHook('mcp__paseo__create_agent', { provider: 'claude/model', title: 'fixture', initialPrompt: 'Continue',
     labels: {}, workspaceId: 'workspace', serverId: 'fixture-host', background: false, notifyOnFinish: false, ...parameters });
   expect(run.status).toBe(status);
-  if (status === 2) expect(run.stderr).toContain('默认模式');
+  if (status === 2) expect(run.stderr).toContain('default mode');
 });
 test('Default mode preapproves reads and asks for both coordination actions.', async () => {
   await createSteward(create, dir, 'fixture-host', { provider: 'claude', model: 'fixture-model' }, {});

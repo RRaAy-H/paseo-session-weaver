@@ -44,7 +44,7 @@ beforeEach(async () => {
 afterEach(() => { feed.stop(); center.close(); });
 
 test('The board preserves overview order and the panel reader’s change window.', async () => {
-  expect((await call('overview')).value.overview).toEqual(readOverview(center.db, center.now, 'panel', sources));
+  expect((await call('overview')).value.overview).toEqual(readOverview(center.db, center.now, 'panel', sources, 'en'));
 });
 
 test('Reading the sidebar leaves the main screen’s unread changes available.', async () => {

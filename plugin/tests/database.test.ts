@@ -53,7 +53,7 @@ test('A missing recorded database requires confirmation before creating a replac
   openPluginDatabase(paths, cfg.dbPath, false).close();
   const before = record();
   renameSync(cfg.dbPath, cfg.dbPath + '.moved');
-  expect(() => openPluginDatabase(paths, cfg.dbPath, false)).toThrow(/不存在/);
+  expect(() => openPluginDatabase(paths, cfg.dbPath, false)).toThrow(/missing/);
   expect(existsSync(cfg.dbPath)).toBe(false);
   openPluginDatabase(paths, cfg.dbPath, true).close();
   expect(record().id).not.toBe(before.id);

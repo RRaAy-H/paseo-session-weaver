@@ -11,7 +11,7 @@ import type { OverviewSources } from '../../src/mcp/context-tools.ts';
 import { readTools } from '../../src/mcp/read-tools.ts';
 import type { StewardModel } from '../../src/shared/model-settings.ts';
 
-const role = '你是用户所有项目的总管，负责回答进展问题，并在用户要求时协调其他 agent。开始时附上的"全局态势"是当时的快照。快照可能已过时，回答用户的每个新问题前，先调用 pm_overview 获取最新态势，再按地址下钻核实，结论后面写上依据的地址。需要让其他 agent 做事时，用 Paseo 的工具（列出 agent、给 agent 发消息、创建 agent），发之前先告诉用户你打算发什么。你不能执行命令，也不能改文件。需要记入看板的结论用 pm_report 上报。';
+const role = 'You are the project steward. Answer progress questions in English and coordinate agents when the user requests it. The initial snapshot is dated. Before answering each new question, call pm_overview, verify details at their source addresses, and cite those addresses. Use the Paseo tools to list, message or create agents. Tell the user what you intend to send before sending it. Do not execute commands or edit files. Use pm_report for conclusions that belong on the board.';
 const label = 'task-manager/role';
 const boardTools = new Set(['pm_overview', 'pm_get_brief', 'pm_get_project', 'pm_timeline', 'pm_search', 'pm_list_sessions',
   'pm_get_session', 'pm_get_turn', 'pm_read_raw', 'pm_report']);
@@ -20,7 +20,8 @@ export async function createSteward(create: (options: PaseoAgentCreateOptions) =
   serverId: string, model: StewardModel, input: { question?: string; projectId?: string; requestKey?: string }): Promise<{ serverId: string; agentId: string }> {
   const cwd = join(stateRoot, 'steward');
   await mkdir(cwd, { recursive: true, mode: 0o700 });
-  const question = input.question?.trim() || '看一下现在的全局态势，告诉我最需要注意的事';
+  const question = input.question?.trim() || (input.projectId
+    ? 'Summarize this project and recommend the next step.' : 'Review my projects and tell me what needs my attention first.');
   const directory = ['list_hosts', 'list_workspaces', 'list_agents', 'get_agent_status', 'get_agent_activity'];
   // Claude's main-agent profile restricts MCP tools as well as built-ins. allowedTools alone only preapproves calls.
   const allowedTools = ['Read', 'Glob', 'Grep', ...directory.map(name => 'mcp__paseo__' + name),
@@ -30,14 +31,14 @@ export async function createSteward(create: (options: PaseoAgentCreateOptions) =
   const checkDelivery = `
     const { tool_input: message } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
     if (Object.hasOwn(message, 'sessionMode') || (Object.hasOwn(message, 'activeTurnBehavior') && message.activeTurnBehavior !== 'queue')) {
-      process.stderr.write('总管只能排队发消息，不能设置 sessionMode，也不能打断或插入对方的回合。');
+      process.stderr.write('Steward can only queue messages. Omit sessionMode and use queued delivery.');
       process.exitCode = 2;
     }
   `;
   const checkCreation = `
     const { tool_input: { settings = {} } } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
     if (Object.hasOwn(settings, 'modeId') || Object.keys(settings.features ?? {}).length > 0) {
-      process.stderr.write('总管只能以默认模式创建 agent，请省略 settings.modeId 并移除 settings.features 中的选项。');
+      process.stderr.write('Steward can only create agents in default mode. Omit settings.modeId and settings.features overrides.');
       process.exitCode = 2;
     }
   `;
@@ -45,13 +46,13 @@ export async function createSteward(create: (options: PaseoAgentCreateOptions) =
   const ask = Object.keys(checks);
   const hooks = { PreToolUse: Object.entries(checks).map(([name, check]) => ({ matcher: '^' + name + '$',
     hooks: [{ type: 'command', command: process.execPath, args: ['-e', check], onFailure: 'block' }] })) };
-  const agent = await create({ cwd, idempotencyKey: input.requestKey, title: '总管', labels: { [label]: 'steward' },
+  const agent = await create({ cwd, idempotencyKey: input.requestKey, title: 'Steward', labels: { [label]: 'steward' },
     config: { provider: model.provider + '/' + model.model, modeId: 'default', options: {
       allowedTools,
       disallowedTools: ['Bash', 'PowerShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent', 'Task', 'REPL'],
-      extraArgs: { agent: profile, settings: JSON.stringify({ disableAllHooks: false, permissions: { ask }, hooks }), agents: JSON.stringify({ [profile]: { description: '项目总管', prompt: '', tools: [...allowedTools, ...ask] } }) },
+      extraArgs: { agent: profile, settings: JSON.stringify({ disableAllHooks: false, permissions: { ask }, hooks }), agents: JSON.stringify({ [profile]: { description: 'Project steward', prompt: '', tools: [...allowedTools, ...ask] } }) },
     } },
-    prompt: input.projectId ? question + '\n\n项目 ID：' + input.projectId : question });
+    prompt: input.projectId ? question + '\n\nProject ID: ' + input.projectId : question });
   return { serverId, agentId: agent.id };
 }
 
@@ -59,12 +60,12 @@ type BoardContext = { db: DatabaseSync; deps: DomainDeps; sources: OverviewSourc
 export async function openSteward(request: PluginSessionOpenRequest, ready: () => BoardContext | Promise<BoardContext>): Promise<PluginSessionOpenRequest | undefined> {
   if (request.provider !== 'claude' || request.labels[label] !== 'steward' || request.purpose !== 'interactive') return;
   const { db, deps, sources } = await ready();
-  const definitions = readTools(db, deps, 'steward', sources).filter(t => boardTools.has(t.name));
+  const definitions = readTools(db, deps, 'steward', sources, 'en').filter(t => boardTools.has(t.name));
   const instructions = [...(request.appendSystemPrompt ?? []), role];
   if (request.reason === 'create') {
     const at = deps.now().toISOString();
     const overview = await definitions.find(t => t.name === 'pm_overview')!.handler({});
-    instructions.push('以下是 ' + at + ' 的全局态势快照\n' + overview.text);
+    instructions.push('Portfolio snapshot at ' + at + '\n' + overview.text);
   }
   return { ...request, env: { ...request.env, ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' },
     appendSystemPrompt: instructions,

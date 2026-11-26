@@ -15,11 +15,11 @@ import type { HostDirectory } from '@getpaseo/client';
 import { centerStatus, importProgress, settings } from '../shared/settings.ts';
 
 const description = [
-  '关闭时，已关闭和已归档的 session 只采集名称、状态、工作目录等信息。',
-  '打开后，两类 session 的历史对话也会进入看板。读取会让 Paseo 从保存的记录加载会话；不会发消息、开始新轮次或产生模型费用。',
-  '已关闭、未归档的 session 会从“已关闭”变为“空闲”。Claude 会加载到 daemon 内存，Codex 会启动常驻进程。',
-  '已归档的 session 保留归档标记。0.17.3 中两种 provider 的运行状态都可变为“空闲”，读取归档历史后均未留下常驻 provider 进程。',
-  '关闭开关会停止后续历史读取，已经入库的内容保留。重启 daemon 会释放加载的会话。',
+  'By default, closed and archived sessions contribute metadata such as their name, status and working directory.',
+  'Enable this to import their conversation history. Paseo loads saved sessions without sending prompts, starting turns or incurring model charges.',
+  'Closed sessions become idle. Claude loads into daemon memory and Codex starts a persistent process.',
+  'Archived sessions keep their archive flag. On 0.17.3 both providers can appear idle after reading archived history, with no persistent provider process.',
+  'Turning this off stops future imports and keeps imported history. Restarting the daemon releases loaded sessions.',
 ].join('\n');
 
 function HistoryProgress({ selected, theme }: { selected: string[]; theme: PluginTheme }) {
@@ -39,16 +39,16 @@ function HistoryProgress({ selected, theme }: { selected: string[]; theme: Plugi
     void poll();
     return () => { active = false; clearTimeout(timer); };
   }, [getProgress]);
-  if (!selected.length) return <SettingsRow label="请选择要导入的机器" />;
+  if (!selected.length) return <SettingsRow label="Select hosts to import" />;
   const sources = result?.sources.filter(s => selected.includes(s.serverId)) ?? [];
   const ready = !error && sources.length === selected.length && sources.every(s => s.ready);
   const completed = sources.reduce((n, s) => n + s.completed, 0);
   const total = sources.reduce((n, s) => n + s.total, 0);
   const percent = total ? Math.floor(100 * completed / total) : ready ? 100 : 0;
-  const hint = error ? '暂时读不到进度，正在重试' : !ready ? '等待读取所选机器的完整目录'
-    : completed === total ? '历史已导入完成，可以关闭此开关' : '按中心确认的进度更新';
-  return <SettingsRow label={`历史导入：${completed} / ${total} 个会话`} hint={hint}>
-    <View accessibilityRole="progressbar" accessibilityLabel="历史导入" accessibilityValue={{ min: 0, max: 100, now: percent }}
+  const hint = error ? 'Progress unavailable. Retrying…' : !ready ? 'Waiting for the selected hosts to finish listing sessions'
+    : completed === total ? 'Import complete. You can turn off history import.' : 'Based on sessions acknowledged by the center';
+  return <SettingsRow label={`History import · ${completed} / ${total} sessions`} hint={hint}>
+    <View accessibilityRole="progressbar" accessibilityLabel="History import" accessibilityValue={{ min: 0, max: 100, now: percent }}
       style={{ width: 100, height: 6, borderRadius: 3, overflow: 'hidden', backgroundColor: theme.colors.surface2 }}>
       <View style={{ width: `${percent}%`, height: 6, backgroundColor: theme.colors.accent }} />
     </View>
@@ -63,7 +63,7 @@ function DatabaseSettings() {
   useEffect(() => {
     let active = true;
     const poll = () => status({}).then(value => { if (active) setState(value); })
-      .catch(() => { if (active) setError('无法读取中心状态'); });
+      .catch(() => { if (active) setError('Could not load center status'); });
     void poll();
     const timer = setInterval(poll, 3000);
     return () => { active = false; clearInterval(timer); };
@@ -71,13 +71,13 @@ function DatabaseSettings() {
   async function recover(action: 'retry' | 'fresh') {
     confirm(false);
     try { setState(await status({ action })); setError(''); }
-    catch { setError('操作未完成，请重试'); }
+    catch { setError('Operation failed. Try again.'); }
   }
-  return <SettingsSection title="中心">
-    <SettingsRow label={state?.running ? '中心已启动' : state?.reason || '读取中心状态中'} hint={state?.configPath} error={error || undefined} />
-    {state?.reason && <SettingsAction label="检查数据库和配置" actionLabel="已找回文件，重试" onPress={() => void recover('retry')} />}
-    {state?.canStartFresh && <SettingsAction label={confirming ? '将创建新库，并更新原库身份记录' : '原库文件不存在'}
-      actionLabel={confirming ? '确认创建新库' : '确认从零开始'} onPress={() => confirming ? void recover('fresh') : confirm(true)} />}
+  return <SettingsSection title="Center">
+    <SettingsRow label={state?.running ? 'Center online' : state?.reason || 'Checking center status…'} hint={state?.configPath} error={error || undefined} />
+    {state?.reason && <SettingsAction label="Check database and configuration" actionLabel="Retry with recovered files" onPress={() => void recover('retry')} />}
+    {state?.canStartFresh && <SettingsAction label={confirming ? 'Create a database and replace the saved identity' : 'Original database missing'}
+      actionLabel={confirming ? 'Confirm new database' : 'Start fresh'} onPress={() => confirming ? void recover('fresh') : confirm(true)} />}
   </SettingsSection>;
 }
 
@@ -97,12 +97,12 @@ function CollectionSettings({ theme }: PluginSurfaceProps) {
     const load = () => Promise.all([api.hosts.list(), progress({})]).then(([h, status]) => {
       if (active) { setHosts(h); setSync(status.lastSync); }
     })
-      .catch(() => { if (active) setError('读取主机列表失败'); });
+      .catch(() => { if (active) setError('Could not load hosts'); });
     void load();
     const timer = setInterval(load, 10_000);
     return () => { active = false; clearInterval(timer); };
   }, [api, progress]);
-  if (prefs.status !== 'ready') return <SettingsRow label={prefs.status === 'loading' ? '读取设置中' : '读取设置失败'} />;
+  if (prefs.status !== 'ready') return <SettingsRow label={prefs.status === 'loading' ? 'Loading settings…' : 'Could not load settings'} />;
   const { selectedHosts, readClosed } = prefs.values;
   const setHostsSelected = (ids: string[]) => void prefs.save({ ...prefs.values, selectedHosts: [...new Set(ids)] }, prefs.revision);
   const known = hosts ? [hosts.self, ...hosts.hosts] : [];
@@ -119,7 +119,7 @@ function CollectionSettings({ theme }: PluginSurfaceProps) {
     if (code) { setError(code); return; }
     setForm(undefined);
     setError('');
-    try { setHosts(await api.hosts.list()); } catch { setError('读取主机列表失败'); }
+    try { setHosts(await api.hosts.list()); } catch { setError('Could not load hosts'); }
   }
   const lastSync = new Map(sync.flatMap(s => s.at ? [[s.serverId, localTime(s.at)] as const] : []));
   const ids = known.flatMap(h => h.serverId ? [h.serverId] : []);
@@ -128,28 +128,28 @@ function CollectionSettings({ theme }: PluginSurfaceProps) {
     <ModelSettings />
     <StorageSettings key={prefs.values.toolLimit} limit={prefs.values.toolLimit} saving={prefs.saving}
       save={toolLimit => void prefs.save({ ...prefs.values, toolLimit }, prefs.revision)} />
-    <SettingsSection title="采集机器">
+    <SettingsSection title="Collection hosts">
       {error && <SettingsRow label={error} />}
-      <SettingsSwitch label="全选" disabled={prefs.saving || !ids.length} value={!!ids.length && ids.every(id => selectedHosts.includes(id))}
+      <SettingsSwitch label="Select all" disabled={prefs.saving || !ids.length} value={!!ids.length && ids.every(id => selectedHosts.includes(id))}
         onValueChange={on => setHostsSelected(on ? ids : [])} />
-      {known.map(h => <SettingsSwitch key={h.serverId ?? ('registrationId' in h ? h.registrationId : h.label)} label={h.label ?? h.serverId ?? '待连接主机'}
-        hint={('status' in h ? ({ online: '在线', offline: '离线', connecting: '连接中', error: '连接异常', disabled: '已禁用' })[h.status] : '本机在线')
-          + ' · 最近同步：' + (lastSync.get(h.serverId ?? '') ?? '尚未同步')}
+      {known.map(h => <SettingsSwitch key={h.serverId ?? ('registrationId' in h ? h.registrationId : h.label)} label={h.label ?? h.serverId ?? 'Pending host'}
+        hint={('status' in h ? ({ online: 'Online', offline: 'Offline', connecting: 'Connecting', error: 'Connection error', disabled: 'Disabled' })[h.status] : 'Local host online')
+          + ' · Last sync: ' + (lastSync.get(h.serverId ?? '') ?? 'Never synced')}
         disabled={!h.serverId || prefs.saving} value={!!h.serverId && selectedHosts.includes(h.serverId)}
         onValueChange={on => { if (h.serverId) setHostsSelected(on ? [...selectedHosts, h.serverId] : selectedHosts.filter(id => id !== h.serverId)); }} />)}
       {appHosts.filter(h => !ids.includes(h.serverId)).map(h =>
-        <SettingsAction key={h.serverId} label={h.label} hint="未接入" actionLabel="接入" onPress={() => openForm(h.label)} />)}
-      <SettingsAction label="其他机器" actionLabel="手填接入" onPress={() => openForm('')} />
+        <SettingsAction key={h.serverId} label={h.label} hint="Unregistered" actionLabel="Connect" onPress={() => openForm(h.label)} />)}
+      <SettingsAction label="Other host" actionLabel="Add manually" onPress={() => openForm('')} />
       {form && <View key={formRevision}>
-        <SettingsInput label="机器名称" initialValue={form.label} onChangeText={label => setForm(value => value && { ...value, label })} />
-        <SettingsInput label="连接地址" hint="填入这台机器 daemon 的地址（主机:端口），或在这台机器上用 paseo daemon pair 生成的配对链接"
+        <SettingsInput label="Host name" initialValue={form.label} onChangeText={label => setForm(value => value && { ...value, label })} />
+        <SettingsInput label="Connection address" hint="Enter the daemon address (host:port) or a pairing link from paseo daemon pair on that host."
           initialValue="" onChangeText={connection => setForm(value => value && { ...value, connection })} />
-        <SettingsAction label="登记这台机器" actionLabel="接入" disabled={adding || !form.connection.trim()} onPress={() => void add()} />
-        <SettingsAction label="放弃登记" actionLabel="取消" disabled={adding} onPress={() => setForm(undefined)} />
+        <SettingsAction label="Register host" actionLabel="Connect" disabled={adding || !form.connection.trim()} onPress={() => void add()} />
+        <SettingsAction label="Discard registration" actionLabel="Cancel" disabled={adding} onPress={() => setForm(undefined)} />
       </View>}
     </SettingsSection>
-    <SettingsSection title="会话内容">
-      <SettingsSwitch label="读取已关闭和已归档 session 的内容" hint={description} disabled={prefs.saving} value={readClosed}
+    <SettingsSection title="Session content">
+      <SettingsSwitch label="Import closed and archived session history" hint={description} disabled={prefs.saving} value={readClosed}
         onValueChange={value => void prefs.save({ ...prefs.values, readClosed: value }, prefs.revision)} />
       {readClosed && <HistoryProgress selected={selectedHosts} theme={theme} />}
       {prefs.saveError && <SettingsRow label={prefs.saveError} />}
@@ -159,20 +159,20 @@ function CollectionSettings({ theme }: PluginSurfaceProps) {
 export default function contribute(client: PluginClientContext) {
   const links = { openScreen: client.openScreen, openSettings: client.openSettings };
   const registrations = [
-    client.addSettingsScreen({ id: 'collection', title: 'agent-pm 采集', icon: 'Database', Component: CollectionSettings }),
-    client.addSidebarHeaderItem({ id: 'board', title: '任务看板', Component: props =>
+    client.addSettingsScreen({ id: 'collection', title: 'Task Manager', icon: 'Database', Component: CollectionSettings }),
+    client.addSidebarHeaderItem({ id: 'board', title: 'Task Manager', Component: props =>
       <BoardSurface surface={{ ...props, ...links }}><BoardSidebar {...props} /></BoardSurface> }),
-    client.addScreen({ id: 'board', title: '任务看板', Component: props =>
+    client.addScreen({ id: 'board', title: 'Task Manager', Component: props =>
       <BoardSurface surface={{ ...props, ...links }}><BoardScreen /></BoardSurface> }),
-    ...([{ id: 'project', title: '项目', Screen: ProjectScreen }, { id: 'session', title: '会话', Screen: SessionScreen },
-      { id: 'turn', title: '回合', Screen: TurnScreen }, { id: 'ask-steward', title: '问总管', Screen: StewardScreen }] as const).map(({ id, title, Screen }) =>
+    ...([{ id: 'project', title: 'Project', Screen: ProjectScreen }, { id: 'session', title: 'Session', Screen: SessionScreen },
+      { id: 'turn', title: 'Turn', Screen: TurnScreen }, { id: 'ask-steward', title: 'Ask Steward', Screen: StewardScreen }] as const).map(({ id, title, Screen }) =>
       client.addScreen({ id, title, Component: props => <BoardSurface surface={{ ...props, ...links }}>
         <Screen key={JSON.stringify(props.params)} {...props} /></BoardSurface> })),
-    client.addWorkspacePanel({ id: 'project-brief', title: '项目简报', icon: 'ListTodo', Component: props =>
+    client.addWorkspacePanel({ id: 'project-brief', title: 'Project Brief', icon: 'ListTodo', Component: props =>
       <BoardSurface surface={{ ...props, ...links }}><WorkspacePanel {...props} /></BoardSurface> }),
-    client.addCommandCenterItem({ id: 'ask-steward', title: '问总管', context: 'global', icon: 'MessageCircle',
+    client.addCommandCenterItem({ id: 'ask-steward', title: 'Ask Steward', context: 'global', icon: 'MessageCircle',
       onSelect: ({ openScreen }) => openScreen({ screenId: 'ask-steward' }) }),
-    client.addCommandCenterItem({ id: 'open-board', title: '打开任务看板', context: 'global', icon: 'Columns3',
+    client.addCommandCenterItem({ id: 'open-board', title: 'Open Task Manager', context: 'global', icon: 'Columns3',
       onSelect: ({ openScreen }) => openScreen({ screenId: 'board' }) }),
   ];
   return async () => { for (const remove of registrations.reverse()) await remove(); };

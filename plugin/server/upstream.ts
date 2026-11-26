@@ -7,22 +7,22 @@ import { isLoaded, type PaseoSdk, type TimelineCursor } from './collector/sdk.ts
 type Reader = Pick<PaseoSdk, 'fetchAgent' | 'fetchTimeline' | 'close'>;
 export function upstreamReader(open: (id: string) => Promise<Reader>, selected: (id: string) => boolean, readClosed: () => boolean): Upstream {
   return async (pointer: EventPointer, signal) => {
-    const disabled = '这台机器的采集已关闭，在设置里打开后可读取';
+    const disabled = 'Enable collection for this host in settings to read its history.';
     if (!selected(pointer.server_id)) return { reason: disabled };
     let sdk: Reader;
-    try { sdk = await open(pointer.server_id); } catch { return { reason: '机器离线或未连接' }; }
+    try { sdk = await open(pointer.server_id); } catch { return { reason: 'Host offline or disconnected.' }; }
     try {
       let cursor: TimelineCursor | undefined;
       do {
         signal.throwIfAborted();
         if (!selected(pointer.server_id)) return { reason: disabled };
         const agent = await sdk.fetchAgent(pointer.agent_id);
-        if (!agent) return { reason: '找不到这个 agent，可能已删除' };
-        if (!readClosed() && (agent.archivedAt || !isLoaded(agent))) return { reason: '中心已清除这段详情；读取需要重新加载这个 agent' };
+        if (!agent) return { reason: 'Agent unavailable. It may have been deleted.' };
+        if (!readClosed() && (agent.archivedAt || !isLoaded(agent))) return { reason: 'The stored detail expired. Reading it requires reloading this agent.' };
         signal.throwIfAborted();
         if (!selected(pointer.server_id)) return { reason: disabled };
         const page = await sdk.fetchTimeline(pointer.agent_id, { direction: cursor ? 'before' : 'tail', cursor, limit: 100 });
-        if (page.error) return { reason: '会话历史不可用，可能已清理' };
+        if (page.error) return { reason: 'Session history is unavailable. It may have been cleared.' };
         for (const entry of page.entries) {
           if (entry.item.type !== 'tool_call') continue;
           const result = normalizeEntry(entry, page.epoch, new Date());
@@ -35,7 +35,7 @@ export function upstreamReader(open: (id: string) => Promise<Reader>, selected: 
         if (!page.hasOlder || !page.startCursor || (cursor && page.startCursor.epoch === cursor.epoch && page.startCursor.seq >= cursor.seq)) break;
         cursor = page.startCursor;
       } while (true);
-      return { reason: '时间线里找不到这条记录的相同版本' };
+      return { reason: 'The matching record is no longer in the timeline.' };
     } finally {
       await sdk.close();
     }

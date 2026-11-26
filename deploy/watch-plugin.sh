@@ -1,13 +1,14 @@
 #!/bin/sh
 set -eu
-status=$(paseo plugin ls paseo-task-manager --json | node -e '
+failed=$(paseo plugin ls --json | node -e '
 let input = "";
 process.stdin.on("data", part => { input += part; });
 process.stdin.on("end", () => {
   const list = JSON.parse(input);
-  process.stdout.write(list.find(plugin => plugin.id === "paseo-task-manager")?.status ?? "");
+  const plugin = list.find(p => ["task-manager", "paseo-task-manager"].includes(p.id) && p.status === "failed");
+  process.stdout.write(plugin?.id ?? "");
 });')
-if [ "$status" = failed ]; then
-  printf '%s\n' 'paseo-task-manager failed, reloading'
-  paseo plugin reload paseo-task-manager >/dev/null
+if [ -n "$failed" ]; then
+  printf '%s\n' "$failed failed, reloading"
+  paseo plugin reload "$failed" >/dev/null
 fi

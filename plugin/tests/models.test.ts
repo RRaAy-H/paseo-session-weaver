@@ -73,7 +73,8 @@ test('Reading settings reports configured credentials, each effective model and 
     { role: 'curate', model: center.settings.models().curate, calls: 0, failures: 0 },
     { role: 'restage', model: center.settings.models().restage, calls: 0, failures: 0 },
   ]);
-  expect(state.model_options).toEqual(center.settings.view().model_options);
+  expect(state.model_options.map(option => option.id)).toEqual(center.settings.view().model_options.map(option => option.id));
+  expect(state.model_options[0].label).toBe('Haiku 5.5');
 });
 
 test('The reported source follows the config token when a previously stored OAuth credential disappears.', () => {

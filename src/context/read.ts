@@ -58,7 +58,7 @@ type Overview = {
   last_event_id: number;
 };
 
-export function readOverview(db: DatabaseSync, now: Date, reader: string, sources?: { config: SourceConfig; startedAt: Date }): Overview {
+export function readOverview(db: DatabaseSync, now: Date, reader: string, sources?: { config: SourceConfig; startedAt: Date }, language: 'en' | 'zh' = 'zh'): Overview {
   const rows = db.prepare('SELECT * FROM ingest_sources ORDER BY source_id').all() as SourceRow[];
   const configured = sources ? configuredSources(db, sources.config) : null;
   const coverage = rows.filter(row => !configured || configured.has(row.source_id)).map(source => ({
@@ -71,7 +71,7 @@ export function readOverview(db: DatabaseSync, now: Date, reader: string, source
   }
   const sessions = listSessions(db, {}, now);
   const links = sessionLinks(db);
-  const pending = listReminders(db, now, sources).map((r) => ({
+  const pending = listReminders(db, now, sources, language).map((r) => ({
     priority: ({ agent_waiting: 0, waiting_you: 2, stalled: 3, unpushed: 3, waiting_external: 4, source_offline: 4 })[r.category],
     reminder_key: r.key as string | null,
     text: r.text,

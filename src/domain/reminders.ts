@@ -45,7 +45,7 @@ export function activeSnoozes(db: DatabaseSync, now: Date): Array<{ key: string;
 }
 
 /** Every reminder that holds now, the ones put off left out, by category order then newest first. */
-export function listReminders(db: DatabaseSync, now: Date, sources?: ReminderSources): Reminder[] {
+export function listReminders(db: DatabaseSync, now: Date, sources?: ReminderSources, language: 'en' | 'zh' = 'zh'): Reminder[] {
   const out: Reminder[] = [];
   const cards = listProjects(db, now, {}).filter((c) => !c.closed);
   const title = new Map(cards.map((c) => [c.id, c.title]));
@@ -71,7 +71,7 @@ export function listReminders(db: DatabaseSync, now: Date, sources?: ReminderSou
       out.push({
         key: `stalled:${c.id}`,
         category: 'stalled',
-        text: `${c.priority} 项目「${c.title}」已经 ${c.dormant_days} 天没有进展`,
+        text: language === 'en' ? `${c.priority} · ${c.title} has had no activity for ${c.dormant_days} days` : `${c.priority} 项目「${c.title}」已经 ${c.dormant_days} 天没有进展`,
         detail: c.current_milestone ? `当前里程碑：${c.current_milestone.title}` : c.open_todos[0] ? `下一步：${c.open_todos[0].title}` : '没有记录下一步',
         project_id: c.id,
         project_title: c.title,
@@ -95,7 +95,7 @@ export function listReminders(db: DatabaseSync, now: Date, sources?: ReminderSou
       out.push({
         key: `session:${s.key}`,
         category: 'agent_waiting',
-        text: `「${s.title || s.short_id}」在等你操作`,
+        text: language === 'en' ? `${s.title || s.short_id} needs your input` : `「${s.title || s.short_id}」在等你操作`,
         detail: [`${s.machine} · ${s.agent_kind} · ${s.short_id}`, attention?.startsWith('permission') ? '等待权限确认' : attention?.startsWith('error') ? '出错停下' : null].filter(Boolean).join(' · '),
         project_id: project?.id ?? null,
         project_title: project?.title ?? null,
@@ -116,7 +116,7 @@ export function listReminders(db: DatabaseSync, now: Date, sources?: ReminderSou
     repos.set(w.root, {
       key: `repo:${w.root}`,
       category: 'unpushed',
-      text: `${w.root.split('/').at(-1)} 的 ${w.branch ?? 'HEAD'} 有 ${w.ahead} 个提交没有推送`,
+      text: language === 'en' ? `${w.root.split('/').at(-1)} · ${w.branch ?? 'HEAD'} has ${w.ahead} unpushed commits` : `${w.root.split('/').at(-1)} 的 ${w.branch ?? 'HEAD'} 有 ${w.ahead} 个提交没有推送`,
       detail: `最新：${head.sha} ${head.subject}`,
       project_id: project?.id ?? null,
       project_title: project ? (title.get(project.id) ?? project.title) : null,
@@ -137,7 +137,7 @@ export function listReminders(db: DatabaseSync, now: Date, sources?: ReminderSou
       if (now.getTime() - Date.parse(since) < SOURCE_REMINDER_AFTER_MS) continue;
       out.push({
         key: `source:${id}`, category: 'source_offline',
-        text: last ? `采集来源 ${id} 已离线` : `采集来源 ${id} 尚未上报`,
+        text: language === 'en' ? `Source ${id} ${last ? 'is offline' : 'has not reported yet'}` : last ? `采集来源 ${id} 已离线` : `采集来源 ${id} 尚未上报`,
         detail: last ? '最后一次收到心跳' : '仍在等待首次心跳',
         project_id: null, project_title: null, session_key: null, short_id: null,
         since, fingerprint: last ?? 'never_reported',

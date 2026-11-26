@@ -19,7 +19,7 @@ export function StorageSettings({ limit, saving, save }: { limit: number; saving
   useEffect(() => {
     let active = true;
     const poll = () => read({}).then(result => { if (active) setUsage(result); })
-      .catch(() => { if (active) setError('无法读取存储用量'); });
+      .catch(() => { if (active) setError('Could not read storage usage'); });
     void poll();
     const timer = setInterval(poll, 5000);
     return () => { active = false; clearInterval(timer); };
@@ -30,21 +30,21 @@ export function StorageSettings({ limit, saving, save }: { limit: number; saving
     setLoading(true);
     try {
       const state = await read({ previewLimit: bytes });
-      if (!state?.preview) { setError('中心尚未就绪，请重试'); return; }
+      if (!state?.preview) { setError('The center is starting. Try again.'); return; }
       if (state.preview.used > bytes) setPreview(state.preview);
       else save(bytes);
-    } catch { setError('无法预估清除量，请重试'); }
+    } catch { setError('Could not estimate cleanup size. Try again.'); }
     finally { setLoading(false); }
   }
 
-  return <SettingsSection title="工具详情存储">
-    <SettingsRow label={usage ? `已用 ${(usage.used / MIB).toFixed(2)} MiB，上限 ${limit / MIB} MiB` : '等待读取用量'}
-      hint={usage ? `最早保留：${usage.oldest ? localTime(usage.oldest) : '无'}${usage.blocked ? '；仍超限，请调高上限' : ''}` : undefined} error={error || undefined} />
-    <SettingsInput label="存储上限（MiB）" initialValue={value} disabled={loading || saving}
+  return <SettingsSection title="Tool detail storage">
+    <SettingsRow label={usage ? `Used ${(usage.used / MIB).toFixed(2)} MiB of ${limit / MIB} MiB` : 'Loading usage…'}
+      hint={usage ? `Oldest retained: ${usage.oldest ? localTime(usage.oldest) : 'None'}${usage.blocked ? '. Increase the limit to cover retained data.' : ''}` : undefined} error={error || undefined} />
+    <SettingsInput label="Storage limit (MiB)" initialValue={value} disabled={loading || saving}
       onChangeText={text => { setValue(text); setPreview(undefined); setError(''); }} />
-    {preview && <SettingsRow label={`预计清除 ${preview.clearBytes} 字节，清除后最早保留：${preview.oldest ? localTime(preview.oldest) : '无'}`} />}
-    <SettingsAction label="修改工具详情上限" actionLabel={preview ? '确认清除并保存' : '应用上限'}
+    {preview && <SettingsRow label={`Estimated cleanup: ${preview.clearBytes} bytes. Oldest remaining: ${preview.oldest ? localTime(preview.oldest) : 'None'}`} />}
+    <SettingsAction label="Update storage limit" actionLabel={preview ? 'Confirm cleanup and save' : 'Apply limit'}
       disabled={!usage || saving || loading || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes === limit} onPress={() => void update()} />
-    {preview && <SettingsAction label="保留当前上限" actionLabel="取消" onPress={() => setPreview(undefined)} />}
+    {preview && <SettingsAction label="Keep current limit" actionLabel="Cancel" onPress={() => setPreview(undefined)} />}
   </SettingsSection>;
 }

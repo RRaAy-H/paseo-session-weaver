@@ -12,10 +12,12 @@ export function manageModels(center: RunningCenter, { change }: RpcInput<typeof 
   const usage = settings.callsLastWeek();
   const { enabled, pause_reason, paused_until } = center.status();
   return {
-    roles: roles.map(({ role, label }) => {
+    roles: roles.map(({ role }) => {
       const recent = usage.find(row => row.role === role);
-      return { role, label, model: models[role], calls: recent?.calls ?? 0, failures: recent?.failures ?? 0 };
+      return { role, label: { digest: 'Session digest', curate: 'Project curator', restage: 'Stage review' }[role], model: models[role], calls: recent?.calls ?? 0, failures: recent?.failures ?? 0 };
     }),
-    steward: settings.stewardModel(), model_options, provider, enabled, pause_reason, paused_until,
+    steward: settings.stewardModel(),
+    model_options: model_options.map(option => ({ ...option, label: option.label.split('（')[0] })),
+    provider, enabled, pause_reason, paused_until,
   };
 }

@@ -27,14 +27,14 @@ test('Retrieving a loaded tool by stable ID returns the full upstream output.', 
 test('Disabling collection prevents even opening a transport for explicit detail reads.', async () => {
   const open = vi.fn(async () => sdk);
   const read = upstreamReader(open, () => false, () => true);
-  expect(await read(pointer, new AbortController().signal)).toEqual({ reason: '这台机器的采集已关闭，在设置里打开后可读取' });
+  expect(await read(pointer, new AbortController().signal)).toEqual({ reason: 'Enable collection for this host in settings to read its history.' });
   expect(open).not.toHaveBeenCalled();
 });
 
 test('A closed agent is never sent a timeline request with history reads disabled.', async () => {
   sdk.setStatus('fixture', 'closed');
   const read = upstreamReader(async () => sdk, () => true, () => false);
-  expect(await read(pointer, new AbortController().signal)).toEqual({ reason: expect.stringContaining('重新加载') });
+  expect(await read(pointer, new AbortController().signal)).toEqual({ reason: expect.stringContaining('reloading') });
   expect(sdk.timelineReads).toEqual([]);
 });
 

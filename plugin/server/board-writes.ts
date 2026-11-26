@@ -31,12 +31,12 @@ export function registerBoardWrites(server: Pick<PluginServerContext, 'handle'>,
   });
   server.handle(boardSnooze, async ({ key, hours }) => {
     const { db, deps, sources } = await ready();
-    if (!snoozeReminder(db, deps.now(), key, hours, sources)) return { status: 'rejected' as const, code: 'not_found', message: '这条提醒已经不存在' };
+    if (!snoozeReminder(db, deps.now(), key, hours, sources)) return { status: 'rejected' as const, code: 'not_found', message: 'This reminder no longer exists.' };
     return { ok: true as const };
   });
   server.handle(boardSync, async () => {
     const sync = requestSync((await ready()).scheduler);
-    if ('error' in sync) return { status: 'rejected' as const, code: sync.error, message: '理解层未启用，无法同步' };
+    if ('error' in sync) return { status: 'rejected' as const, code: sync.error, message: 'Enable analysis to sync.' };
     return sync;
   });
   server.handle(boardPreview, async ({ source, ...selection }) => {
@@ -51,13 +51,13 @@ export function registerBoardWrites(server: Pick<PluginServerContext, 'handle'>,
   });
   server.handle(boardMergePreview, async ({ id }) => {
     const preview = (await ready()).previews.read(id);
-    if (!preview) throw new Error('找不到合并预览');
+    if (!preview) throw new Error('Merge preview not found.');
     return preview;
   });
   server.handle(boardApplyMerge, async ({ id, overwrite_locked }) => {
     const center = await ready();
     const outcome = center.previews.apply(id, overwrite_locked ?? []);
-    if (!outcome) return { status: 'rejected' as const, code: 'not_found', message: '找不到合并预览' };
+    if (!outcome) return { status: 'rejected' as const, code: 'not_found', message: 'Merge preview not found.' };
     return wakeReview(center, outcome);
   });
 }

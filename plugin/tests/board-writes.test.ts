@@ -162,10 +162,10 @@ test('A typed answer executes the same operation as submitting text on the web.'
   expect(plugin.records()).toEqual(web.records());
 });
 
-test('A reminder that already disappeared returns the web refusal reason.', async () => {
+test('A reminder that already disappeared preserves the refusal code and explains it in English.', async () => {
   const snooze = { key: 'unknown', hours: 24 };
   const expected = await web.http('POST', '/reminders/snooze', snooze);
-  expect(await plugin.rpc('snooze', snooze)).toEqual({ status: 'rejected', code: expected.error, message: expected.message });
+  expect(await plugin.rpc('snooze', snooze)).toEqual({ status: 'rejected', code: expected.error, message: 'This reminder no longer exists.' });
 });
 
 test('Both transports wake the project review requested by a structural edit.', async () => {

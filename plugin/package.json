@@ -1,9 +1,9 @@
 {
-  "name": "paseo-task-manager",
+  "name": "task-manager",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "将选中的 Paseo 主机会话同步到 agent-pm 中心。",
+  "description": "Track projects, review blockers and ask Steward about work across your Paseo hosts.",
   "engines": {
     "node": ">=26"
   },

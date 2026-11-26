@@ -1,4 +1,4 @@
-# paseo-task-manager
+# task-manager
 
 插件在中心所在机器的 Paseo daemon 中运行采集、入库、摘要调度、网页和 MCP。远端机器通过本机 daemon 已登记的一跳连接读取。
 
@@ -15,11 +15,11 @@ npm run build:web
 paseo plugin install "$PWD/plugin"
 ```
 
-修改本地代码后重新构建并执行 `paseo plugin reload paseo-task-manager`。安装看门狗时将 plist 内的 `$HOME` 替换为运行账户的实际 home，并确认 launchd 的 PATH 能找到 node 与 paseo。
+修改本地代码后重新构建并执行 `paseo plugin reload task-manager`。旧安装使用原有运行 ID 时，执行 `paseo plugin reload paseo-task-manager`。安装看门狗时将 plist 内的 `$HOME` 替换为运行账户的实际 home，并确认 launchd 的 PATH 能找到 node 与 paseo。
 
 ## 设置与数据
 
-打开 **设置 → 当前中心主机 → Plugins → 任务看板中心**。初始没有选中任何主机。可以逐台勾选或全选，公开 SDK 的 `hosts.client(serverId)` 只走一跳。插件读取目录、会话状态和时间线；消息与工具输入输出遵循原采集器的 64 Ki / 16 Ki 字符单元上限，保留截断信息。采集范围内包括个人事务会话和工具输出，数据在插件进程内入库。插件不给 agent 发消息，不启动对话轮次。中心后续如何调用模型取决于中心配置。
+打开 **设置 → 当前中心主机 → Plugins → task-manager**。初始没有选中任何主机。可以逐台勾选或全选，公开 SDK 的 `hosts.client(serverId)` 只走一跳。插件读取目录、会话状态和时间线；消息与工具输入输出遵循原采集器的 64 Ki / 16 Ki 字符单元上限，保留截断信息。采集范围内包括个人事务会话和工具输出，数据在插件进程内入库。插件不给 agent 发消息，不启动对话轮次。中心后续如何调用模型取决于中心配置。
 
 “读取已关闭和已归档 session 的内容”默认关闭，关闭时仅采这类会话的元数据。开启后设置页显示完成数、总数和导入进度，进度跨插件重载保存。0.17.3 上读取可能把 closed 会话恢复到 idle。未归档 Codex 可启动常驻进程；已归档的 Claude/Codex 保留归档标记，实测读取归档历史后未留下常驻 provider 进程。每页与订阅前复查状态，复查与实际读取之间仍有并发关闭的窗口。
 

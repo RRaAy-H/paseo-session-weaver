@@ -11,7 +11,7 @@ type Link = { id: string; title: string };
 export function LinkEditor({ project, sessionKey, links = [], ignored = false }: {
   project?: BoardDetail; sessionKey?: string; links?: Link[]; ignored?: boolean;
 }): ReactElement {
-  return <Disclosure label={project ? '管理关联会话' : '管理项目关联'}>{close =>
+  return <Disclosure label={project ? 'Manage linked sessions' : 'Manage project links'}>{close =>
     <LinkForm project={project} sessionKey={sessionKey} links={links} ignored={ignored} close={close} />}</Disclosure>;
 }
 function LinkForm({ project, sessionKey, links, ignored, close }: {
@@ -28,19 +28,19 @@ function LinkForm({ project, sessionKey, links, ignored, close }: {
   const isIgnored = sessionKey ? ignored : directory.data && 'value' in directory.data && directory.data.value.find(s => s.key === selected)?.ignored;
   const isLinked = existing.some(link => link.id === selected);
   return <>
-    {project ? <Read query={directory}>{sessions => <Choices label="会话" value={selected} choose={select}
+    {project ? <Read query={directory}>{sessions => <Choices label="Session" value={selected} choose={select}
       choices={sessions.map(s => ({ value: s.key, label: (s.title || s.short_id) + ' · ' + s.machine + ' · ' + s.short_id }))} />}</Read>
-      : <Read query={projects}>{cards => <Choices label="项目" value={selected} choose={id => { select(id); setMilestone(''); }}
+      : <Read query={projects}>{cards => <Choices label="Project" value={selected} choose={id => { select(id); setMilestone(''); }}
         choices={cards.filter(p => p.stage !== 'merged').map(p => ({ value: p.id, label: p.title }))} />}</Read>}
-    {project && selected && !isLinked && <Choices label="关联到里程碑" value={milestone} choose={setMilestone}
-      choices={[{ value: '', label: '整个项目' }, ...project.milestones.map(m => ({ value: m.id, label: m.title }))]} />}
-    <WriteButton label={isLinked ? '取消关联' : '关联'} disabled={!selected} onSaved={close}
-      confirm={isLinked ? '取消所选项目与会话的关联？' : undefined}
+    {project && selected && !isLinked && <Choices label="Link to milestone" value={milestone} choose={setMilestone}
+      choices={[{ value: '', label: 'Entire project' }, ...project.milestones.map(m => ({ value: m.id, label: m.title }))]} />}
+    <WriteButton label={isLinked ? 'Unlink' : 'Link'} disabled={!selected} onSaved={close}
+      confirm={isLinked ? 'Remove the link between this project and session?' : undefined}
       run={() => operate({ op: isLinked ? 'unlink_session' : 'link_session', args: { project: target, session,
         ...(!isLinked && milestone ? { milestone_id: milestone } : {}) } })} />
-    {existing.length > 0 && <><Words tone="muted">已有的关联</Words><View style={row}>{existing.map(link =>
+    {existing.length > 0 && <><Words tone="muted">Existing links</Words><View style={row}>{existing.map(link =>
       <Action key={link.id} label={link.title} onPress={() => select(link.id)} selected={selected === link.id} />)}</View></>}
-    {session && <WriteButton label={isIgnored ? '恢复会话跟踪' : '忽略会话'} confirm={isIgnored ? undefined : '忽略后，中心停止整理这个会话。'} onSaved={close}
+    {session && <WriteButton label={isIgnored ? 'Resume tracking' : 'Ignore session'} confirm={isIgnored ? undefined : 'Stop tracking this session?'} onSaved={close}
       run={() => operate({ op: 'ignore_session', args: { session, ignored: !isIgnored } })} />}
   </>;
 }

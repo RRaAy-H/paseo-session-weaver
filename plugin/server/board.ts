@@ -38,7 +38,7 @@ export function registerBoard(server: Pick<PluginServerContext, 'handle'>, optio
     return { value: await query(center, options.now()) };
   }
   server.handle(boardOverview, ({ markRead }) => read(({ db, sources }, now) => {
-    const overview = readOverview(db, now, 'panel', sources);
+    const overview = readOverview(db, now, 'panel', sources, 'en');
     const sessions = listSessions(db, {}, now);
     const byKey = new Map(sessions.map(session => [session.key, session]));
     const byAddress = new Map(sessions.map(session => ['s:' + session.short_id, session]));
@@ -70,7 +70,7 @@ export function registerBoard(server: Pick<PluginServerContext, 'handle'>, optio
   server.handle(boardSearch, ({ query }) => read(({ db }) => searchContext(db, query, { scope: 'all', limit: 20 })));
   server.handle(boardSession, ({ address, before }) => read(({ db }, now) => {
     const parsed = parseAddress(address);
-    if (parsed.kind !== 'session') throw new ContextAddressError('需要 session 地址');
+    if (parsed.kind !== 'session') throw new ContextAddressError('Expected a session address');
     const session = readSession(db, now, parsed.session, { before });
     const agent = db.prepare(agentObservation).get(session.key) as AgentLocation | undefined;
     const ignored = Boolean(db.prepare('SELECT ignored FROM sessions WHERE key=?').get(session.key)!.ignored);
@@ -78,12 +78,12 @@ export function registerBoard(server: Pick<PluginServerContext, 'handle'>, optio
   }));
   server.handle(boardTurn, ({ address }) => read(({ db }) => {
     const parsed = parseAddress(address);
-    if (parsed.kind !== 'turn') throw new ContextAddressError('需要回合地址');
+    if (parsed.kind !== 'turn') throw new ContextAddressError('Expected a turn address');
     return readTurn(db, parsed.session, parsed.turn);
   }));
   server.handle(boardItem, ({ address, offset }) => read(({ db, sources }) => {
     const parsed = parseAddress(address);
-    if (parsed.kind !== 'item') throw new ContextAddressError('需要回合条目地址');
+    if (parsed.kind !== 'item') throw new ContextAddressError('Expected a turn item address');
     return explicitItem(db, parsed.session, parsed.turn, parsed.item, offset, sources.upstream);
   }));
   server.handle(boardEvidence, ({ ref }) => read(({ db }, now) => {
@@ -106,7 +106,7 @@ export function registerBoard(server: Pick<PluginServerContext, 'handle'>, optio
   server.handle(boardChanges, (_, { push, signal }) => {
     let unsubscribe: (() => void) | undefined;
     const emit = (change: 'ready' | 'events' | 'sessions' | 'questions' | 'status') =>
-      void push(change).catch(error => { if (!signal.aborted) console.error('看板通知失败', error); });
+      void push(change).catch(error => { if (!signal.aborted) console.error('Board notification failed', error); });
     async function connect() {
       const center = await options.center();
       if (signal.aborted || unsubscribe) return;

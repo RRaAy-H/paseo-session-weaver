@@ -42,7 +42,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   let settingsReady = false;
   let storage: ToolStorage | undefined;
   function enforceLimit() {
-    if (settingsReady && !stopped) void storage?.schedule(prefs.toolLimit).catch(err => console.error('工具详情清理失败', String(err)));
+    if (settingsReady && !stopped) void storage?.schedule(prefs.toolLimit).catch(err => console.error('Tool detail cleanup failed', String(err)));
   }
   let stopped = false;
   let pending = false;
@@ -83,7 +83,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     })().catch(err => {
       reason = err instanceof Error ? err.message : String(err);
       canStartFresh = err instanceof DatabaseProblem && err.canStartFresh;
-      console.error('中心未启动', reason);
+      console.error('Center unavailable', reason);
     }).finally(() => { starting = undefined; });
     return starting;
   }
@@ -91,31 +91,31 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   const deps = defaultDeps();
   registerBoardWrites(server, async () => {
     await starting;
-    if (!center || stopped) throw new Error(reason || '中心尚未就绪');
+    if (!center || stopped) throw new Error(reason || 'The center is not ready yet.');
     return { ...center, deps, sources: { config: { ...config, paseoHostSelection }, startedAt } };
   });
   registerBoard(server, {
     center: async () => {
       await starting;
       return center ? { db: center.db, feed: center.feed, sources: { config: { ...config, paseoHostSelection }, startedAt, upstream, toolUsage: () => storage?.status() } }
-        : { reason: reason || '中心尚未就绪' };
+        : { reason: reason || 'The center is not ready yet.' };
     },
     now: () => new Date(),
     whenReady: listen => { centerReady.add(listen); return () => { centerReady.delete(listen); }; },
   });
   const removeStewardHook = server.addHook('agent.open.before', ({ request }) => openSteward(request, async () => {
     await starting;
-    if (!center || stopped) throw new Error(reason || '中心尚未就绪');
+    if (!center || stopped) throw new Error(reason || 'The center is not ready yet.');
     return { db: center.db, deps, sources: { config: { ...config, paseoHostSelection }, startedAt, upstream, toolUsage: () => storage?.status() } };
   }));
   server.handle(askSteward, async input => {
     await starting;
-    if (!center || stopped) throw new Error(reason || '中心尚未就绪');
+    if (!center || stopped) throw new Error(reason || 'The center is not ready yet.');
     await local.connect();
     return createSteward(options => local.agents.create(options), cfg.stateRoot, cfg.daemonServerId, center.settings.stewardModel(), input);
   });
   server.handle(modelSettings, input => {
-    if (!center) throw new Error('中心尚未就绪');
+    if (!center) throw new Error('The center is not ready yet.');
     return manageModels(center, input);
   });
   server.handle(storageState, async ({ previewLimit }) => {

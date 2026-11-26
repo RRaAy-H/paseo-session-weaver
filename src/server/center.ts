@@ -77,7 +77,9 @@ export async function startCenter({ config, configDir, webDir, log, runner, plug
     let scheduler: Scheduler | null = null;
     let mergeLlm: MergeLlm | null = null;
     if (understanding.enabled) {
-      const llm = runner ?? agentSdkRunner({ credential: () => settings.credential() });
+      const run = runner ?? agentSdkRunner({ credential: () => settings.credential() });
+      const llm: LlmRunner = plugin ? call => run({ ...call, system: call.system +
+        '\nWrite new project descriptions, task details, questions, summaries and recommendations in English. Preserve source quotations, project names, identifiers and schema keys.' }) : run;
       const key = config.understanding?.jevKeyFile;
       const decider = key ? jevDecider({ key: readTokenFile(key), baseUrl: process.env.TYPESAFE_BASE_URL,
         model: process.env.TYPESAFE_DEFAULT_MODEL }) : undefined;

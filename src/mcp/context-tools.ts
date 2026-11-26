@@ -126,7 +126,7 @@ export function sessionTools(db: DatabaseSync, deps: DomainDeps, background: boo
   ];
 }
 
-export function contextTools(db: DatabaseSync, deps: DomainDeps, reader: string, sources?: OverviewSources): ToolDef[] {
+export function contextTools(db: DatabaseSync, deps: DomainDeps, reader: string, sources?: OverviewSources, language: 'en' | 'zh' = 'zh'): ToolDef[] {
   return [
     defineTool(
       {
@@ -136,12 +136,24 @@ export function contextTools(db: DatabaseSync, deps: DomainDeps, reader: string,
       },
       () => {
         const now = deps.now();
-        const overview = readOverview(db, now, reader, sources);
+        const overview = readOverview(db, now, reader, sources, language);
         const usage = sources?.toolUsage?.();
         const hosts = sources?.config.paseoHostSelection?.();
         const noneSelected = hosts?.selected.length === 0;
         const unselected = hosts ? hosts.total - hosts.selected.length : 0;
-        const parts = [
+        const english = language === 'en';
+        const parts = english ? [
+          ['Coverage', [
+            ...(noneSelected ? ['Select collection hosts in settings.'] : []),
+            `${overview.undigested} sessions awaiting digests, ${overview.refusals} refused windows`,
+            ...(usage ? [`Tool details: ${formatBytes(usage.used)} of ${formatBytes(usage.limit)}, oldest ${usage.oldest ?? 'none'}${usage.blocked ? ' (over limit after cleanup)' : ''}`] : []),
+            ...overview.sources.map(s => `${s.id} · ${s.state} · ${s.last_sync ?? 'never synced'}`),
+            `${overview.healthySources} healthy sources`,
+          ], 'Open Sources'],
+          ['Inbox', overview.pending.map(p => `${p.since ?? ''} · ${oneLine(p.text).slice(0, 90)} · ${p.ref}`), 'Open Inbox'],
+          ['Running', overview.running.map(s => `${s.machine} · ${s.projects.join(', ') || 'No project'} · Turn ${s.turn ?? '—'} · ${Math.floor((s.age_ms ?? 0) / 1000)}s · ${oneLine(s.user)} · ${s.address}`), 'Use pm_list_sessions'],
+          ['Since last visit', overview.changes.map(c => `${c.stages} stage changes, ${c.decisions} decisions, ${c.completed_todos} tasks completed, ${c.new_blockers} blockers opened, ${c.cleared_blockers} cleared · ${oneLine(c.project_title)} · ${c.project_id}`), 'Use pm_timeline'],
+        ] as const : [
           [
             '盲区',
             [
@@ -173,7 +185,8 @@ export function contextTools(db: DatabaseSync, deps: DomainDeps, reader: string,
         ] as const;
         const text = parts
           .map(([title, lines, more]) => {
-            const footer = title === '盲区' && unselected > 0 ? `\n- 另有 ${unselected} 台机器未打开采集` : '';
+            const footer = (title === 'Coverage' || title === '盲区') && unselected > 0
+              ? english ? `\n- ${unselected} hosts excluded` : `\n- 另有 ${unselected} 台机器未打开采集` : '';
             let section = title;
             let shown = 0;
             for (const line of lines) {
@@ -181,8 +194,8 @@ export function contextTools(db: DatabaseSync, deps: DomainDeps, reader: string,
               section += '\n- ' + line;
               shown++;
             }
-            if (shown < lines.length) section += `\n省略 ${lines.length - shown} 条，${more}`;
-            return lines.length ? section + footer : section + '\n无';
+            if (shown < lines.length) section += english ? `\n${lines.length - shown} more. ${more}.` : `\n省略 ${lines.length - shown} 条，${more}`;
+            return lines.length ? section + footer : section + (english ? '\nNone' : '\n无');
           })
           .join('\n\n');
         markOverviewRead(db, reader, now, overview.last_event_id);

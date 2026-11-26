@@ -41,11 +41,11 @@ export function pluginConfig(paths: Paths) {
     return join(paths.stateRoot, 'task-manager.db');
   } });
   checkStoragePath(config.dbPath, paths.daemonHome);
-  if (config.dbPath === ':memory:') throw new DatabaseProblem('插件需要持久化数据库路径');
-  if (!existsSync(dirname(config.dbPath))) throw new DatabaseProblem('数据库上级目录不存在：' + dirname(config.dbPath));
+  if (config.dbPath === ':memory:') throw new DatabaseProblem('The plugin requires a persistent database path');
+  if (!existsSync(dirname(config.dbPath))) throw new DatabaseProblem('Database directory missing: ' + dirname(config.dbPath));
   const dbDir = existsSync(config.dbPath) ? dirname(realpathSync(config.dbPath)) : realpathSync(dirname(config.dbPath));
   const configDir = realpathSync(dir);
-  if (dbDir === configDir || configDir.startsWith(dbDir + sep)) throw new DatabaseProblem('数据库身份记录必须位于数据库目录之外');
+  if (dbDir === configDir || configDir.startsWith(dbDir + sep)) throw new DatabaseProblem('Store the database identity outside the database directory');
   return config;
 }
 
@@ -55,12 +55,12 @@ export function openPluginDatabase(paths: Paths, path: string, fresh: boolean): 
   const saved = existsSync(file) ? identity.parse(JSON.parse(readFileSync(file, 'utf8'))) : undefined;
   const exists = existsSync(path);
   if (!exists) {
-    if (existsSync(path + '-wal') || existsSync(path + '-shm')) throw new DatabaseProblem('库文件缺失，但仍有 SQLite 辅助文件：' + path);
-    if (saved && !fresh) throw new DatabaseProblem(`数据库不存在：${path}。原库：${saved.path}（${saved.id}）`, true);
+    if (existsSync(path + '-wal') || existsSync(path + '-shm')) throw new DatabaseProblem('Database missing with SQLite sidecar files present: ' + path);
+    if (saved && !fresh) throw new DatabaseProblem(`Database missing: ${path}. Original database: ${saved.path} (${saved.id})`, true);
     closeSync(openSync(path, 'wx', 0o600));
   } else if (saved) {
     const wal = existsSync(path + '-wal');
-    if (wal && !existsSync(path + '-shm')) throw new DatabaseProblem('无法只读核验缺少共享内存文件的 WAL 数据库：' + path);
+    if (wal && !existsSync(path + '-shm')) throw new DatabaseProblem('Cannot verify a WAL database without its shared-memory file: ' + path);
     const uri = pathToFileURL(path).href + (wal ? '?mode=ro' : '?immutable=1');
     const probe = new DatabaseSync(uri, { readOnly: true });
     let actual: SQLOutputValue | undefined;
@@ -72,7 +72,7 @@ export function openPluginDatabase(paths: Paths, path: string, fresh: boolean): 
       probe.close();
     }
     if (actual !== saved.id) throw new DatabaseProblem(
-      `这不是之前那份库，请把它移走或改用其他路径。之前：${saved.path}（${saved.id}）。当前：${path}（${actual ?? '没有库 ID'}）。`);
+      `Database identity mismatch. Move the file or choose another path. Expected: ${saved.path} (${saved.id}). Found: ${path} (${actual ?? 'no database ID'}).`);
   }
   const db = openDb(path);
   try {
