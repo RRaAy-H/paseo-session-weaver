@@ -1,5 +1,6 @@
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const rootRequire = createRequire(resolve('../package.json'));
@@ -11,7 +12,8 @@ const checkout = {
     build.onResolve({ filter: /^zod\/v4$/ }, () => ({ path: 'zod', external: true }));
     build.onResolve({ filter: /^@anthropic-ai\/claude-agent-sdk$/ }, () => ({ path: agentSdk, namespace: 'agent-sdk' }));
     build.onLoad({ filter: /.*/, namespace: 'agent-sdk' }, () => ({
-      contents: `import { createRequire } from 'node:module';
+      contents: `import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
         const sdk = createRequire(${JSON.stringify(resolve('../package.json'))})(${JSON.stringify(agentSdk)});
         export const { query, tool, createSdkMcpServer } = sdk;`,
     }));
@@ -34,5 +36,8 @@ const optionalCheckout = {
 };
 await build({ entryPoints: ['server/plugin.ts'], bundle: true, format: 'esm', platform: 'node', target: 'node26', external, define: { CHECKOUT_WEB_DIR: JSON.stringify(resolve('../dist/web')) }, plugins: [checkout, optionalCheckout],
   outfile: 'server/bundle.mjs' });
-await build({ entryPoints: ['client/plugin.tsx'], bundle: true, format: 'esm', platform: 'browser', jsx: 'automatic',
+// Source archives can be built without a Git checkout.
+const revision = spawnSync('git', ['describe', '--always', '--dirty', '--abbrev=10', '--exclude', '*'], { encoding: 'utf8' });
+await build({ loader: { '.jpg': 'dataurl', '.md': 'text' }, define: { TASK_MANAGER_REVISION: JSON.stringify(revision.status === 0 ? revision.stdout.trim() : null) },
+  entryPoints: ['client/plugin.tsx'], bundle: true, format: 'esm', platform: 'browser', jsx: 'automatic',
   external: [...external, 'react', 'react/jsx-runtime', 'react-native', '@tanstack/react-query'], outfile: 'client/bundle.mjs' });

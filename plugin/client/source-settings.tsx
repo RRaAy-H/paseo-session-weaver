@@ -15,11 +15,11 @@ export function SourceSettings({ hostId }: { hostId: string }) {
   }, onSuccess: () => { void status.refetch(); }, retry: false });
   const data = status.data && 'value' in status.data ? status.data.value : undefined;
   const states: Record<string, string> = { ok: 'Online', offline: 'Offline', never_reported: 'Awaiting first sync', daemon_down: 'Daemon offline' };
-  return <SettingsSection title="Source status">
+  return <SettingsSection title="Sync status">
     {data ? <>
       {data.machines.map(s => <SettingsRow key={s.id} label={s.machine} hint={s.id + ' · ' + (states[s.state] ?? s.state) +
         ' · ' + (s.last_sync ? 'Last sync ' + localTime(s.last_sync) : 'Never synced')} />)}
-      {!data.machines.length && <SettingsRow label="No collection sources yet" hint="Choose a host below to start collecting sessions." />}
+      {!data.machines.length && <SettingsRow label="No collection sources yet" hint="Select a collection host to begin." />}
       <SettingsAction label="Digest coverage" hint={data.overview.undigested + ' waiting · ' + data.overview.refusals + ' refused' +
         (data.excluded ? ' · ' + data.excluded + ' hosts excluded' : '') + (data.contentGaps ? ' · ' + data.contentGaps + ' timeline gaps' : '') + (data.incomplete ? ' · ' + data.incomplete + ' observations pending' : '')}
         actionLabel={refresh.isPending ? 'Requesting…' : 'Sync now'} disabled={refresh.isPending} onPress={() => refresh.mutate()} />

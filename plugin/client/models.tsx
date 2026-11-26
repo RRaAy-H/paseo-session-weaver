@@ -1,3 +1,4 @@
+import { View as LayoutView } from 'react-native';
 import { useEffect, useRef, useState } from 'react';
 import type { RpcInput, RpcOutput } from '@getpaseo/plugin';
 import { useRpc } from '@getpaseo/plugin/client';
@@ -55,11 +56,11 @@ function Account({ provider, saving, save }: { provider: View['provider']; savin
       options={CREDENTIAL_MODES.map(value => ({ value, label: accountNames[value] }))} />
     {mode !== 'login' && <SettingsInput ref={input} key={mode} label={accountNames[mode]} secureTextEntry disabled={saving} onChangeText={text => setEntered(Boolean(text.trim()))}
       hint={suffix ? `Saved, ending in ${suffix}. Leave blank to keep.` : 'Enter the credential to use'} />}
-    <SettingsAction label="Account settings" actionLabel="Save account" disabled={saving || (mode !== 'login' && !suffix && !entered)} onPress={() => void apply()} />
+    <SettingsAction label="Apply account selection" actionLabel="Save account" disabled={saving || (mode !== 'login' && !suffix && !entered)} onPress={() => void apply()} />
   </>;
 }
 
-export function ModelSettings() {
+export function ModelSettings({ wide }: { wide: boolean }) {
   const rpc = useRpc(modelSettings);
   const [state, setState] = useState<View>();
   const [saving, setSaving] = useState(false);
@@ -99,20 +100,24 @@ export function ModelSettings() {
       setSaving(false);
     }
   };
-  return <SettingsSection title="Models">
-    {readFailed && <SettingsRow label="Could not load model settings. Check the center status." />}
-    {!state && !readFailed && <SettingsRow label="Loading model settings…" />}
-    {state && <>
-      <SettingsRow label={!state.enabled ? 'Analysis disabled' : state.paused_until ? 'Analysis paused' : 'Analysis enabled'}
-        hint={state.paused_until ? `Resumes at ${localTime(state.paused_until)}` : undefined} />
-      {state.roles.map(row => <ModelChoice key={row.role + ':' + row.model} label={row.label} model={row.model}
-        hint={`Current: ${row.model} · Calls in the last 7 days: ${row.calls} · Failed: ${row.failures}`}
-        options={state.model_options} saving={saving} save={model => save({ kind: 'model', role: row.role, model })} />)}
-      <ModelChoice key={'steward:' + state.steward.model} label="Steward" model={state.steward.model} options={state.model_options} saving={saving}
-        hint={'Claude · ' + state.steward.model + '. Steward uses the Claude read-only tool profile.'}
-        save={model => save({ kind: 'steward', provider: 'claude', model })} />
+  return <LayoutView style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 16 : 10 }}>
+    {state && <LayoutView style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Account">
       <Account key={state.provider.mode + ':' + state.provider.origin} provider={state.provider} saving={saving} save={save} />
-    </>}
-    {error && <SettingsRow label={error} />}
-  </SettingsSection>;
+    </SettingsSection></LayoutView>}
+    <LayoutView style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Analysis models">
+      {readFailed && <SettingsRow label="Could not load model settings. Check the center status." />}
+      {!state && !readFailed && <SettingsRow label="Loading model settings…" />}
+      {state && <>
+        <SettingsRow label={!state.enabled ? 'Analysis disabled' : state.paused_until ? 'Analysis paused' : 'Analysis enabled'}
+          hint={state.paused_until ? `Resumes at ${localTime(state.paused_until)}` : undefined} />
+        {state.roles.map(row => <ModelChoice key={row.role + ':' + row.model} label={row.label} model={row.model}
+          hint={`${row.calls} calls in 7 days · ${row.failures} failed`}
+          options={state.model_options} saving={saving} save={model => save({ kind: 'model', role: row.role, model })} />)}
+        <ModelChoice key={'steward:' + state.steward.model} label="Steward" model={state.steward.model} options={state.model_options} saving={saving}
+          hint="Used for Ask Steward conversations."
+          save={model => save({ kind: 'steward', provider: 'claude', model })} />
+      </>}
+      {error && <SettingsRow label={error} />}
+    </SettingsSection></LayoutView>
+  </LayoutView>;
 }

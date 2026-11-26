@@ -3,10 +3,12 @@ import { Icon } from '@getpaseo/plugin/client/ui';
 import { useState, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
+import { SettingsScreen } from './settings-screen.tsx';
 import { ProjectScreen, SessionScreen, TurnScreen } from './board-detail.tsx';
 import { BoardNavigationProvider, useBoard } from './board-ui.tsx';
 
 const details = {
+  settings: { title: 'Settings', Screen: SettingsScreen },
   project: { title: 'Project', Screen: ProjectScreen },
   session: { title: 'Session', Screen: SessionScreen },
   turn: { title: 'Turn', Screen: TurnScreen },
@@ -15,15 +17,15 @@ type Route = { screenId: keyof typeof details; params: PluginScreenProps['params
 
 // Keep the entry surface and each preceding detail mounted so Back returns to
 // the same inspector, filters, expanded inbox item and scroll position.
-export function DetailNavigation({ children, origin, standalone = false }: {
-  children: ReactNode; origin: string; standalone?: boolean;
+export function DetailNavigation({ children, origin, returnTo }: {
+  children: ReactNode; origin: string; returnTo?: 'board' | 'catalog';
 }) {
   const surface = useBoard();
   const { colors } = surface.theme;
   const [stack, setStack] = useState<Route[]>([]);
   const openScreen: PluginClientContext['openScreen'] = input => {
     const { screenId, params = {} } = input;
-    if (screenId !== 'project' && screenId !== 'session' && screenId !== 'turn') {
+    if (screenId !== 'project' && screenId !== 'session' && screenId !== 'turn' && screenId !== 'settings') {
       surface.openScreen(input);
       return;
     }
@@ -34,13 +36,14 @@ export function DetailNavigation({ children, origin, standalone = false }: {
     });
   };
   const parent = stack.at(-2);
-  const destination = parent ? details[parent.screenId].title : stack.length ? origin : 'Task Manager';
+  const destination = parent ? details[parent.screenId].title : stack.length ? origin : returnTo === 'catalog' ? 'Plugin details' : 'Task Manager';
   const back = () => {
     if (stack.length) setStack(prior => prior.slice(0, -1));
+    else if (returnTo === 'catalog') surface.openSettings('collection');
     else surface.openScreen({ screenId: 'board' });
   };
   return <BoardNavigationProvider openScreen={openScreen}>
-    {(standalone || stack.length > 0) && <View style={{ backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}>
+    {(returnTo || stack.length > 0) && <View style={{ backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}>
       <Pressable accessibilityRole="button" onPress={back} style={({ pressed }) => ({
         flexDirection: 'row', alignSelf: 'flex-start', alignItems: 'center', minHeight: 44, gap: 6, paddingHorizontal: 14,
         backgroundColor: pressed ? colors.surface2 : colors.surface1,

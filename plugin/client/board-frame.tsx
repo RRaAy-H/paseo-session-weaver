@@ -26,8 +26,14 @@ function StewardButton() {
   return <Action label="Ask Steward" primary onPress={() => open()} />;
 }
 
+function SettingsButton() {
+  const { openSettings, theme: { colors } } = useBoard();
+  return <Pressable accessibilityRole="button" accessibilityLabel="Task Manager settings" onPress={() => openSettings('collection')}
+    style={{ padding: 9 }}><Icon name="Settings" size={17} color={colors.foregroundMuted} /></Pressable>;
+}
+
 export function BoardFrame({ tab, change, children, counts, stewardRequest, projectId, projectTitle }: { stewardRequest?: string; projectId?: string; projectTitle?: string; counts: Partial<Record<BoardTab, number>>; tab: BoardTab; change(tab: BoardTab): void; children: ReactNode }) {
-  const { theme: { colors }, layout, openSettings } = useBoard();
+  const { theme: { colors }, layout } = useBoard();
   const root = useRef<View>(null);
   const [fullscreenRoot, setRoot] = useState<FullscreenRoot>();
   const [expanded, setExpanded] = useState(false);
@@ -62,13 +68,7 @@ export function BoardFrame({ tab, change, children, counts, stewardRequest, proj
             </View>
             {wide && <Tabs options={boardTabs} value={tab} change={change} counts={counts} />}
             <View style={row}><StewardButton />
-              <Pressable accessibilityRole="button" accessibilityLabel="Task Manager settings" onPress={async () => {
-                if (fullscreenRoot && fullscreenRoot.ownerDocument.fullscreenElement === fullscreenRoot) {
-                  try { await fullscreenRoot.ownerDocument.exitFullscreen(); }
-                  catch { setError('Exit full screen to open settings.'); return; }
-                }
-                openSettings('collection');
-              }} style={{ padding: 9 }}><Icon name="Settings" size={17} color={colors.foregroundMuted} /></Pressable>
+              <SettingsButton />
               {fullscreenRoot && <Pressable accessibilityRole="button" accessibilityLabel={expanded ? 'Exit full screen' : 'Enter full screen'}
                 onPress={() => void toggleFullscreen()} style={{ padding: 9 }}>
                 <Icon name={expanded ? 'Minimize2' : 'Maximize2'} size={16} color={colors.foregroundMuted} />

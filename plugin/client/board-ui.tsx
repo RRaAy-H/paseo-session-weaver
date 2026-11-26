@@ -15,7 +15,8 @@ export const useBoard = (): Surface => useContext(BoardContext)!;
 
 export function BoardNavigationProvider({ openScreen, children }: Pick<BoardNavigation, 'openScreen'> & { children: ReactNode }) {
   const surface = useBoard();
-  return <BoardContext.Provider value={{ ...surface, openScreen }}>{children}</BoardContext.Provider>;
+  const openSettings = (id: string) => id === 'collection' ? openScreen({ screenId: 'settings' }) : surface.openSettings(id);
+  return <BoardContext.Provider value={{ ...surface, openScreen, openSettings }}>{children}</BoardContext.Provider>;
 }
 
 const affected: Record<Exclude<SubscriptionEvent<typeof boardChanges>, 'ready'>, readonly string[]> = {
