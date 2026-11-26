@@ -1,4 +1,4 @@
-import { useRpc, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
+import { useRpc, type PluginClientContext, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
 import { SidebarRow } from '@getpaseo/plugin/client/ui';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type ReactElement } from 'react';
@@ -10,10 +10,16 @@ import { Inbox } from './inbox.tsx';
 import { boardOverview } from '../shared/board.ts';
 import { Action, Card, openAddress, Page, Read, useBoard, useBoardQuery, Words } from './board-ui.tsx';
 
+// An explicit sidebar or command-center visit starts at the board even when
+// its current host route already contains a project open inside the panel.
+export function openBoard(openScreen: PluginClientContext['openScreen']) {
+  openScreen({ screenId: 'board', params: { entry: String(Date.now()) } });
+}
+
 export function BoardSidebar({ openScreen, currentScreen, theme }: PluginSidebarItemProps): ReactElement {
   const overview = useBoardQuery(boardOverview, {});
   const count = overview.data && 'value' in overview.data ? overview.data.value.overview.pending.length : undefined;
-  return <SidebarRow label="Task Manager" icon="ListTodo" active={!!currentScreen} onPress={() => openScreen({ screenId: 'board' })}
+  return <SidebarRow label="Task Manager" icon="ListTodo" active={!!currentScreen} onPress={() => openBoard(openScreen)}
     trailing={count ? <Text style={{ color: theme.colors.foregroundMuted }}>{count}</Text> : undefined} />;
 }
 

@@ -13,6 +13,11 @@ type Surface = PluginHostProps & BoardNavigation & Pick<PluginSurfaceProps, 'nav
 const BoardContext = createContext<Surface | null>(null);
 export const useBoard = (): Surface => useContext(BoardContext)!;
 
+export function BoardNavigationProvider({ openScreen, children }: Pick<BoardNavigation, 'openScreen'> & { children: ReactNode }) {
+  const surface = useBoard();
+  return <BoardContext.Provider value={{ ...surface, openScreen }}>{children}</BoardContext.Provider>;
+}
+
 const affected: Record<Exclude<SubscriptionEvent<typeof boardChanges>, 'ready'>, readonly string[]> = {
   events: ['overview', 'projects', 'project', 'workspace', 'search', 'session', 'questions', 'merge.read'],
   sessions: ['overview', 'projects', 'project', 'workspace', 'session', 'turn', 'item', 'search', 'evidence', 'merge.read', 'directory'],

@@ -4,9 +4,10 @@ import { useEffect, useState } from 'react';
 import { useHosts, usePaseo, useSettings, useRpc, type PluginClientContext, type PluginSurfaceProps } from '@getpaseo/plugin/client';
 import { SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from '@getpaseo/plugin/client/ui';
 import { SourceSettings } from './source-settings.tsx';
+import { DetailNavigation } from './detail-navigation.tsx';
 import { StewardHost } from './steward.tsx';
 import { localTime } from '../../src/shared/board-time.ts';
-import { BoardScreen, BoardSidebar } from './board.tsx';
+import { BoardScreen, BoardSidebar, openBoard } from './board.tsx';
 import { ProjectScreen, SessionScreen, TurnScreen, WorkspacePanel } from './board-detail.tsx';
 import { BoardSurface } from './board-ui.tsx';
 import { StorageSettings } from './storage.tsx';
@@ -191,20 +192,22 @@ export default function contribute(client: PluginClientContext) {
     client.addSidebarHeaderItem({ id: 'board', title: 'Task Manager', Component: props =>
       <BoardSurface surface={{ ...props, ...links }}><BoardSidebar {...props} /></BoardSurface> }),
     client.addScreen({ id: 'board', title: 'Task Manager', Component: props =>
-      <BoardSurface surface={{ ...props, ...links }}><BoardScreen stewardRequest={props.params.steward} /></BoardSurface> }),
+      <BoardSurface surface={{ ...props, ...links }}><BoardScreen key={props.params.entry} stewardRequest={props.params.steward} /></BoardSurface> }),
     ...([{ id: 'project', title: 'Project', Screen: ProjectScreen }, { id: 'session', title: 'Session', Screen: SessionScreen },
       { id: 'turn', title: 'Turn', Screen: TurnScreen }] as const).map(({ id, title, Screen }) =>
       client.addScreen({ id, title, Component: props => <BoardSurface surface={{ ...props, ...links }}>
-        <StewardHost key={JSON.stringify(props.params)}><Screen {...props} /></StewardHost></BoardSurface> })),
+        <StewardHost key={JSON.stringify(props.params)}><DetailNavigation origin={title} standalone><Screen {...props} /></DetailNavigation></StewardHost></BoardSurface> })),
     client.addScreen({ id: 'ask-steward', title: 'Ask Steward', Component: props =>
       <BoardSurface surface={{ ...props, ...links }}><BoardScreen stewardRequest="open" projectId={props.params.projectId}
         projectTitle={props.params.projectTitle} /></BoardSurface> }),
     client.addWorkspacePanel({ id: 'project-brief', title: 'Project Brief', icon: 'ListTodo', Component: props =>
-      <BoardSurface surface={{ ...props, ...links }}><WorkspacePanel {...props} /></BoardSurface> }),
+      <BoardSurface surface={{ ...props, ...links }}><StewardHost key={props.workspaceId}>
+        <DetailNavigation origin="Project Brief"><WorkspacePanel {...props} /></DetailNavigation>
+      </StewardHost></BoardSurface> }),
     client.addCommandCenterItem({ id: 'ask-steward', title: 'Ask Steward', context: 'global', icon: 'MessageCircle',
       onSelect: ({ openScreen }) => openScreen({ screenId: 'board', params: { steward: String(Date.now()) } }) }),
     client.addCommandCenterItem({ id: 'open-board', title: 'Open Task Manager', context: 'global', icon: 'Columns3',
-      onSelect: ({ openScreen }) => openScreen({ screenId: 'board' }) }),
+      onSelect: ({ openScreen }) => openBoard(openScreen) }),
   ];
   return async () => { for (const remove of registrations.reverse()) await remove(); };
 }
