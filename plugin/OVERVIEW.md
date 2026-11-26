@@ -2,6 +2,8 @@
 
 Open **Task Manager** in the sidebar to see every project. The board groups projects into Needs attention, In progress, Planned, and On hold & closed. Cards show the decision, blocker, or next milestone behind their placement. Select a card to answer a question, resolve a blocker, or open a linked session. Wide windows keep the board alongside the brief. Narrow windows show one grouped list with a return path from the brief. Use the expand button in supported browsers to enter full screen. **Ask Steward** opens a conversation beside your work on wide screens. On narrow screens, use Back to return to the same project or board. Read replies and ask follow-up questions there, or open the conversation in Paseo to review a permission request.
 
+**Inbox** keeps questions and reminders in priority order. Expand a row to answer, snooze or open its source. Recent project changes appear alongside the queue on wide screens and fold into the list on narrow screens.
+
 ![Project board with example project data](assets/project-board.png)
 
 Open the settings gear and choose **Sources** to review host status and digest coverage, sync now, or manage collection hosts. **Models** contains model and account preferences. **System** contains center recovery and storage limits. The plugin runs the center, web board and MCP endpoint in its own process and continues collecting when the app is closed.

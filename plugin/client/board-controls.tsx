@@ -170,13 +170,14 @@ function OptionEffect({ option, owner, project }: { option: BoardQuestion['optio
   return <Words tone="muted">{describeOption(option, names)}</Words>;
 }
 
-export function QuestionActions({ question, project }: { question: BoardQuestion; project?: BoardDetail }): ReactElement {
+export function QuestionActions({ question, project, draft }: { question: BoardQuestion; project?: BoardDetail; draft?: { text: string; change(text: string): void } }): ReactElement {
   const answer = useRpc(boardAnswer);
   const dismiss = useRpc(boardDismiss);
-  const [text, setText] = useState('');
+  const [localText, setLocalText] = useState('');
+  const text = draft?.text ?? localText;
   return <View style={{ gap: 6 }}>
     {question.recommended !== null && <Words tone="muted">Recommended · {question.options[question.recommended]?.label} {question.recommend_reason}</Words>}
-    {question.kind === 'text' && <Input label="Your answer" value={text} change={setText} />}
+    {question.kind === 'text' && <Input label="Your answer" value={text} change={draft?.change ?? setLocalText} />}
     {(question.kind === 'text' ? question.options.slice(0, 1) : question.options).map((option, index) => <View key={index} style={{ gap: 3 }}>
       {option.detail && <Words>{option.detail}</Words>}
       <OptionEffect option={option} owner={typeof question.project_id === 'string' ? question.project_id : undefined} project={project} />

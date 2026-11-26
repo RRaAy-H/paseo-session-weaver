@@ -44,11 +44,14 @@ export function registerBoard(server: Pick<PluginServerContext, 'handle'>, optio
     const byAddress = new Map(sessions.map(session => ['s:' + session.short_id, session]));
     const agent = db.prepare(agentObservation);
     const question = db.prepare('SELECT project_id, session_key FROM questions WHERE id=?');
+    const title = db.prepare('SELECT title FROM projects WHERE id=? AND deleted_at IS NULL');
     const targets = Object.fromEntries(overview.pending.map(({ ref }) => {
       const q = ref.startsWith('q_') ? question.get(ref) : undefined;
       const session = q?.session_key ? byKey.get(String(q.session_key)) : byAddress.get(ref);
+      const project = q?.project_id ? String(q.project_id) : ref.startsWith('p_') ? ref : null;
+      const projectTitle = project ? title.get(project)?.title : null;
       return [ref, { address: session ? 's:' + session.short_id : null, agent: session ? (agent.get(session.key) as AgentLocation | undefined) ?? null : null,
-        project: q?.project_id ? String(q.project_id) : ref.startsWith('p_') ? ref : null }];
+        project, projectTitle: typeof projectTitle === 'string' ? projectTitle : null }];
     }));
     const gaps = new Map(overview.sources.map(s => [s.id, s]));
     const configured = configuredSources(db, sources.config);

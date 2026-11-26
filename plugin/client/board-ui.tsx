@@ -66,20 +66,24 @@ export function Card({ children }: { children: ReactNode }): ReactElement {
 }
 export function Page({ children }: { children: ReactNode }): ReactElement {
   const { layout, theme } = useBoard();
-  const overview = useBoardQuery(boardOverview, {});
   return <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }}
     contentContainerStyle={{ alignSelf: 'center', width: '100%', maxWidth: 1040, padding: layout.compact ? 14 : 30, gap: 16 }}>
     {children}
-    {overview.data && 'value' in overview.data && <Read query={overview}>{({ overview: status, excluded, machines, contentGaps, incomplete }) => {
-      const warnings = [
-        !machines.length && 'No hosts selected', excluded > 0 && excluded + ' hosts excluded',
-        status.sources.length > 0 && status.sources.length + ' sources unavailable',
-        contentGaps > 0 && contentGaps + ' timeline gaps', incomplete > 0 && incomplete + ' observations pending',
-        status.undigested > 0 && status.undigested + ' sessions awaiting digests', status.refusals > 0 && status.refusals + ' refused digest windows',
-      ].filter(Boolean);
-      return <>{warnings.length > 0 && <Words tone="warning">Coverage · {warnings.join(' · ')}</Words>}</>;
-    }}</Read>}
+    <CoverageNote />
   </ScrollView>;
+}
+
+export function CoverageNote(): ReactElement {
+  const overview = useBoardQuery(boardOverview, {});
+  if (!overview.data || !('value' in overview.data)) return <></>;
+  const { overview: status, excluded, machines, contentGaps, incomplete } = overview.data.value;
+  const warnings = [
+    !machines.length && 'No hosts selected', excluded > 0 && excluded + ' hosts excluded',
+    status.sources.length > 0 && status.sources.length + ' sources unavailable',
+    contentGaps > 0 && contentGaps + ' timeline gaps', incomplete > 0 && incomplete + ' observations pending',
+    status.undigested > 0 && status.undigested + ' sessions awaiting digests', status.refusals > 0 && status.refusals + ' refused digest windows',
+  ].filter(Boolean);
+  return <>{warnings.length > 0 && <Words tone="warning">Coverage · {warnings.join(' · ')}</Words>}</>;
 }
 
 export function Read<V>({ query, children }: { query: UseQueryResult<{ value: V } | { reason: string }>; children(value: V): ReactNode }): ReactElement {

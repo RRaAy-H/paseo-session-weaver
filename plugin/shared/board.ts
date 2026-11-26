@@ -52,7 +52,7 @@ function read<I extends z.ZodType, V extends z.ZodType>(name: string, input: I, 
   return defineRpc({ name: 'board.' + name, input, output: z.union([z.object({ reason: string }), z.object({ value })]) });
 }
 export const boardOverview = read('overview', z.object({ markRead: z.boolean().optional() }), z.object({
-  overview, contentGaps: number, incomplete: number, targets: z.record(string, z.object({ address: optionalText, project: optionalText, agent: agent.nullable() })),
+  overview, contentGaps: number, incomplete: number, targets: z.record(string, z.object({ address: optionalText, project: optionalText, projectTitle: optionalText.optional(), agent: agent.nullable() })),
   at: string, machines: z.object({ id: string, machine: string, state: string, last_sync: optionalText }).array(),
   excluded: number, usage: z.object({ used: number, limit: number, oldest: optionalText, blocked: z.boolean() }).nullable(),
 }));
