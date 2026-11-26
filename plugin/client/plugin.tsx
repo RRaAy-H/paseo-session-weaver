@@ -1,9 +1,10 @@
-import { View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import type { PluginTheme, RpcOutput } from '@getpaseo/plugin';
 import { useEffect, useState } from 'react';
 import { useHosts, usePaseo, useSettings, useRpc, type PluginClientContext, type PluginSurfaceProps } from '@getpaseo/plugin/client';
 import { SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from '@getpaseo/plugin/client/ui';
-import { StewardScreen } from './steward.tsx';
+import { SourceSettings } from './source-settings.tsx';
+import { StewardHost } from './steward.tsx';
 import { localTime } from '../../src/shared/board-time.ts';
 import { BoardScreen, BoardSidebar } from './board.tsx';
 import { ProjectScreen, SessionScreen, TurnScreen, WorkspacePanel } from './board-detail.tsx';
@@ -81,7 +82,9 @@ function DatabaseSettings() {
   </SettingsSection>;
 }
 
-function CollectionSettings({ theme }: PluginSurfaceProps) {
+function HostSettings({ theme }: PluginSurfaceProps) {
+  const [expanded, expand] = useState(false);
+  const [help, showHelp] = useState(false);
   const api = usePaseo();
   const prefs = useSettings(settings);
   const appHosts = useHosts();
@@ -93,6 +96,7 @@ function CollectionSettings({ theme }: PluginSurfaceProps) {
   const [hosts, setHosts] = useState<HostDirectory>();
   const [error, setError] = useState('');
   useEffect(() => {
+    if (!expanded) return;
     let active = true;
     const load = () => Promise.all([api.hosts.list(), progress({})]).then(([h, status]) => {
       if (active) { setHosts(h); setSync(status.lastSync); }
@@ -101,7 +105,7 @@ function CollectionSettings({ theme }: PluginSurfaceProps) {
     void load();
     const timer = setInterval(load, 10_000);
     return () => { active = false; clearInterval(timer); };
-  }, [api, progress]);
+  }, [api, progress, expanded]);
   if (prefs.status !== 'ready') return <SettingsRow label={prefs.status === 'loading' ? 'Loading settings…' : 'Could not load settings'} />;
   const { selectedHosts, readClosed } = prefs.values;
   const setHostsSelected = (ids: string[]) => void prefs.save({ ...prefs.values, selectedHosts: [...new Set(ids)] }, prefs.revision);
@@ -124,38 +128,62 @@ function CollectionSettings({ theme }: PluginSurfaceProps) {
   const lastSync = new Map(sync.flatMap(s => s.at ? [[s.serverId, localTime(s.at)] as const] : []));
   const ids = known.flatMap(h => h.serverId ? [h.serverId] : []);
   return <>
-    <DatabaseSettings />
-    <ModelSettings />
-    <StorageSettings key={prefs.values.toolLimit} limit={prefs.values.toolLimit} saving={prefs.saving}
-      save={toolLimit => void prefs.save({ ...prefs.values, toolLimit }, prefs.revision)} />
-    <SettingsSection title="Collection hosts">
-      {error && <SettingsRow label={error} />}
-      <SettingsSwitch label="Select all" disabled={prefs.saving || !ids.length} value={!!ids.length && ids.every(id => selectedHosts.includes(id))}
-        onValueChange={on => setHostsSelected(on ? ids : [])} />
-      {known.map(h => <SettingsSwitch key={h.serverId ?? ('registrationId' in h ? h.registrationId : h.label)} label={h.label ?? h.serverId ?? 'Pending host'}
-        hint={('status' in h ? ({ online: 'Online', offline: 'Offline', connecting: 'Connecting', error: 'Connection error', disabled: 'Disabled' })[h.status] : 'Local host online')
-          + ' · Last sync: ' + (lastSync.get(h.serverId ?? '') ?? 'Never synced')}
-        disabled={!h.serverId || prefs.saving} value={!!h.serverId && selectedHosts.includes(h.serverId)}
-        onValueChange={on => { if (h.serverId) setHostsSelected(on ? [...selectedHosts, h.serverId] : selectedHosts.filter(id => id !== h.serverId)); }} />)}
-      {appHosts.filter(h => !ids.includes(h.serverId)).map(h =>
-        <SettingsAction key={h.serverId} label={h.label} hint="Unregistered" actionLabel="Connect" onPress={() => openForm(h.label)} />)}
-      <SettingsAction label="Other host" actionLabel="Add manually" onPress={() => openForm('')} />
-      {form && <View key={formRevision}>
-        <SettingsInput label="Host name" initialValue={form.label} onChangeText={label => setForm(value => value && { ...value, label })} />
-        <SettingsInput label="Connection address" hint="Enter the daemon address (host:port) or a pairing link from paseo daemon pair on that host."
-          initialValue="" onChangeText={connection => setForm(value => value && { ...value, connection })} />
-        <SettingsAction label="Register host" actionLabel="Connect" disabled={adding || !form.connection.trim()} onPress={() => void add()} />
-        <SettingsAction label="Discard registration" actionLabel="Cancel" disabled={adding} onPress={() => setForm(undefined)} />
-      </View>}
-    </SettingsSection>
-    <SettingsSection title="Session content">
-      <SettingsSwitch label="Import closed and archived session history" hint={description} disabled={prefs.saving} value={readClosed}
+    <SettingsSection title="Collection">
+      <SettingsAction label="Collection hosts" hint={selectedHosts.length + ' selected'} actionLabel={expanded ? 'Hide' : 'Manage'} onPress={() => expand(!expanded)} />
+      {expanded && <>
+        {error && <SettingsRow label={error} />}
+        <SettingsSwitch label="Select all" disabled={prefs.saving || !ids.length} value={!!ids.length && ids.every(id => selectedHosts.includes(id))}
+          onValueChange={on => setHostsSelected(on ? ids : [])} />
+        {known.map(h => <SettingsSwitch key={h.serverId ?? ('registrationId' in h ? h.registrationId : h.label)} label={h.label ?? h.serverId ?? 'Pending host'}
+          hint={('status' in h ? ({ online: 'Online', offline: 'Offline', connecting: 'Connecting', error: 'Connection error', disabled: 'Disabled' })[h.status] : 'Local host online')
+            + ' · Last sync: ' + (lastSync.get(h.serverId ?? '') ?? 'Never synced')}
+          disabled={!h.serverId || prefs.saving} value={!!h.serverId && selectedHosts.includes(h.serverId)}
+          onValueChange={on => { if (h.serverId) setHostsSelected(on ? [...selectedHosts, h.serverId] : selectedHosts.filter(id => id !== h.serverId)); }} />)}
+        {appHosts.filter(h => !ids.includes(h.serverId)).map(h =>
+          <SettingsAction key={h.serverId} label={h.label} hint="Unregistered" actionLabel="Connect" onPress={() => openForm(h.label)} />)}
+        <SettingsAction label="Other host" actionLabel="Add manually" onPress={() => openForm('')} />
+        {form && <View key={formRevision}>
+          <SettingsInput label="Host name" initialValue={form.label} onChangeText={label => setForm(value => value && { ...value, label })} />
+          <SettingsInput label="Connection address" hint="Enter the daemon address (host:port) or a pairing link from paseo daemon pair on that host."
+            initialValue="" onChangeText={connection => setForm(value => value && { ...value, connection })} />
+          <SettingsAction label="Register host" actionLabel="Connect" disabled={adding || !form.connection.trim()} onPress={() => void add()} />
+          <SettingsAction label="Discard registration" actionLabel="Cancel" disabled={adding} onPress={() => setForm(undefined)} />
+        </View>}
+      </>}
+      <SettingsSwitch label="Import closed and archived session history" hint="Load conversation history as well as session metadata." disabled={prefs.saving} value={readClosed}
         onValueChange={value => void prefs.save({ ...prefs.values, readClosed: value }, prefs.revision)} />
+      <SettingsAction label="History import behavior" actionLabel={help ? 'Hide details' : 'Details'} onPress={() => showHelp(!help)} />
+      {help && <SettingsRow label="Reading saved sessions" hint={description} />}
       {readClosed && <HistoryProgress selected={selectedHosts} theme={theme} />}
       {prefs.saveError && <SettingsRow label={prefs.saveError} />}
     </SettingsSection>
   </>;
 }
+function StoragePreferences() {
+  const prefs = useSettings(settings);
+  if (prefs.status !== 'ready') return <SettingsRow label={prefs.status === 'loading' ? 'Loading storage…' : 'Storage settings unavailable'} />;
+  return <><StorageSettings key={prefs.values.toolLimit} limit={prefs.values.toolLimit} saving={prefs.saving}
+    save={toolLimit => void prefs.save({ ...prefs.values, toolLimit }, prefs.revision)} />
+    {prefs.saveError && <SettingsRow label={prefs.saveError} />}</>;
+}
+
+function CollectionSettings(props: PluginSurfaceProps) {
+  const tabs = ['Sources', 'Models', 'System'] as const;
+  const [tab, select] = useState<typeof tabs[number]>('Sources');
+  const { colors } = props.theme;
+  return <View style={{ gap: 10 }}>
+    <View accessibilityRole="tablist" style={{ flexDirection: 'row', padding: 3, alignSelf: 'flex-start', backgroundColor: colors.surface2, borderRadius: 8 }}>
+      {tabs.map(name => <Pressable key={name} accessibilityRole="tab" accessibilityState={{ selected: tab === name }}
+        onPress={() => select(name)} style={{ paddingHorizontal: 13, paddingVertical: 7, borderRadius: 6, backgroundColor: name === tab ? colors.surface1 : colors.surface2 }}>
+        <Text style={{ color: name === tab ? colors.foreground : colors.foregroundMuted, fontWeight: name === tab ? '600' : '400' }}>{name}</Text>
+      </Pressable>)}
+    </View>
+    {tab === 'Sources' && <><SourceSettings hostId={props.host.id} /><HostSettings {...props} /></>}
+    {tab === 'Models' && <ModelSettings />}
+    {tab === 'System' && <><DatabaseSettings /><StoragePreferences /></>}
+  </View>;
+}
+
 export default function contribute(client: PluginClientContext) {
   const links = { openScreen: client.openScreen, openSettings: client.openSettings };
   const registrations = [
@@ -163,15 +191,18 @@ export default function contribute(client: PluginClientContext) {
     client.addSidebarHeaderItem({ id: 'board', title: 'Task Manager', Component: props =>
       <BoardSurface surface={{ ...props, ...links }}><BoardSidebar {...props} /></BoardSurface> }),
     client.addScreen({ id: 'board', title: 'Task Manager', Component: props =>
-      <BoardSurface surface={{ ...props, ...links }}><BoardScreen /></BoardSurface> }),
+      <BoardSurface surface={{ ...props, ...links }}><BoardScreen stewardRequest={props.params.steward} /></BoardSurface> }),
     ...([{ id: 'project', title: 'Project', Screen: ProjectScreen }, { id: 'session', title: 'Session', Screen: SessionScreen },
-      { id: 'turn', title: 'Turn', Screen: TurnScreen }, { id: 'ask-steward', title: 'Ask Steward', Screen: StewardScreen }] as const).map(({ id, title, Screen }) =>
+      { id: 'turn', title: 'Turn', Screen: TurnScreen }] as const).map(({ id, title, Screen }) =>
       client.addScreen({ id, title, Component: props => <BoardSurface surface={{ ...props, ...links }}>
-        <Screen key={JSON.stringify(props.params)} {...props} /></BoardSurface> })),
+        <StewardHost key={JSON.stringify(props.params)}><Screen {...props} /></StewardHost></BoardSurface> })),
+    client.addScreen({ id: 'ask-steward', title: 'Ask Steward', Component: props =>
+      <BoardSurface surface={{ ...props, ...links }}><BoardScreen stewardRequest="open" projectId={props.params.projectId}
+        projectTitle={props.params.projectTitle} /></BoardSurface> }),
     client.addWorkspacePanel({ id: 'project-brief', title: 'Project Brief', icon: 'ListTodo', Component: props =>
       <BoardSurface surface={{ ...props, ...links }}><WorkspacePanel {...props} /></BoardSurface> }),
     client.addCommandCenterItem({ id: 'ask-steward', title: 'Ask Steward', context: 'global', icon: 'MessageCircle',
-      onSelect: ({ openScreen }) => openScreen({ screenId: 'ask-steward' }) }),
+      onSelect: ({ openScreen }) => openScreen({ screenId: 'board', params: { steward: String(Date.now()) } }) }),
     client.addCommandCenterItem({ id: 'open-board', title: 'Open Task Manager', context: 'global', icon: 'Columns3',
       onSelect: ({ openScreen }) => openScreen({ screenId: 'board' }) }),
   ];

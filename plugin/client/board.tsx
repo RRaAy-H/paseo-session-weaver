@@ -7,7 +7,7 @@ import { Text, View } from 'react-native';
 import { BoardFrame, type BoardTab } from './board-frame.tsx';
 import { ProjectList } from './projects.tsx';
 import { boardOverview, boardQuestions } from '../shared/board.ts';
-import { boardSnooze, boardSync } from '../shared/board-writes.ts';
+import { boardSnooze } from '../shared/board-writes.ts';
 import { QuestionActions, WriteButton } from './board-controls.tsx';
 import { Action, BoardTime, Card, openAddress, Page, Read, row, useBoard, useBoardQuery, Words } from './board-ui.tsx';
 
@@ -26,13 +26,12 @@ function duration(ms: number | null): string {
   return minutes < 1440 ? Math.floor(minutes / 60) + ' hr' : Math.floor(minutes / 1440) + ' days';
 }
 
-export function BoardScreen(): ReactElement {
+export function BoardScreen({ stewardRequest, projectId, projectTitle }: { stewardRequest?: string; projectId?: string; projectTitle?: string }): ReactElement {
   const [tab, setTab] = useState<BoardTab>('Projects');
   const { host, navigation, openScreen } = useBoard();
   const overview = useBoardQuery(boardOverview, {});
   const read = useRpc(boardOverview);
   const snooze = useRpc(boardSnooze);
-  const sync = useRpc(boardSync);
   const questions = useBoardQuery(boardQuestions, {}, tab === 'Inbox');
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
@@ -46,9 +45,8 @@ export function BoardScreen(): ReactElement {
   const since = useQuery({ queryKey: ['panel-visit', host.id], queryFn: () => read({ markRead: true }),
     enabled: tab === 'Inbox' && !!overview.data && 'value' in overview.data, staleTime: Infinity, gcTime: 0, refetchOnMount: 'always', retry: false });
   const snapshot = overview.data && 'value' in overview.data ? overview.data.value : undefined;
-  return <BoardFrame tab={tab} change={setTab} counts={{ Inbox: snapshot?.overview.pending.length, Activity: snapshot?.overview.running.length,
-    Sources: snapshot?.overview.sources.length }}>
-    {tab === 'Projects' ? <ProjectList /> : <Page><Read query={overview}>{({ overview: snapshot, targets, at, machines, usage }) => {
+  return <BoardFrame stewardRequest={stewardRequest} projectId={projectId} projectTitle={projectTitle} tab={tab} change={setTab} counts={{ Inbox: snapshot?.overview.pending.length, Activity: snapshot?.overview.running.length }}>
+    {tab === 'Projects' ? <ProjectList /> : <Page><Read query={overview}>{({ overview: snapshot, targets, at }) => {
       if (tab === 'Inbox') return <>
         <Words tone="title">Inbox · {snapshot.pending.length}</Words>
         {!snapshot.pending.length && <Words tone="muted">Your inbox is clear.</Words>}
@@ -85,7 +83,7 @@ export function BoardScreen(): ReactElement {
         </Card>) : <Words tone="muted">No new project changes.</Words>;
         }}</Read>
       </>;
-      if (tab === 'Activity') return <>
+      return <>
         <Words tone="title">Running · {snapshot.running.length}</Words>
         {!snapshot.running.length && <Words tone="muted">No sessions are running.</Words>}
         {[...new Set(snapshot.running.map(s => s.machine))].map(machine => <View key={machine} style={{ gap: 8 }}>
@@ -93,13 +91,6 @@ export function BoardScreen(): ReactElement {
             <Words>{s.projects.join(', ') || 'No linked project'}</Words><Words tone="muted">Turn {s.turn ?? '—'} · Running for {duration(s.age_ms === null ? null : s.age_ms + elapsed)}</Words>
             {s.user && <Words>{s.user}</Words>}<Action label={s.address} onPress={() => openAddress(openScreen, s.address)} />
           </Card>)}</View>)}
-      </>;
-      const states: Record<string, string> = { ok: 'Online', offline: 'Offline', never_reported: 'Awaiting first sync', daemon_down: 'Daemon offline' };
-      return <><Words tone="title">Sources · {machines.length}</Words>
-        {machines.map(s => <Card key={s.id}><Words tone="heading">{s.machine}</Words><Words>{states[s.state]} · {s.id}</Words>{s.last_sync && <BoardTime prefix="Last synced · " at={s.last_sync} />}</Card>)}
-        <WriteButton label="Sync now" run={() => sync({})} saved="Sync requested" /><Words tone="heading">Digest coverage</Words><Words>Sessions awaiting a digest · {snapshot.undigested} · Refused windows · {snapshot.refusals}</Words>
-        {usage && <><Words tone="heading">Tool detail storage</Words><Words>{(usage.used / 1048576).toFixed(2)} MiB / {(usage.limit / 1048576).toFixed(0)} MiB</Words>
-          <BoardTime prefix="Oldest retained · " at={usage.oldest} empty="None" suffix={usage.blocked ? ' · Over limit after cleanup' : ''} /></>}
       </>;
     }}</Read></Page>}
   </BoardFrame>;

@@ -7,6 +7,7 @@ import { actorLabel, entityLabel, opLabel, stageLabels } from './labels.ts';
 import { boardEvidence, boardItem, boardProject, boardSession, boardTurn, boardWorkspace, type BoardProjectCard } from '../shared/board.ts';
 import { boardOperate } from '../shared/board-writes.ts';
 import { ItemEditor, ProjectEditor, QuestionActions, StageEditor, WriteButton } from './board-controls.tsx';
+import { useOpenSteward } from './steward.tsx';
 import { LinkEditor } from './board-links.tsx';
 import { MergeEditor } from './board-merge.tsx';
 import { Action, BoardTime, Card, openAddress, Page, Provenance, Read, Tabs, row, useBoard, useBoardQuery, Words } from './board-ui.tsx';
@@ -55,6 +56,7 @@ function ProjectBrief({ project, action, children, showFields = true }: { projec
 }
 
 export function ProjectScreen({ params }: PluginScreenProps): ReactElement {
+  const ask = useOpenSteward();
   const operate = useRpc(boardOperate);
   const sections = ['Work', 'Sessions', 'History', 'Manage'] as const;
   const [section, setSection] = useState<typeof sections[number]>('Work');
@@ -65,7 +67,7 @@ export function ProjectScreen({ params }: PluginScreenProps): ReactElement {
     const names = entityNames([], p);
     const sessions = new Map(p.contributions.flatMap(c => c.session ? [[c.session.short_id, c.session] as const] : []));
     return <>
-      <ProjectBrief project={p} showFields={section === 'Work'} action={<Action label="Ask Steward" primary onPress={() => openScreen({ screenId: 'ask-steward', params: { projectId: p.id, projectTitle: p.title } })} />}>
+      <ProjectBrief project={p} showFields={section === 'Work'} action={<Action label="Ask Steward" primary onPress={() => ask({ projectId: p.id, projectTitle: p.title })} />}>
         <Tabs options={sections} value={section} change={setSection} />
       </ProjectBrief>
       {section === 'Manage' && <><ProjectEditor project={p} /><StageEditor project={p} />{p.stage !== 'merged' && <MergeEditor project={p} />}</>}

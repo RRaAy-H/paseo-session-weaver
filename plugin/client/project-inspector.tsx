@@ -5,10 +5,12 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { boardProject, type BoardProjectCard } from '../shared/board.ts';
 import { QuestionActions, WriteButton } from './board-controls.tsx';
 import { Action, BoardTime, Card, openAddress, Read, row, useBoard, useBoardQuery, Words } from './board-ui.tsx';
+import { useOpenSteward } from './steward.tsx';
 import { stageLabels } from './labels.ts';
 
 export function ProjectInspector({ project, close }: { project: BoardProjectCard; close(): void }) {
   const { theme: { colors }, openScreen } = useBoard();
+  const ask = useOpenSteward();
   const operate = useRpc(boardOperate);
   const detail = useBoardQuery(boardProject, { id: project.id });
   const loaded = detail.data && 'value' in detail.data ? detail.data.value : null;
@@ -26,9 +28,7 @@ export function ProjectInspector({ project, close }: { project: BoardProjectCard
       <View style={{ gap: 4 }}><Words tone="muted">{[project.priority, stageLabels[project.stage]].filter(Boolean).join('  ·  ')}</Words>
         <Words tone="title">{project.title}</Words>{project.summary && <Words>{project.summary}</Words>}
       </View>
-      <View style={row}><Action primary label="Open project" onPress={open} /><Action label="Ask Steward" onPress={() => openScreen({
-        screenId: 'ask-steward', params: { projectId: project.id, projectTitle: project.title },
-      })} /></View>
+      <View style={row}><Action primary label="Open project" onPress={open} /><Action label="Ask Steward" onPress={() => ask({ projectId: project.id, projectTitle: project.title })} /></View>
       {!!project.pending_questions.length && <><Words tone="heading">Decisions needed</Words>{project.pending_questions.map(q =>
         <Card key={q.id}><Words>{q.prompt}</Words>{q.context && <Words tone="muted">{q.context}</Words>}<QuestionActions question={q} project={loaded ?? undefined} /></Card>)}</>}
       {!!project.open_blockers.length && <><Words tone="heading">Open blockers</Words>{project.open_blockers.map(b => <View key={b.id}
