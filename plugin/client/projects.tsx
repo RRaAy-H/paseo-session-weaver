@@ -8,6 +8,7 @@ import { ProjectForm } from './board-controls.tsx';
 import { Action, BoardTime, Card, openAddress, Read, row, useBoard, useBoardQuery, Words } from './board-ui.tsx';
 import { stageLabels } from './labels.ts';
 import { cardSignal, lanes, needsInput, projectLane, type Focus, type Lane } from './project-board-model.ts';
+import { useStewardDocked } from './steward.tsx';
 import { ProjectInspector } from './project-inspector.tsx';
 
 function ProjectTile({ project: p, lane, selected, select }: {
@@ -70,7 +71,8 @@ export function ProjectList() {
   const cards = projects.data && 'value' in projects.data ? projects.data.value : [];
   const selected = cards.find(p => p.id === selectedId);
   const compact = layout.compact || width < 820;
-  const inspectorOnly = !!selected && width < 1180;
+  const docked = useStewardDocked();
+  const inspectorOnly = !!selected && (docked || width < 1180);
   const activeFilters = Number(stage !== 'all') + Number(focus !== 'All projects');
   const reset = () => { setQuery(''); setStage('all'); setFocus('All projects'); showRecords(false); };
   const keyword = term.toLowerCase();

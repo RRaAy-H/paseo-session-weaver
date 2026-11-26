@@ -1,48 +1,61 @@
 import type { RpcOutput } from '@getpaseo/plugin';
 import { usePaseo, useRpc } from '@getpaseo/plugin/client';
 import { Icon } from '@getpaseo/plugin/client/ui';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Animated, BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { askSteward } from '../shared/models.ts';
 import { Action, row, useBoard, Words } from './board-ui.tsx';
 
 type Scope = { projectId?: string; projectTitle?: string };
 type Agent = RpcOutput<typeof askSteward>;
-type Conversation = { draft: string; agent?: Agent; attempt?: { text: string; key: string } };
+type Conversation = { draft: string; agent?: Agent; attempt?: { text: string; key: string }; sending?: boolean; error?: string };
+const empty: Conversation = { draft: '' };
 const OpenSteward = createContext<(scope?: Scope) => void>(() => {});
+const Docked = createContext(false);
 export const useOpenSteward = () => useContext(OpenSteward);
+export const useStewardDocked = () => useContext(Docked);
 
 export function StewardHost({ children, request, projectId, projectTitle }: Scope & { children: ReactNode; request?: string }) {
+  const { layout } = useBoard();
+  const [width, setWidth] = useState(0);
   const [scope, select] = useState<Scope>();
-  const conversations = useRef(new Map<string, Conversation>());
-  const open = useCallback((value: Scope = {}) => {
-    const key = value.projectId ?? '';
-    if (!conversations.current.has(key)) conversations.current.set(key, { draft: '' });
-    select(value);
-  }, []);
-  const close = useCallback(() => select(undefined), []);
+  // A reply can arrive after the user switches projects or goes back to the board.
+  // Keep drafts and in-flight updates keyed to the conversation that sent them.
+  const [threads, setThreads] = useState<Record<string, Conversation>>({});
+  const open = useCallback((value: Scope = {}) => select(value), []);
   useEffect(() => { if (request) open({ projectId, projectTitle }); }, [request, projectId, projectTitle, open]);
-  return <OpenSteward.Provider value={open}><View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-    <View aria-hidden={!!scope} importantForAccessibility={scope ? 'no-hide-descendants' : 'auto'}
-      pointerEvents={scope ? 'none' : 'auto'} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{children}</View>
-    {scope && <StewardDrawer key={scope.projectId ?? ''} scope={scope} conversation={conversations.current.get(scope.projectId ?? '')!} close={close} />}
-  </View></OpenSteward.Provider>;
+  const split = !layout.compact && width >= 920;
+  const key = scope?.projectId ?? '';
+  const update = (patch: Partial<Conversation>) => setThreads(prior => ({
+    ...prior, [key]: { ...(prior[key] ?? empty), ...patch },
+  }));
+  const close = useCallback(() => select(undefined), []);
+  return <OpenSteward.Provider value={open}><Docked.Provider value={!!scope && split}>
+    <View style={{ flex: 1, minHeight: 0, flexDirection: 'row' }} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
+      <View style={{ flex: 1, minWidth: 0, minHeight: 0, display: scope && !split ? 'none' : 'flex' }}>{children}</View>
+      {scope && <View style={{ width: split ? Math.min(420, Math.round(width * 0.34)) : '100%', minHeight: 0 }}>
+        <StewardPane key={key} scope={scope} split={split} conversation={threads[key] ?? empty} update={update} close={close} />
+      </View>}
+    </View>
+  </Docked.Provider></OpenSteward.Provider>;
 }
 
-function StewardDrawer({ scope, conversation, close }: { scope: Scope; conversation: Conversation; close(): void }) {
+function StewardPane({ scope, split, conversation, update, close }: {
+  scope: Scope; split: boolean; conversation: Conversation; update(patch: Partial<Conversation>): void; close(): void;
+}) {
   const { theme: { colors }, navigation } = useBoard();
   const api = usePaseo();
   const create = useRpc(askSteward);
-  const input = useRef<TextInput>(null);
+  const cache = useQueryClient();
   const history = useRef<ScrollView>(null);
   const atEnd = useRef(true);
   const panel = useRef<View>(null);
-  const offset = useRef(new Animated.Value(1)).current;
-  const [question, setQuestion] = useState(conversation.draft);
-  const [agent, setAgent] = useState(conversation.agent);
-  const setDraft = (text: string) => { conversation.draft = text; setQuestion(text); };
+  const input = useRef<TextInput>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const { draft, agent, sending, error } = conversation;
+
   const timeline = useQuery({
     queryKey: ['steward-conversation', agent?.serverId, agent?.agentId], enabled: !!agent, retry: false,
     queryFn: async () => {
@@ -60,88 +73,98 @@ function StewardDrawer({ scope, conversation, close }: { scope: Scope; conversat
         }) };
     }, refetchInterval: q => q.state.data?.status === 'idle' ? 8000 : 2000,
   });
-  const send = useMutation({ mutationFn: async () => {
-    const text = question.trim();
-    if (conversation.attempt?.text !== text) conversation.attempt = { text, key: 'steward-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
-    if (agent) {
-      const handle = api.agents.ref(agent.agentId);
-      await handle.refresh();
-      if (handle.status !== 'idle') throw new Error('Wait for Steward to finish this turn before sending another question.');
-      await handle.send(text, { messageId: conversation.attempt.key });
-      atEnd.current = true;
-    } else {
-      const created = await create({ question: text, projectId: scope.projectId, requestKey: conversation.attempt.key });
-      conversation.agent = created;
-      setAgent(created);
-    }
-    conversation.attempt = undefined;
-    setDraft('');
-  }, onSuccess: () => { if (agent) void timeline.refetch(); }, retry: false });
-  const dismiss = useCallback(() => { if (!send.isPending) close(); }, [send.isPending, close]);
-  const onDismiss = useRef(dismiss);
-  onDismiss.current = dismiss;
+
+  async function send() {
+    if (sending) return;
+    const text = draft.trim();
+    const attempt = conversation.attempt?.text === text ? conversation.attempt :
+      { text, key: 'steward-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) };
+    update({ sending: true, error: undefined, attempt });
+    try {
+      if (agent) {
+        const handle = api.agents.ref(agent.agentId);
+        await handle.refresh();
+        if (handle.status !== 'idle') throw new Error('Wait for Steward to finish this turn before sending another question.');
+        await handle.send(text, { messageId: attempt.key });
+        atEnd.current = true;
+        void cache.invalidateQueries({ queryKey: ['steward-conversation', agent.serverId, agent.agentId] });
+        update({ sending: false, draft: '', attempt: undefined });
+      } else {
+        const created = await create({ question: text, projectId: scope.projectId, requestKey: attempt.key });
+        update({ agent: created, sending: false, draft: '', attempt: undefined });
+      }
+    } catch (err) { update({ sending: false, error: err instanceof Error ? err.message : 'Could not send the question. Try again.' }); }
+  }
+
+  const back = useCallback(() => {
+    close();
+    const previous = previousFocus.current;
+    if (previous) requestAnimationFrame(() => { if (previous.isConnected) previous.focus(); });
+  }, [close]);
   useEffect(() => {
-    const animation = Animated.timing(offset, { toValue: 0, duration: 180, useNativeDriver: Platform.OS !== 'web' });
-    animation.start();
-    // Web refs expose DOM focus methods. Keep keyboard interaction inside the drawer,
-    // including when its parent is the browser's fullscreen element.
     const element = panel.current as unknown as HTMLElement | null;
     const doc = element?.ownerDocument;
-    const previous = doc?.activeElement as HTMLElement | null;
-    input.current?.focus();
+    previousFocus.current = doc?.activeElement as HTMLElement | null;
+    if (doc) element?.focus({ preventScroll: true });
+    // Escape inside the conversation should not consume keyboard shortcuts on the board.
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onDismiss.current(); }
-      if (event.key !== 'Tab' || !element || !doc) return;
-      const nodes = Array.from(element.querySelectorAll<HTMLElement>('button,input,textarea,[tabindex="0"]'))
-        .filter(el => el.tabIndex >= 0 && !el.matches(':disabled,[aria-disabled="true"]') && el.getClientRects().length);
-      const first = nodes[0], last = nodes.at(-1);
-      if (!first || !last) return;
-      if (!element.contains(doc.activeElement) || (event.shiftKey ? doc.activeElement === first : doc.activeElement === last)) {
-        event.preventDefault(); (event.shiftKey ? last : first).focus();
+      if (event.key === 'Escape' && element?.contains(event.target as Node)) {
+        event.preventDefault(); event.stopPropagation(); back();
       }
     };
-    doc?.addEventListener('keydown', keydown, true);
-    const back = Platform.OS === 'android' ? BackHandler.addEventListener('hardwareBackPress', () => { onDismiss.current(); return true; }) : undefined;
-    return () => { animation.stop(); back?.remove(); doc?.removeEventListener('keydown', keydown, true); previous?.focus?.(); };
-  }, [offset]);
+    element?.addEventListener?.('keydown', keydown);
+    const listener = Platform.OS === 'android' ? BackHandler.addEventListener('hardwareBackPress', () => { back(); return true; }) : undefined;
+    return () => { element?.removeEventListener?.('keydown', keydown); listener?.remove(); };
+  }, [back]);
+
   const suggestions = scope.projectId ? ['What is blocking this project?', 'What changed recently?', 'What should I do next?']
     : ['Which projects need my input?', 'Summarize recent decisions.', 'What should I prioritize today?'];
-  return <View style={[StyleSheet.absoluteFill, { zIndex: 10, alignItems: 'flex-end' }]}>
-    <Pressable accessible={false} tabIndex={-1} onPress={dismiss} style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.35)' }]} />
-    <Animated.View style={{ height: '100%', width: '100%', maxWidth: 440, backgroundColor: colors.surface1, borderLeftWidth: 1,
-      borderColor: colors.border, transform: [{ translateX: offset.interpolate({ inputRange: [0, 1], outputRange: [0, 440] }) }] }}>
-      <View ref={panel} role="dialog" aria-modal accessibilityViewIsModal accessibilityLabel="Ask Steward" style={{ flex: 1 }}>
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-          <View style={{ ...row, justifyContent: 'space-between', padding: 14, borderBottomWidth: 1, borderColor: colors.border }}>
-            <View style={{ flex: 1 }}><Words tone="heading">Ask Steward</Words><Words tone="muted">{scope.projectTitle ?? scope.projectId ?? 'All projects'}</Words></View>
-            <Pressable accessibilityRole="button" accessibilityLabel="Close Steward" disabled={send.isPending} onPress={dismiss} style={{ padding: 8 }}>
-              <Icon name="X" size={18} color={colors.foregroundMuted} /></Pressable>
-          </View>
-          <ScrollView ref={history} keyboardShouldPersistTaps="handled" scrollEventThrottle={100}
-            onScroll={({ nativeEvent: e }) => { atEnd.current = e.contentSize.height - e.layoutMeasurement.height - e.contentOffset.y < 72; }}
-            onContentSizeChange={() => { if (agent && atEnd.current) history.current?.scrollToEnd({ animated: false }); }} style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 12 }}>
-            {!agent ? <><Words tone="muted">Ask about progress, blockers or decisions.</Words>
-              {suggestions.map(prompt => <Action key={prompt} label={prompt} selected={prompt === question} disabled={send.isPending} onPress={() => setDraft(prompt)} />)}</> : <>
-              {timeline.data?.older && <Words tone="muted">Showing recent messages.</Words>}
-              {timeline.data?.messages.map(message => <View key={message.seq} style={{ gap: 3 }}>
-                <Words tone={message.role === 'Error' ? 'warning' : 'muted'}>{message.role}</Words><Words>{message.text}</Words></View>)}
-              {timeline.isError ? <><Words tone="warning">{timeline.error.message}</Words><Action label="Retry" onPress={() => void timeline.refetch()} /></>
-                : timeline.data?.permissions ? <Words tone="warning">Open the conversation to review the permission request.</Words>
-                : <Words tone="muted">{timeline.isPending ? 'Loading conversation…' : timeline.data.status === 'running' ? 'Steward is working…' : timeline.data.status === 'idle' ? 'Ready for a follow-up.' : timeline.data.status}</Words>}
-              {navigation && <Action label="Open conversation in Paseo" onPress={() => navigation.openAgent(agent)} />}
-            </>}
-          </ScrollView>
-          <View style={{ padding: 14, gap: 8, borderTopWidth: 1, borderColor: colors.border }}>
-            <TextInput ref={input} multiline editable={!send.isPending} accessibilityLabel="Your question" placeholder={agent ? 'Ask a follow-up…' : 'Your question…'}
-              value={question} onChangeText={setDraft} placeholderTextColor={colors.foregroundMuted}
-              style={{ minHeight: 66, maxHeight: 120, textAlignVertical: 'top', padding: 10, color: colors.foreground,
-                borderWidth: 1, borderRadius: 8, borderColor: colors.border, backgroundColor: colors.surface0 }} />
-            {send.isError && <Words tone="warning">{send.error.message}</Words>}
-            <Action primary label={send.isPending ? 'Sending…' : question.trim() || agent ? 'Send question' : 'Get a briefing'}
-              disabled={send.isPending || (!!agent && (!question.trim() || timeline.data?.status !== 'idle'))} onPress={() => send.mutate()} />
-          </View>
-        </KeyboardAvoidingView>
+  const composer = <View style={{ gap: 8 }}>
+    <TextInput ref={input} multiline editable={!sending} accessibilityLabel="Your question"
+      placeholder={agent ? 'Ask a follow-up…' : scope.projectId ? 'Ask about this project…' : 'Ask about your projects…'}
+      value={draft} onChangeText={text => update({ draft: text })}
+      placeholderTextColor={colors.foregroundMuted} style={{ minHeight: 76, maxHeight: 128, textAlignVertical: 'top', padding: 11,
+        color: colors.foreground, borderWidth: 1, borderRadius: 8, borderColor: colors.border, backgroundColor: colors.surface0 }} />
+    {error && <Words tone="warning">{error}</Words>}
+    <Action primary label={sending ? 'Sending…' : draft.trim() || agent ? 'Send question' : 'Get a briefing'}
+      disabled={sending || (!!agent && (!draft.trim() || timeline.data?.status !== 'idle'))} onPress={() => void send()} />
+  </View>;
+
+  return <View ref={panel} role="region" tabIndex={-1} accessibilityLabel="Steward conversation" style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface1,
+    borderLeftWidth: split ? 1 : 0, borderColor: colors.border }}>
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+      <View style={{ ...row, paddingHorizontal: 14, minHeight: 52, borderBottomWidth: 1, borderColor: colors.border }}>
+        {!split && <Pressable accessibilityRole="button" accessibilityLabel="Back to workspace" onPress={back} style={{ ...row, paddingVertical: 8, paddingRight: 8 }}>
+          <Icon name="ArrowLeft" size={16} color={colors.foreground} /><Text style={{ color: colors.foreground }}>Back</Text>
+        </Pressable>}
+        <View style={{ flex: 1, ...row }}><Icon name="MessageCircle" size={16} color={colors.accent} /><Words tone="heading">Steward</Words></View>
+        {split && <Pressable accessibilityRole="button" accessibilityLabel="Close Steward" onPress={back} style={{ padding: 8 }}>
+          <Icon name="X" size={17} color={colors.foregroundMuted} /></Pressable>}
       </View>
-    </Animated.View>
+      <View style={{ ...row, paddingHorizontal: 16, paddingVertical: 9, backgroundColor: colors.surface0 }}>
+        <Icon name={scope.projectId ? 'Folder' : 'Layers'} size={14} color={colors.foregroundMuted} />
+        <Text numberOfLines={2} style={{ flex: 1, color: colors.foregroundMuted, fontSize: 13 }}>{scope.projectTitle ?? scope.projectId ?? 'All projects'}</Text>
+      </View>
+      <ScrollView ref={history} keyboardShouldPersistTaps="handled" style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 14 }}
+        scrollEventThrottle={100} onScroll={({ nativeEvent: e }) => { atEnd.current = e.contentSize.height - e.layoutMeasurement.height - e.contentOffset.y < 72; }}
+        onContentSizeChange={() => { if (agent && atEnd.current) history.current?.scrollToEnd({ animated: false }); }}>
+        {!agent ? <>{composer}<View style={{ gap: 2 }}>
+          {suggestions.map(prompt => <Pressable key={prompt} accessibilityRole="button" disabled={sending}
+            onPress={() => { update({ draft: prompt }); input.current?.focus(); }}
+            style={({ pressed }) => ({ ...row, paddingVertical: 8, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+            <Icon name="CornerDownRight" size={14} color={colors.foregroundMuted} />
+            <Text style={{ flex: 1, color: colors.foreground, fontSize: 14 }}>{prompt}</Text>
+          </Pressable>)}</View></> : <>
+          {timeline.data?.older && <Words tone="muted">Showing recent messages.</Words>}
+          {timeline.data?.messages.map(message => <View key={message.seq} style={{ gap: 4 }}>
+            <Words tone={message.role === 'Error' ? 'warning' : 'muted'}>{message.role}</Words><Words>{message.text}</Words></View>)}
+          {timeline.isError ? <><Words tone="warning">{timeline.error.message}</Words><Action label="Retry" onPress={() => void timeline.refetch()} /></>
+            : timeline.data?.permissions ? <Words tone="warning">Open the conversation to review the permission request.</Words>
+            : <Words tone="muted">{timeline.isPending ? 'Loading conversation…' : timeline.data.status === 'running' ? 'Steward is working…' : timeline.data.status === 'idle' ? 'Ready for a follow-up.' : timeline.data.status}</Words>}
+          {navigation && <Action label="Open conversation in Paseo" onPress={() => navigation.openAgent(agent)} />}
+        </>}
+      </ScrollView>
+      {agent && <View style={{ padding: 14, borderTopWidth: 1, borderColor: colors.border }}>{composer}</View>}
+    </KeyboardAvoidingView>
   </View>;
 }

@@ -1,6 +1,6 @@
 # task-manager
 
-Open **Task Manager** in the sidebar to see every project. The board groups projects into Needs attention, In progress, Planned, and On hold & closed. Cards show the decision, blocker, or next milestone behind their placement. Select a card to answer a question, resolve a blocker, or open a linked session. Wide windows keep the board alongside the brief. Narrow windows show one grouped list with a return path from the brief. Use the expand button in supported browsers to enter full screen. **Ask Steward** opens a right-hand drawer for one project or the whole board. Read replies and ask follow-up questions there, or open the conversation in Paseo to review a permission request.
+Open **Task Manager** in the sidebar to see every project. The board groups projects into Needs attention, In progress, Planned, and On hold & closed. Cards show the decision, blocker, or next milestone behind their placement. Select a card to answer a question, resolve a blocker, or open a linked session. Wide windows keep the board alongside the brief. Narrow windows show one grouped list with a return path from the brief. Use the expand button in supported browsers to enter full screen. **Ask Steward** opens a conversation beside your work on wide screens. On narrow screens, use Back to return to the same project or board. Read replies and ask follow-up questions there, or open the conversation in Paseo to review a permission request.
 
 ![Project board with example project data](assets/project-board.png)
 

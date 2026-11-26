@@ -28,7 +28,7 @@ export function ProjectInspector({ project, close }: { project: BoardProjectCard
       <View style={{ gap: 4 }}><Words tone="muted">{[project.priority, stageLabels[project.stage]].filter(Boolean).join('  ·  ')}</Words>
         <Words tone="title">{project.title}</Words>{project.summary && <Words>{project.summary}</Words>}
       </View>
-      <View style={row}><Action primary label="Open project" onPress={open} /><Action label="Ask Steward" onPress={() => ask({ projectId: project.id, projectTitle: project.title })} /></View>
+      <View style={row}><Action primary label="Open project" onPress={open} /><Action label="Ask about this project" onPress={() => ask({ projectId: project.id, projectTitle: project.title })} /></View>
       {!!project.pending_questions.length && <><Words tone="heading">Decisions needed</Words>{project.pending_questions.map(q =>
         <Card key={q.id}><Words>{q.prompt}</Words>{q.context && <Words tone="muted">{q.context}</Words>}<QuestionActions question={q} project={loaded ?? undefined} /></Card>)}</>}
       {!!project.open_blockers.length && <><Words tone="heading">Open blockers</Words>{project.open_blockers.map(b => <View key={b.id}

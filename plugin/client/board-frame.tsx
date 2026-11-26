@@ -49,9 +49,9 @@ export function BoardFrame({ tab, change, children, counts, stewardRequest, proj
       else await fullscreenRoot.requestFullscreen();
     } catch { setError('This window could not switch full-screen mode.'); }
   }
-  return <View ref={root} collapsable={false} onLayout={e => setWidth(e.nativeEvent.layout.width)} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
+  return <View ref={root} collapsable={false} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
     <StewardHost request={stewardRequest} projectId={projectId} projectTitle={projectTitle}>
-      <View style={{ paddingHorizontal: layout.compact ? 12 : 18, paddingTop: wide ? 0 : 8, gap: 4, backgroundColor: colors.surface1,
+      <View onLayout={e => setWidth(e.nativeEvent.layout.width)} style={{ paddingHorizontal: layout.compact ? 12 : 18, paddingTop: wide ? 0 : 8, gap: 4, backgroundColor: colors.surface1,
         borderBottomWidth: 1, borderColor: colors.border }}>
         <View style={{ ...row, justifyContent: 'space-between', minHeight: wide ? 52 : 38 }}>
           <View style={{ ...row, gap: 9 }}>
