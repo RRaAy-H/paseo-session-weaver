@@ -21,6 +21,8 @@ const project = z.looseObject({
   id: string, title: string, stage: z.enum(STAGES), priority: optionalText, summary: optionalText, why: optionalText,
   done_criteria: optionalText, created_by: string, created_at: string, locks: strings, last_activity_at: string,
   current_milestone: z.looseObject({ title: string, checked_ref: optionalText.optional() }).nullable(), open_todos: task.array(), open_blockers: blocker.array(),
+  active_sessions: sessionTag.array(),
+  milestones_progress: z.object({ done: number, doing: number, todo: number }),
   pending_questions: question.array(),
 });
 const detail = project.extend({

@@ -1,6 +1,8 @@
 # task-manager
 
-Open **Task Manager** in the sidebar to see every project. Filter by stage, blockers or requests for input, then open a project to review its work, linked sessions and history. **Ask Steward** starts an English-language briefing for one project or the whole board.
+Open **Task Manager** in the sidebar to see every project. The board groups projects into Needs attention, In progress, Planned, and On hold & closed. Cards show the decision, blocker, or next milestone behind their placement. Select a card to answer a question, resolve a blocker, or open a linked session. Wide windows keep the board alongside the brief. Narrow windows show one grouped list with a return path from the brief. Use the expand button in supported browsers to enter full screen. **Ask Steward** starts an English-language briefing for one project or the whole board.
+
+![Project board with example project data](assets/project-board.png)
 
 Choose which Paseo hosts contribute sessions in settings. The plugin runs the center, web board and MCP endpoint in its own process and continues collecting when the app is closed.
 

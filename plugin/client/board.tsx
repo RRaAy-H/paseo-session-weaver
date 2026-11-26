@@ -4,16 +4,17 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type ReactElement } from 'react';
 import { Text, View } from 'react-native';
 
+import { BoardFrame, type BoardTab } from './board-frame.tsx';
 import { ProjectList } from './projects.tsx';
 import { boardOverview, boardQuestions } from '../shared/board.ts';
 import { boardSnooze, boardSync } from '../shared/board-writes.ts';
 import { QuestionActions, WriteButton } from './board-controls.tsx';
-import { Action, BoardTime, Card, openAddress, Page, Tabs, Read, row, useBoard, useBoardQuery, Words } from './board-ui.tsx';
+import { Action, BoardTime, Card, openAddress, Page, Read, row, useBoard, useBoardQuery, Words } from './board-ui.tsx';
 
 export function BoardSidebar({ openScreen, currentScreen, theme }: PluginSidebarItemProps): ReactElement {
   const overview = useBoardQuery(boardOverview, {});
   const count = overview.data && 'value' in overview.data ? overview.data.value.overview.pending.length : undefined;
-  return <SidebarRow label="Task Manager" icon="ListTodo" active={currentScreen?.screenId === 'board'} onPress={() => openScreen({ screenId: 'board' })}
+  return <SidebarRow label="Task Manager" icon="ListTodo" active={!!currentScreen} onPress={() => openScreen({ screenId: 'board' })}
     trailing={count ? <Text style={{ color: theme.colors.foregroundMuted }}>{count}</Text> : undefined} />;
 }
 
@@ -25,9 +26,8 @@ function duration(ms: number | null): string {
   return minutes < 1440 ? Math.floor(minutes / 60) + ' hr' : Math.floor(minutes / 1440) + ' days';
 }
 
-const tabs = ['Projects', 'Inbox', 'Activity', 'Sources'] as const;
 export function BoardScreen(): ReactElement {
-  const [tab, setTab] = useState<typeof tabs[number]>('Projects');
+  const [tab, setTab] = useState<BoardTab>('Projects');
   const { host, navigation, openScreen } = useBoard();
   const overview = useBoardQuery(boardOverview, {});
   const read = useRpc(boardOverview);
@@ -45,12 +45,10 @@ export function BoardScreen(): ReactElement {
   // Only visiting the inbox consumes the panel cursor. Background refreshes and sidebar reads share a separate query.
   const since = useQuery({ queryKey: ['panel-visit', host.id], queryFn: () => read({ markRead: true }),
     enabled: tab === 'Inbox' && !!overview.data && 'value' in overview.data, staleTime: Infinity, gcTime: 0, refetchOnMount: 'always', retry: false });
-  return <Page>
-    <View style={{ ...row, justifyContent: 'space-between' }}>
-      <Tabs options={tabs} value={tab} change={setTab} />
-      <Action label="Ask Steward" primary onPress={() => openScreen({ screenId: 'ask-steward' })} />
-    </View>
-    {tab === 'Projects' ? <ProjectList /> : <Read query={overview}>{({ overview: snapshot, targets, at, machines, usage }) => {
+  const snapshot = overview.data && 'value' in overview.data ? overview.data.value : undefined;
+  return <BoardFrame tab={tab} change={setTab} counts={{ Inbox: snapshot?.overview.pending.length, Activity: snapshot?.overview.running.length,
+    Sources: snapshot?.overview.sources.length }}>
+    {tab === 'Projects' ? <ProjectList /> : <Page><Read query={overview}>{({ overview: snapshot, targets, at, machines, usage }) => {
       if (tab === 'Inbox') return <>
         <Words tone="title">Inbox · {snapshot.pending.length}</Words>
         {!snapshot.pending.length && <Words tone="muted">Your inbox is clear.</Words>}
@@ -103,6 +101,6 @@ export function BoardScreen(): ReactElement {
         {usage && <><Words tone="heading">Tool detail storage</Words><Words>{(usage.used / 1048576).toFixed(2)} MiB / {(usage.limit / 1048576).toFixed(0)} MiB</Words>
           <BoardTime prefix="Oldest retained · " at={usage.oldest} empty="None" suffix={usage.blocked ? ' · Over limit after cleanup' : ''} /></>}
       </>;
-    }}</Read>}
-  </Page>;
+    }}</Read></Page>}
+  </BoardFrame>;
 }

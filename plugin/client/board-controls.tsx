@@ -107,15 +107,18 @@ function Locks({ table, id, locks }: { table: string; id: string; locks: string[
     run={() => operate({ op: 'unlock_field', args: { table, id, field } })} />)}</View>;
 }
 export function ProjectEditor({ project }: { project?: BoardDetail }): ReactElement {
+  return <Disclosure label={project ? 'Edit project' : 'New project'}>{close => <ProjectForm project={project} close={close} />}</Disclosure>;
+}
+export function ProjectForm({ project, close }: { project?: BoardDetail; close(): void }): ReactElement {
   const fields: Field[] = (['title', 'summary', 'why', 'done_criteria'] as const).map(name => ({
     name, label: fieldLabels[name], initial: String(project?.[name] ?? ''), multiline: name !== 'title',
   }));
   fields.push({ name: 'priority', label: 'Priority', initial: project?.priority ?? '', choices: priority, nullable: true });
   if (!project) fields.push({ name: 'stage', label: 'Stage', initial: 'idea', choices: stages });
-  return <Disclosure label={project ? 'Edit project' : 'New project'}>{close => <>
+  return <>
     <Fields fields={fields} op={project ? 'update_project' : 'create_project'} args={project ? { project: project.id } : {}} editing={!!project} close={close} />
     {project && <Locks table="projects" id={project.id} locks={project.locks} />}
-  </>}</Disclosure>;
+  </>;
 }
 
 export function StageEditor({ project }: { project: BoardDetail }): ReactElement {

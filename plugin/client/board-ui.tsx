@@ -52,12 +52,12 @@ export function Action({ label, onPress, selected = false, disabled = false, pri
     <Text style={{ color: selected || primary ? colors.accentForeground : colors.foreground, fontSize: 14 }}>{label}</Text>
   </Pressable>;
 }
-export function Tabs<T extends string>({ options, value, change }: { options: readonly T[]; value: T; change(tab: NoInfer<T>): void }) {
+export function Tabs<T extends string>({ options, value, change, counts }: { counts?: Partial<Record<T, number>>; options: readonly T[]; value: T; change(tab: NoInfer<T>): void }) {
   const { theme: { colors } } = useBoard();
   return <View accessibilityRole="tablist" style={{ ...row, gap: 2 }}>{options.map(tab =>
-    <Pressable key={tab} accessibilityRole="tab" accessibilityState={{ selected: value === tab }} onPress={() => change(tab)}
+    <Pressable key={tab} accessibilityRole="tab" accessibilityLabel={tab} accessibilityState={{ selected: value === tab }} onPress={() => change(tab)}
       style={{ paddingHorizontal: 9, paddingVertical: 10, borderBottomWidth: 2, borderColor: value === tab ? colors.accent : colors.border }}>
-      <Text style={{ fontSize: 14, fontWeight: value === tab ? '600' : '400', color: value === tab ? colors.foreground : colors.foregroundMuted }}>{tab}</Text>
+      <Text style={{ fontSize: 14, fontWeight: value === tab ? '600' : '400', color: value === tab ? colors.foreground : colors.foregroundMuted }}>{tab}{counts?.[tab] ? `  ${counts[tab]}` : ''}</Text>
     </Pressable>)}</View>;
 }
 export function Card({ children }: { children: ReactNode }): ReactElement {
