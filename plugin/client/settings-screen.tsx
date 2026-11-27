@@ -1,6 +1,6 @@
 import type { PluginTheme } from '@getpaseo/plugin';
 import { useRpc, type PluginSurfaceProps } from '@getpaseo/plugin/client';
-import { Icon, Markdown } from '@getpaseo/plugin/client/ui';
+import { Icon, Markdown, SettingsRow as HostRow } from '@getpaseo/plugin/client/ui';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Image, Platform, Pressable, ScrollView, Text, View } from 'react-native';
@@ -12,9 +12,10 @@ import boardPreview from '../assets/previews/board.jpg';
 import inboxPreview from '../assets/previews/inbox.jpg';
 import stewardPreview from '../assets/previews/steward.jpg';
 import { DatabaseSettings, HostSettings, StoragePreferences } from './settings-controls.tsx';
-import { SettingsLook, settingsLook, useSettingsLook } from './settings-look.tsx';
+import { SettingsLook, SettingsRow, SettingsSection, settingsLook, useSettingsLook } from './settings-look.tsx';
 import { ModelSettings } from './models.tsx';
 import { ReleaseNotes } from './release-notes.tsx';
+import { useCatalogDetails } from './catalog-details.ts';
 import { catalogOverview } from '../shared/settings.ts';
 import { SourceSettings } from './source-settings.tsx';
 
@@ -64,32 +65,32 @@ function Columns({ wide, left, right }: { wide: boolean; left: ReactNode; right:
   </View>;
 }
 
-function SettingsFooter({ colors, host, embedded, width }: { colors: Colors; host: PluginSurfaceProps['host']; embedded: boolean; width: number }) {
+function SettingsFooter({ colors, host, embedded }: { colors: Colors; host: PluginSurfaceProps['host']; embedded: boolean }) {
   const { font } = useSettingsLook();
+  const { source, attached } = useCatalogDetails(embedded);
   const readCatalog = useRpc(catalogOverview);
   const catalog = useQuery({ queryKey: ['task-manager-catalog-overview', host.id], queryFn: () => readCatalog({}),
     enabled: embedded, staleTime: Infinity, retry: false });
-  const cellWidth = width >= 960 ? '16.666%' : width >= 580 ? '33.333%' : '50%';
   const rows = [
     ['Package version', pkg.version], ['Source revision', TASK_MANAGER_REVISION ?? 'Unavailable'],
     ['Manifest ID', manifest.id], ['Paseo requirement', manifest.requirements.paseo],
     ['Node.js requirement', pkg.engines.node], ['Connected host', host.label || host.id],
   ];
-  return <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 16, gap: 24 }}>
-    {(!embedded || catalog.isError || catalog.data === false) && <OverviewSection colors={colors} />}
-    <View style={{ gap: 8 }}>
-      <Text accessibilityRole="header" style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted }}>
-        {embedded ? 'Build information' : 'Details'}
-      </Text>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', borderWidth: 1, borderColor: colors.border, borderRadius: 8,
-        backgroundColor: colors.surface1, paddingHorizontal: 16, paddingVertical: 14, rowGap: 12 }}>
-        {rows.map(([label, value]) => <View key={label} style={{ width: cellWidth, paddingRight: 10, minWidth: 0, gap: 2 }}>
-          <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>{label}</Text>
-          <Text selectable style={{ color: colors.foreground, ...font(), fontWeight: '500' }}>{value}</Text>
-        </View>)}
-      </View>
-    </View>
-  </View>;
+  const value = (text: string) => <Text selectable numberOfLines={1} style={{ color: colors.foregroundMuted, maxWidth: 320, ...font() }}>{text}</Text>;
+  const overview = !embedded || catalog.isError || catalog.data === false;
+  return <>
+    {/* Host rows for the gallery's Details card; each carries its own divider because the card adds none. */}
+    {embedded && Platform.OS === 'web' && <View ref={source} style={{ display: 'none' }}>
+      {rows.map(([label, text]) => <View key={label} style={{ borderTopWidth: 1, borderTopColor: colors.border }}>
+        <HostRow label={label}>{value(text)}</HostRow></View>)}
+    </View>}
+    {(overview || !attached) && <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 16, gap: 24 }}>
+      {overview && <OverviewSection colors={colors} />}
+      {!attached && <SettingsSection title="Details">
+        {rows.map(([label, text]) => <SettingsRow key={label} label={label}>{value(text)}</SettingsRow>)}
+      </SettingsSection>}
+    </View>}
+  </>;
 }
 
 function OverviewSection({ colors }: { colors: Colors }) {
@@ -149,7 +150,7 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
     {tab === 'Models' && <ModelSettings wide={wide} />}
     {tab === 'System' && <Columns wide={wide} left={<DatabaseSettings />} right={<StoragePreferences />} />}
     {tab === 'Version' && <ReleaseNotes colors={colors} />}
-    <SettingsFooter width={width} colors={colors} host={props.host} embedded={!!props.embedded} />
+    <SettingsFooter colors={colors} host={props.host} embedded={!!props.embedded} />
   </SettingsLook.Provider>;
   if (props.embedded) {
     // The gallery already owns the vertical scroll view.
