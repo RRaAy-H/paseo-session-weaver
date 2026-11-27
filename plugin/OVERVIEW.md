@@ -8,7 +8,7 @@ Use the Back button at the top of project, session and turn details to return to
 
 ![Project board with example project data](assets/project-board.png)
 
-Open the settings gear and choose **Sources** to review host status and digest coverage, sync now, or manage collection hosts. **Models** contains model and account preferences. **System** contains database recovery and storage limits. **Version** shows the installed package version, source revision when available, requirements and expanded overview. Read the installed build notes offline, or use **Check for updates** to compare with the latest public GitHub release. The plugin runs the center, web board and MCP endpoint in its own process and continues collecting when the app is closed.
+Open the settings gear and choose **Sources** to review host status and digest coverage, sync now, or manage collection hosts. **Models** contains model and account preferences. **System** contains database recovery and storage limits. **Version** opens in place with release notes and the expanded overview. The footer under every settings tab shows the package version, source revision and requirements. Read the installed build notes offline, or use **Check for updates** to compare with the latest public GitHub release. The plugin runs the center, web board and MCP endpoint in its own process and continues collecting when the app is closed.
 
 The collector reads sessions on the local daemon and hosts registered with that daemon. It stores session metadata, conversations and bounded tool details in the local center. That center may use its own model provider to summarize the conversations. Each source resumes from the last position acknowledged by the center.
 

@@ -10,7 +10,7 @@ export default function contribute(client: PluginClientContext) {
   const links = { openScreen: client.openScreen, openSettings: client.openSettings };
   const registrations = [
     client.addSettingsScreen({ id: 'collection', title: 'Task Manager', icon: 'ListTodo', Component: props =>
-      <SettingsScreen {...props} openVersion={() => client.openScreen({ screenId: 'settings', params: { from: 'catalog', tab: 'Version' } })} /> }),
+      <SettingsScreen {...props} embedded /> }),
     client.addSidebarHeaderItem({ id: 'board', title: 'Task Manager', Component: props =>
       <BoardSurface surface={{ ...props, ...links }}><BoardSidebar {...props} /></BoardSurface> }),
     client.addScreen({ id: 'board', title: 'Task Manager', Component: props =>
