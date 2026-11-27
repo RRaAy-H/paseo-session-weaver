@@ -14,6 +14,7 @@ import { manageModels } from '../server/models.ts';
 let dir: string;
 let center: RunningCenter;
 const log = vi.fn();
+const background = vi.fn(async () => ({ ok: false as const, kind: 'other' as const, message: 'test', durationMs: 1 }));
 const runner = vi.fn(async () => ({ ok: false as const, kind: 'rate_limit' as const, message: 'fixture', durationMs: 1 }));
 
 beforeEach(async () => {
@@ -22,7 +23,7 @@ beforeEach(async () => {
   const file = join(dir, 'config-oauth');
   writeFileSync(file, 'fixture-config-secret');
   center = await startCenter({ config: { ...config, port: 0, dbPath: ':memory:', understanding: { enabled: true, oauthTokenFile: file } },
-    configDir: dir, webDir: dir, log, runner });
+    configDir: dir, webDir: dir, log, runner, paseoRunner: background });
 });
 
 afterEach(async () => {
@@ -42,6 +43,19 @@ test('The next curator run uses the custom model saved through the settings hand
   const state = manageModels(center, {});
   expect(state.pause_reason).toContain('限流');
   expect(Date.parse(state.paused_until!)).toBeGreaterThan(Date.now());
+});
+
+test('the executor choice is applied to the next scheduler job without changing provider credentials', async () => {
+  const original = manageModels(center, {});
+  expect(original.executor).toBe('sdk');
+  expect(manageModels(center, { change: { kind: 'executor', executor: 'paseo' } }).provider).toEqual(original.provider);
+  const at = new Date(Date.now() - 3600_000).toISOString();
+  center.db.prepare(`INSERT INTO digests(session_key,chunk_ids,json,ts_start,ts_end,backfill,trivial,skipped,curated,created_at)
+    VALUES ('claude:fixture','[]','{}',?,?,0,0,0,0,?)`).run(at, at, at);
+  await vi.advanceTimersByTimeAsync(TICK_MS);
+  expect(background).toHaveBeenCalledWith(expect.objectContaining({ role: 'curate', model: original.roles.find(r => r.role === 'curate')?.model }));
+  expect(runner).not.toHaveBeenCalled();
+  expect(manageModels(center, { change: { kind: 'executor', executor: 'sdk' } }).executor).toBe('sdk');
 });
 
 test('Selecting an API key stores it privately and returns only its suffix.', () => {

@@ -2,7 +2,7 @@ import { View as LayoutView } from 'react-native';
 import { useEffect, useRef, useState } from 'react';
 import type { RpcInput, RpcOutput } from '@getpaseo/plugin';
 import { useRpc } from '@getpaseo/plugin/client';
-import { SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSelect, type SettingsInputHandle } from '@getpaseo/plugin/client/ui';
+import { SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSelect, type SettingsInputHandle } from './settings-look.tsx';
 
 import { localTime } from '../../src/shared/board-time.ts';
 import { CREDENTIAL_MODES } from '../../src/shared/model-settings.ts';
@@ -112,17 +112,17 @@ export function ModelSettings({ wide }: { wide: boolean }) {
       setSaving(false);
     }
   };
-  return <LayoutView style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 16 : 10 }}>
+  return <LayoutView style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 24 : 12 }}>
     {state && <LayoutView style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Analysis execution">
       <SettingsSelect label="Run analysis with" value={state.executor} disabled={saving}
         options={[{ value: 'sdk', label: 'Claude Agent SDK' }, { value: 'paseo', label: 'Paseo background agent' }]}
-        hint={state.executor === 'paseo' ? 'Uses the Claude provider login on this Paseo host. A private worker handles each job and is archived afterward.'
+        hint={state.executor === 'paseo' ? 'Uses the Claude provider login on this Paseo host. Each job has a separate worker. Its history remains in Paseo after archiving.'
           : 'Uses the account selected below for summaries, project curation and stage review.'}
         onValueChange={executor => void save({ kind: 'executor', executor })} />
       {state.executor === 'sdk' && <Account key={state.provider.mode + ':' + state.provider.origin} provider={state.provider} saving={saving} save={save} />}
       <WorkerCheck />
     </SettingsSection></LayoutView>}
-    <LayoutView style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Analysis models">
+    <LayoutView style={{ width: wide && state ? '44%' : undefined, maxWidth: wide && state ? 640 : undefined, minWidth: 0 }}><SettingsSection title="Analysis models">
       {readFailed && <SettingsRow label="Could not load model settings. Check the center status." />}
       {!state && !readFailed && <SettingsRow label="Loading model settings…" />}
       {state && <>

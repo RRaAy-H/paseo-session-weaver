@@ -1,6 +1,6 @@
 # task-manager
 
-从侧栏 **Task Manager** 打开项目列表。点 **Ask Steward** 可以用英文询问项目进度、阅读回答和继续追问。宽屏上对话与工作区并排，窄屏上用 **Back** 回到之前的项目或看板。右上角齿轮进入设置，**Sources** 管理来源和同步，**Models** 管理模型和账号，**System** 管理数据库和存储，**Version** 在原页显示更新记录。所有标签下方共用 Overview 和 Details，完整介绍默认展开。点 **Check for updates** 可检查公开发布的版本。
+从侧栏 **Task Manager** 打开项目列表。点 **Ask Steward** 可以用英文询问项目进度、阅读回答和继续追问。宽屏上对话与工作区并排，窄屏上用 **Back** 回到之前的项目或看板。右上角齿轮进入设置，**Sources** 管理来源和同步，**Models** 可选择由 Claude Agent SDK 或 Paseo 专用 Claude 后台 agent 整理上下文，并配置摘要、整理和复核模型，**System** 管理数据库和存储，**Version** 在原页显示更新记录。所有标签下方共用 Overview 和 Details，完整介绍默认展开。点 **Check for updates** 可检查公开发布的版本。
 
 插件在自己的进程里运行中心、网页和 MCP，采集选中主机的会话。关闭 app 后，采集器仍在后台运行。
 

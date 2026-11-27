@@ -2,8 +2,8 @@ import type { PluginTheme } from '@getpaseo/plugin';
 import { useRpc, type PluginSurfaceProps } from '@getpaseo/plugin/client';
 import { Icon, Markdown } from '@getpaseo/plugin/client/ui';
 import { useQuery } from '@tanstack/react-query';
-import { useState, type ReactNode } from 'react';
-import { Image, Pressable, ScrollView, Text, View } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Image, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 
 import manifest from '../paseo-plugin.json' with { type: 'json' };
 import pkg from '../package.json' with { type: 'json' };
@@ -12,6 +12,7 @@ import boardPreview from '../assets/previews/board.jpg';
 import inboxPreview from '../assets/previews/inbox.jpg';
 import stewardPreview from '../assets/previews/steward.jpg';
 import { DatabaseSettings, HostSettings, StoragePreferences } from './settings-controls.tsx';
+import { SettingsLook, settingsLook, useSettingsLook } from './settings-look.tsx';
 import { ModelSettings } from './models.tsx';
 import { ReleaseNotes } from './release-notes.tsx';
 import { catalogOverview } from '../shared/settings.ts';
@@ -37,18 +38,19 @@ const overviewBody = overview.replace(/^# .*\n/, '').replace(/^!\[.*?\]\(.*?\)\s
   .replace('(README.md)', '(https://github.com/yiju-zhao/paseo-task-manager/blob/main/plugin/README.md)').trim();
 
 function ProductIntro({ colors, compact }: { colors: Colors; compact: boolean }) {
+  const { font } = useSettingsLook();
   const [index, select] = useState(0);
   const preview = previews[index];
-  return <View style={{ flexDirection: compact ? 'column' : 'row', overflow: 'hidden', borderRadius: 10,
+  return <View style={{ flexDirection: compact ? 'column' : 'row', overflow: 'hidden', borderRadius: 8,
     borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
     <View style={{ flex: compact ? undefined : 1, minWidth: 0, padding: compact ? 12 : 16, gap: 6, justifyContent: 'center' }}>
-      <Text accessibilityRole="header" style={{ color: colors.foreground, fontSize: 21, fontWeight: '600' }}>Task Manager</Text>
-      <Text style={{ color: colors.foregroundMuted, fontSize: 14, lineHeight: 19 }}>{preview.description}</Text>
+      <Text accessibilityRole="header" style={{ color: colors.foreground, ...font(2), fontWeight: '600' }}>Task Manager</Text>
+      <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>{preview.description}</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>{previews.map((p, i) =>
         <Pressable key={p.name} accessibilityRole="button" accessibilityLabel={'Preview ' + p.name} accessibilityState={{ selected: i === index }}
           onPress={() => select(i)} style={{ backgroundColor: i === index ? colors.surface2 : colors.surface1,
             borderRadius: 5, paddingHorizontal: 8, paddingVertical: 6 }}>
-          <Text style={{ color: i === index ? colors.foreground : colors.foregroundMuted, fontSize: 12, fontWeight: i === index ? '600' : '400' }}>{p.name}</Text>
+          <Text style={{ color: i === index ? colors.foreground : colors.foregroundMuted, ...font(-1), fontWeight: i === index ? '600' : '400' }}>{p.name}</Text>
         </Pressable>)}</View>
     </View>
     <Image accessible accessibilityLabel={preview.name + ' preview with example project data'} source={{ uri: preview.image }} resizeMode="cover"
@@ -57,32 +59,33 @@ function ProductIntro({ colors, compact }: { colors: Colors; compact: boolean })
 }
 
 function Columns({ wide, left, right }: { wide: boolean; left: ReactNode; right: ReactNode }) {
-  return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 18 : 10 }}>
-    {[left, right].map((content, i) => <View key={i} style={{ flex: wide ? 1 : undefined, minWidth: 0 }}>{content}</View>)}
+  return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 24 : 12 }}>
+    {[left, right].map((content, i) => <View key={i} style={{ flex: wide && i === 0 ? 1 : undefined, width: wide && i === 1 ? '44%' : undefined, maxWidth: wide && i === 1 ? 640 : undefined, minWidth: 0 }}>{content}</View>)}
   </View>;
 }
 
 function SettingsFooter({ colors, host, embedded, width }: { colors: Colors; host: PluginSurfaceProps['host']; embedded: boolean; width: number }) {
+  const { font } = useSettingsLook();
   const readCatalog = useRpc(catalogOverview);
   const catalog = useQuery({ queryKey: ['task-manager-catalog-overview', host.id], queryFn: () => readCatalog({}),
     enabled: embedded, staleTime: Infinity, retry: false });
-  const cellWidth = width >= 940 ? '16.666%' : width >= 580 ? '33.333%' : '50%';
+  const cellWidth = width >= 960 ? '16.666%' : width >= 580 ? '33.333%' : '50%';
   const rows = [
     ['Package version', pkg.version], ['Source revision', TASK_MANAGER_REVISION ?? 'Unavailable'],
     ['Manifest ID', manifest.id], ['Paseo requirement', manifest.requirements.paseo],
     ['Node.js requirement', pkg.engines.node], ['Connected host', host.label || host.id],
   ];
-  return <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 16, gap: 14 }}>
+  return <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 16, gap: 24 }}>
     {(!embedded || catalog.isError || catalog.data === false) && <OverviewSection colors={colors} />}
-    <View style={{ gap: 7 }}>
-      <Text accessibilityRole="header" style={{ fontSize: 15, fontWeight: '600', color: colors.foreground }}>
+    <View style={{ gap: 8 }}>
+      <Text accessibilityRole="header" style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted }}>
         {embedded ? 'Build information' : 'Details'}
       </Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', borderWidth: 1, borderColor: colors.border, borderRadius: 8,
-        backgroundColor: colors.surface1, paddingHorizontal: 12, paddingVertical: 10, rowGap: 10 }}>
+        backgroundColor: colors.surface1, paddingHorizontal: 16, paddingVertical: 14, rowGap: 12 }}>
         {rows.map(([label, value]) => <View key={label} style={{ width: cellWidth, paddingRight: 10, minWidth: 0, gap: 2 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
-          <Text selectable style={{ color: colors.foreground, fontSize: 13, fontWeight: '500' }}>{value}</Text>
+          <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>{label}</Text>
+          <Text selectable style={{ color: colors.foreground, ...font(), fontWeight: '500' }}>{value}</Text>
         </View>)}
       </View>
     </View>
@@ -90,14 +93,15 @@ function SettingsFooter({ colors, host, embedded, width }: { colors: Colors; hos
 }
 
 function OverviewSection({ colors }: { colors: Colors }) {
+  const { font } = useSettingsLook();
   const [expanded, setExpanded] = useState(true);
   return <View style={{ gap: 6 }}>
     <Pressable accessibilityRole="button" accessibilityLabel="Overview" accessibilityState={{ expanded }}
       onPress={() => setExpanded(!expanded)} style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 8, minHeight: 32 }}>
-      <Text style={{ fontSize: 15, fontWeight: '600', color: colors.foreground }}>Overview</Text>
+      <Text style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted }}>Overview</Text>
       <Icon name={expanded ? 'ChevronUp' : 'ChevronDown'} size={15} color={colors.foregroundMuted} />
     </Pressable>
-    {expanded && <View style={{ padding: 14, backgroundColor: colors.surface1, borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
+    {expanded && <View style={{ padding: 16, backgroundColor: colors.surface1, borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
       <Markdown>{overviewBody}</Markdown>
     </View>}
   </View>;
@@ -109,34 +113,51 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
   const { theme: { colors } } = props;
   const [width, measure] = useState(0);
   const [tab, select] = useState<Tab>(props.params?.tab === 'Version' ? 'Version' : 'Sources');
-  const wide = width >= 810;
-  const compact = width < 580;
-  const content = <>
+  const compact = props.layout.compact;
+  const wide = !compact && width >= 960;
+  const look = settingsLook(props.theme, compact);
+  const { font } = look;
+  const root = useRef<View>(null);
+  // The desktop gallery centres settings in a capped host column. Restore that
+  // column on exit so the wider layout applies only while this plugin is open.
+  useEffect(() => {
+    if (!props.embedded || compact || Platform.OS !== 'web' || typeof getComputedStyle !== 'function') return;
+    let el = (root.current as unknown as HTMLElement | null)?.parentElement;
+    for (let i = 0; el && i < 12; i++, el = el.parentElement) {
+      const max = /^(\d+(?:\.\d+)?)px$/.exec(getComputedStyle(el).maxWidth);
+      if (!max) continue;
+      if (Number(max[1]) >= 1440) return;
+      const column = el, old = el.style.maxWidth;
+      column.style.maxWidth = '1440px';
+      return () => { if (column.style.maxWidth === '1440px') column.style.maxWidth = old; };
+    }
+  }, [props.embedded, compact]);
+  const content = <SettingsLook.Provider value={look}>
     <ProductIntro colors={colors} compact={compact} />
-    <View style={{ gap: 7 }}>
-      <View accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', gap: 2, borderRadius: 7, padding: 2, backgroundColor: colors.surface2 }}>
+    <View style={{ gap: 8 }}>
+      <View accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', gap: 0, borderRadius: 6, padding: 2, minHeight: compact ? 32 : 28, backgroundColor: colors.surface2 }}>
         {sections.map(s => <Pressable key={s.name} accessibilityRole="tab" accessibilityLabel={s.name} accessibilityState={{ selected: tab === s.name }}
-          onPress={() => select(s.name)} style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: compact ? 8 : 12, paddingVertical: 8,
-            borderRadius: 5, backgroundColor: tab === s.name ? colors.surface1 : colors.surface2 }}>
+          onPress={() => select(s.name)} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: compact ? 8 : 12, paddingVertical: 2, borderWidth: 1, borderColor: tab === s.name ? colors.border : 'transparent',
+            borderRadius: 4, backgroundColor: tab === s.name ? colors.surface0 : colors.surface2 }}>
           {!compact && <Icon name={s.icon} size={14} color={tab === s.name ? colors.foreground : colors.foregroundMuted} />}
-          <Text style={{ fontSize: 13, color: tab === s.name ? colors.foreground : colors.foregroundMuted, fontWeight: tab === s.name ? '600' : '400' }}>{s.name}</Text>
+          <Text style={{ ...font(-1), color: tab === s.name ? colors.foreground : colors.foregroundMuted, fontWeight: tab === s.name ? '500' : '400' }}>{s.name}</Text>
         </Pressable>)}
       </View>
-      <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{sections.find(s => s.name === tab)?.hint}</Text>
+      <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>{sections.find(s => s.name === tab)?.hint}</Text>
     </View>
     {tab === 'Sources' && <Columns wide={wide} left={<HostSettings {...props} />} right={<SourceSettings hostId={props.host.id} />} />}
     {tab === 'Models' && <ModelSettings wide={wide} />}
     {tab === 'System' && <Columns wide={wide} left={<DatabaseSettings />} right={<StoragePreferences />} />}
     {tab === 'Version' && <ReleaseNotes colors={colors} />}
     <SettingsFooter width={width} colors={colors} host={props.host} embedded={!!props.embedded} />
-  </>;
+  </SettingsLook.Provider>;
   if (props.embedded) {
     // The gallery already owns the vertical scroll view.
-    return <View onLayout={e => measure(e.nativeEvent.layout.width)} style={{ gap: compact ? 12 : 16, minWidth: 0 }}>{content}</View>;
+    return <View ref={root} onLayout={e => measure(e.nativeEvent.layout.width)} style={{ alignSelf: 'stretch', backgroundColor: colors.surface0, paddingVertical: 16, marginHorizontal: compact ? -4 : 0, gap: 24, minWidth: 0 }}>{content}</View>;
   }
   return <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} keyboardShouldPersistTaps="handled"
     onLayout={e => measure(e.nativeEvent.layout.width)}
-    contentContainerStyle={{ alignSelf: 'center', width: '100%', maxWidth: 1040, padding: compact ? 10 : 18, gap: compact ? 12 : 16 }}>
+    contentContainerStyle={{ alignSelf: 'center', width: '100%', maxWidth: 1440, paddingHorizontal: compact ? 12 : 16, paddingVertical: 16, gap: 24 }}>
     {content}
   </ScrollView>;
 }

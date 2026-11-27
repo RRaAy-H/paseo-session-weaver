@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useRpc } from '@getpaseo/plugin/client';
-import { SettingsAction, SettingsInput, SettingsRow, SettingsSection } from '@getpaseo/plugin/client/ui';
+import { SettingsAction, SettingsInput, SettingsRow, SettingsSection } from './settings-look.tsx';
 import { localTime } from '../../src/shared/board-time.ts';
 import type { RpcOutput } from '@getpaseo/plugin';
 import { storageState } from '../shared/settings.ts';

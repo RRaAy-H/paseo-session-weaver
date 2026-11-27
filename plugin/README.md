@@ -17,6 +17,10 @@ paseo plugin install "$PWD/plugin"
 
 修改本地代码后重新构建并执行 `paseo plugin reload task-manager`。旧安装使用原有运行 ID 时，执行 `paseo plugin reload paseo-task-manager`。安装看门狗时将 plist 内的 `$HOME` 替换为运行账户的实际 home，并确认 launchd 的 PATH 能找到 node 与 paseo。
 
+## Context 整理与模型
+
+打开 **Models → Run analysis with**。**Claude Agent SDK** 使用中心自己的账号选择（本机 Claude Code 登录、OAuth token 或 Anthropic API key）。**Paseo background agent** 使用当前主机的 Claude provider 登录，每个任务新建一个专用后台 agent，结束后归档；这类 agent 从插件和独立 Paseo 采集器中排除。两种模式均使用同一组角色模型：会话摘要默认 Haiku 5.5、项目整理默认 Sonnet 5.5、阶段复核默认沿用项目整理模型。模式和模型从下一次调用起生效。**Test worker** 使用摘要模型和合成数据核验连接与工具调用，会使用 provider 额度。
+
 ## 设置与数据
 
 从看板右上角齿轮进入 **Sources**；也可以从 **设置 → 当前中心主机 → Plugins → task-manager** 进入。初始没有选中任何主机。可以逐台勾选或全选，公开 SDK 的 `hosts.client(serverId)` 只走一跳。插件读取目录、会话状态和时间线；消息与工具输入输出遵循原采集器的 64 Ki / 16 Ki 字符单元上限，保留截断信息。采集范围内包括个人事务会话和工具输出，数据在插件进程内入库。插件不给 agent 发消息，不启动对话轮次。中心后续如何调用模型取决于中心配置。

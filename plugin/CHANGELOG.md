@@ -1,5 +1,7 @@
 **November 26, 2026 · Settings and navigation**
 
+- Choose a dedicated Paseo Claude worker for background context analysis, or keep the Claude Agent SDK. Both use the configured role models.
+- Settings follow host typography and expand to a 1440 px desktop column.
 - Configure collection hosts directly from the plugin settings page. Version opens in place with release notes. Overview and Details stay below every settings tab.
 - Use Back in project, session and turn details to return to your previous selection and Inbox draft.
 - Filter the Inbox by questions or reminders. Answer, snooze or open a source from the same row.

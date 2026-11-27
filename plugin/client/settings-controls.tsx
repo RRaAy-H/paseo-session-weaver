@@ -2,7 +2,7 @@ import { View } from 'react-native';
 import { useEffect, useState } from 'react';
 import type { PluginTheme, RpcOutput } from '@getpaseo/plugin';
 import { useHosts, usePaseo, useSettings, useRpc, type PluginSurfaceProps } from '@getpaseo/plugin/client';
-import { SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from '@getpaseo/plugin/client/ui';
+import { SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from './settings-look.tsx';
 import type { HostDirectory } from '@getpaseo/client';
 
 import { localTime } from '../../src/shared/board-time.ts';

@@ -1,5 +1,5 @@
 import { useRpc } from '@getpaseo/plugin/client';
-import { SettingsAction, SettingsRow, SettingsSection } from '@getpaseo/plugin/client/ui';
+import { SettingsAction, SettingsRow, SettingsSection } from './settings-look.tsx';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { boardOverview } from '../shared/board.ts';
 import { boardSync } from '../shared/board-writes.ts';
