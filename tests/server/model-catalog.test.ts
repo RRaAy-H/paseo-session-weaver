@@ -8,7 +8,7 @@ const claude = [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }];
 
 function settings(over: Partial<Providers> = {}, secrets: Record<string, string | null> = {}): Pick<Settings, 'providers' | 'secret'> {
   return {
-    providers: () => ({ paseo: { enabled: false }, anthropic: { enabled: true, account: 'claude_code' }, openai: { enabled: false }, gemini: { enabled: false }, openrouter: { enabled: false }, custom: { enabled: false }, ...over }),
+    providers: () => ({ paseo: { enabled: false }, anthropic: { enabled: true, account: 'login' }, openai: { enabled: false }, gemini: { enabled: false }, openrouter: { enabled: false }, custom: { enabled: false }, ...over }),
     secret: (slot) => secrets[slot] ?? null,
   };
 }

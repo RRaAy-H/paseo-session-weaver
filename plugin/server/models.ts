@@ -25,12 +25,13 @@ function providerState(settings: Settings, provider: ModelProvider): RpcOutput<t
   const key = provider === 'paseo' ? null : provider;
   const stored = settings.storedSecrets();
   const account = provider === 'anthropic' ? config.account : undefined;
-  // Paseo and the Claude Code account need no key; every other provider is called with one.
-  const access = key === null || account === 'claude_code' ? null : directAccess(settings, key);
+  // Paseo and the Claude Code login need nothing. Every other way in is checked for the secret it needs.
+  const direct = key !== null && (provider !== 'anthropic' || account === 'api_key') ? directAccess(settings, key) : null;
+  const missing = direct && 'problem' in direct ? direct.problem : account === 'oauth_token' ? settings.anthropicProblem() ?? undefined : undefined;
   return {
     provider, enabled: config.enabled, account, baseUrl: provider === 'custom' ? config.baseUrl : undefined,
     stored: { api_key: key === null ? undefined : stored[key], oauth_token: provider === 'anthropic' ? stored.claude_code : undefined },
-    ready: access === null || !('problem' in access), missing: access && 'problem' in access ? access.problem : undefined,
+    ready: missing === undefined, missing,
   };
 }
 

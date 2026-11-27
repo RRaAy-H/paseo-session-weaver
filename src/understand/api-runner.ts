@@ -22,8 +22,6 @@ export type DirectAccess = { key: string; baseUrl: string } | { problem: string 
 
 /** The key of `provider`, and its endpoint: the vendor's own, or the one a custom endpoint was given. */
 export function directAccess(settings: Pick<Settings, 'providers' | 'secret'>, provider: DirectProvider): DirectAccess {
-  const claudeCode = provider === 'anthropic' && settings.providers().anthropic.account !== 'api_key';
-  if (claudeCode) return { problem: 'Anthropic is on its Claude Code account. Choose API key to call the API directly.' };
   const baseUrl = provider === 'custom' ? settings.providers().custom.baseUrl : ENDPOINTS[provider];
   if (!baseUrl) return { problem: 'The custom endpoint has no base URL.' };
   const key = settings.secret(provider);

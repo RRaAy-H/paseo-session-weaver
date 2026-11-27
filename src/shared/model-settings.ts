@@ -2,8 +2,11 @@ export const LLM_ROLES = ['digest', 'curate', 'restage'] as const;
 /** Where a model runs. `paseo` is the host's own Claude provider; each of the others is called with its own key. */
 export const MODEL_PROVIDERS = ['paseo', 'anthropic', 'openai', 'gemini', 'openrouter', 'custom'] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
-/** An Anthropic account: a Claude Code login or setup token (coding plan, billed to the subscription), or an API key. */
-export const ANTHROPIC_ACCOUNTS = ['claude_code', 'api_key'] as const;
+/**
+ * How Anthropic is reached, one at a time: the coding plan or subscription through this machine's Claude Code login
+ * (`login`) or a `claude setup-token` token (`oauth_token`), or an API key billed per token (`api_key`).
+ */
+export const ANTHROPIC_ACCOUNTS = ['login', 'oauth_token', 'api_key'] as const;
 export type AnthropicAccount = (typeof ANTHROPIC_ACCOUNTS)[number];
 /** What the center may store for a provider: each vendor's API key, and the Claude Code setup token. */
 export const SECRET_SLOTS = ['anthropic', 'claude_code', 'openai', 'gemini', 'openrouter', 'custom'] as const;
@@ -34,8 +37,6 @@ export type ProviderCatalog =
 
 export const ANALYSIS_ROLE_LABEL = 'task-manager/role';
 
-/** The credential modes the first settings UI offered for Claude calls. Kept for the center's own web UI. */
-export const CREDENTIAL_MODES = ['login', 'oauth_token', 'api_key'] as const;
 
 export function isAnalysisWorker(agent: { labels?: Record<string, string> }) {
   return agent.labels?.[ANALYSIS_ROLE_LABEL] === 'analysis';

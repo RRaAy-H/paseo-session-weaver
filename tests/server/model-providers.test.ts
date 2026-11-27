@@ -40,7 +40,7 @@ async function open(seed?: (db: DatabaseSync) => void, runners: Partial<CenterOp
 
 test('A fresh center runs every role on the Claude Code account, and Paseo and the vendors are off.', async () => {
   const { center } = await open();
-  expect(center.settings.providers()).toMatchObject({ paseo: { enabled: false }, anthropic: { enabled: true, account: 'claude_code' }, openai: { enabled: false }, custom: { enabled: false } });
+  expect(center.settings.providers()).toMatchObject({ paseo: { enabled: false }, anthropic: { enabled: true }, openai: { enabled: false }, custom: { enabled: false } });
   expect(center.settings.references()).toEqual({ digest: 'anthropic/claude-haiku-5-5', curate: 'anthropic/claude-sonnet-5-5', restage: 'anthropic/claude-sonnet-5-5' });
 });
 
@@ -57,7 +57,7 @@ test('A center that ran before providers existed keeps the executor, account and
     put(db, 'provider', { mode: 'oauth_token' });
     put(db, 'models', { digest: 'claude-opus-5-5' });
   });
-  expect(onToken.center.settings.providers()).toMatchObject({ paseo: { enabled: false }, anthropic: { enabled: true, account: 'claude_code' } });
+  expect(onToken.center.settings.providers()).toMatchObject({ paseo: { enabled: false }, anthropic: { enabled: true, account: 'oauth_token' } });
   expect(onToken.center.settings.references()).toMatchObject({ digest: 'anthropic/claude-opus-5-5', curate: 'anthropic/claude-sonnet-5-5' });
 });
 
@@ -75,6 +75,17 @@ test('The provider named in a role’s model decides who runs it: the host’s P
   settings.setProvider('anthropic', { account: 'api_key' });
   await center.run({ role: 'digest', model: 'anthropic/claude-haiku-5-5', system: '', prompt: '', maxTurns: 1 });
   expect(direct).toHaveBeenCalledTimes(2);
+});
+
+test('A chosen setup token that is not there stops Anthropic as auth instead of falling back to the machine’s login.', async () => {
+  const { center } = await open();
+  center.settings.setProvider('anthropic', { account: 'oauth_token' });
+  expect(await center.run({ role: 'digest', model: 'anthropic/claude-haiku-5-5', system: '', prompt: '', maxTurns: 1 }))
+    .toMatchObject({ ok: false, kind: 'auth', message: 'No Claude Code setup token is saved.' });
+  expect(sdk).not.toHaveBeenCalled();
+  center.settings.setSecret('claude_code', 'sk-ant-oat01-synthetic-token-0001');
+  expect(center.settings.anthropicProblem()).toBeNull();
+  expect(center.settings.credential()).toEqual({ mode: 'oauth_token', token: 'sk-ant-oat01-synthetic-token-0001' });
 });
 
 test('A role left on Paseo fails as other where there is no Paseo, instead of throwing.', async () => {

@@ -162,15 +162,15 @@ test('a call that outlives its timeout is other', async () => {
 });
 
 function settings(over: Partial<Providers>, secrets: Record<string, string | null>): Pick<Settings, 'providers' | 'secret'> {
-  return { providers: () => ({ paseo: { enabled: false }, anthropic: { enabled: true, account: 'claude_code' }, openai: { enabled: false }, gemini: { enabled: false }, openrouter: { enabled: false }, custom: { enabled: false }, ...over }),
+  return { providers: () => ({ paseo: { enabled: false }, anthropic: { enabled: true, account: 'login' }, openai: { enabled: false }, gemini: { enabled: false }, openrouter: { enabled: false }, custom: { enabled: false }, ...over }),
     secret: (slot) => secrets[slot] ?? null };
 }
 
-test('direct access needs the key, the API key account for Anthropic, and a base URL for a custom endpoint', () => {
+test('direct access needs the key, and a base URL for a custom endpoint', () => {
   expect(directAccess(settings({}, { openai: key }), 'openai')).toEqual({ key, baseUrl: 'https://api.openai.com/v1' });
   expect(directAccess(settings({}, {}), 'openai')).toEqual({ problem: 'No OpenAI key is saved.' });
-  expect(directAccess(settings({}, { anthropic: key }), 'anthropic')).toEqual({ problem: 'Anthropic is on its Claude Code account. Choose API key to call the API directly.' });
-  expect(directAccess(settings({ anthropic: { enabled: true, account: 'api_key' } }, { anthropic: key }), 'anthropic')).toEqual({ key, baseUrl: 'https://api.anthropic.com/v1' });
+  expect(directAccess(settings({}, { anthropic: key }), 'anthropic')).toEqual({ key, baseUrl: 'https://api.anthropic.com/v1' });
+  expect(directAccess(settings({}, {}), 'anthropic')).toEqual({ problem: 'No Anthropic key is saved.' });
   expect(directAccess(settings({}, { custom: key }), 'custom')).toEqual({ problem: 'The custom endpoint has no base URL.' });
   expect(directAccess(settings({ custom: { enabled: true, baseUrl: 'https://api.example.com/v4/' } }, { custom: key }), 'custom')).toEqual({ key, baseUrl: 'https://api.example.com/v4/' });
 });

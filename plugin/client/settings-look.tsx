@@ -53,10 +53,14 @@ export function SettingsAction({ actionLabel, onPress, disabled, accessibilityLa
 }) {
   return <SettingsRow {...row}><Button label={actionLabel} onPress={onPress} disabled={disabled} accessibilityLabel={accessibilityLabel} /></SettingsRow>;
 }
-export function SettingsSwitch({ value, onValueChange, disabled, ...row }: Row & { value: boolean; onValueChange(value: boolean): void; disabled?: boolean }) {
+/** The switch every setting uses, on its own. */
+export function SettingsToggle({ label, value, onValueChange, disabled }: { label: string; value: boolean; onValueChange(value: boolean): void; disabled?: boolean }) {
   const { colors } = useSettingsLook();
-  return <SettingsRow {...row}><Switch accessibilityLabel={row.label} value={value} onValueChange={onValueChange} disabled={disabled}
-    style={Platform.OS === 'web' ? { width: 40, height: 24 } : undefined} trackColor={{ true: colors.accent, false: colors.surface2 }} /></SettingsRow>;
+  return <Switch accessibilityLabel={label} value={value} onValueChange={onValueChange} disabled={disabled}
+    style={Platform.OS === 'web' ? { width: 40, height: 24 } : undefined} trackColor={{ true: colors.accent, false: colors.surface2 }} />;
+}
+export function SettingsSwitch({ value, onValueChange, disabled, ...row }: Row & { value: boolean; onValueChange(value: boolean): void; disabled?: boolean }) {
+  return <SettingsRow {...row}><SettingsToggle label={row.label} value={value} onValueChange={onValueChange} disabled={disabled} /></SettingsRow>;
 }
 export function SettingsSelect<T extends string>({ options, value, onValueChange, disabled, ...row }: Row & {
   value: T; options: readonly { label: string; value: T }[]; onValueChange(value: T): void; disabled?: boolean;

@@ -93,7 +93,12 @@ export async function startCenter({ config, configDir, webDir, log, runner, pase
     const run: LlmRunner = (call) => {
       const selection = parseModelRef(call.model);
       if (selection.provider === 'paseo') return onPaseo({ ...call, model: selection.model });
-      if (selection.provider === 'anthropic' && settings.providers().anthropic.account !== 'api_key') return sdk({ ...call, model: selection.model });
+      if (selection.provider === 'anthropic' && settings.providers().anthropic.account !== 'api_key') {
+        // A chosen setup token that is gone must not quietly become the machine's login.
+        const problem = settings.anthropicProblem();
+        if (problem) return Promise.resolve({ ok: false, kind: 'auth', message: problem, durationMs: 0 });
+        return sdk({ ...call, model: selection.model });
+      }
       return direct(call);
     };
     const catalog = new ModelCatalog(settings, claudeModels ?? (async () => MODEL_OPTIONS.map(({ id, label }) => ({ id, label: label.split('（')[0]! }))), fetchImpl);

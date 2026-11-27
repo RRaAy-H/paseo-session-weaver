@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  ANTHROPIC_ACCOUNTS, CREDENTIAL_MODES, LLM_ROLES, MODEL_PROVIDERS, SECRET_SLOTS, modelRef, parseModelRef,
+  ANTHROPIC_ACCOUNTS, LLM_ROLES, MODEL_PROVIDERS, SECRET_SLOTS, modelRef, parseModelRef,
   type AnthropicAccount, type ModelProvider, type ModelSelection, type SecretSlot, type StewardModel,
 } from '../shared/model-settings.ts';
 import type { ServerConfig } from './config.ts';
@@ -14,7 +14,7 @@ import { understandingSettings } from './config.ts';
 // (next to the server config, mode 0600), read at each call, and never sent back to a browser (only their last four
 // characters, to recognize them).
 
-export { CREDENTIAL_MODES, LLM_ROLES };
+export { LLM_ROLES };
 export type LlmRole = (typeof LLM_ROLES)[number];
 
 export const ROLE_LABEL: Record<LlmRole, { label: string; detail: string }> = {
@@ -35,14 +35,15 @@ export const ModelId = z.string().regex(/^[A-Za-z0-9._:[\]-]{1,100}$/, 'a model 
 const Selection = z.object({ provider: z.enum(MODEL_PROVIDERS), model: ModelId });
 const ProviderPatch = z.object({
   enabled: z.boolean().optional(),
-  account: z.enum(ANTHROPIC_ACCOUNTS).optional(),
+  // `null` takes the choice away, back to the default.
+  account: z.enum(ANTHROPIC_ACCOUNTS).nullable().optional(),
   baseUrl: z.string().trim().url('a base URL such as https://api.example.com/v1').max(300)
     .refine(value => /^https?:\/\//.test(value), 'a base URL such as https://api.example.com/v1')
     .transform(value => value.replace(/\/+$/, '')).optional(),
 });
 
-/** The Claude Code accounts the center's own web UI chooses between. */
-export type CredentialMode = (typeof CREDENTIAL_MODES)[number];
+/** How Anthropic is reached; the center's own web UI calls it the credential mode. */
+export type CredentialMode = AnthropicAccount;
 export type Credential = { mode: 'login' } | { mode: 'oauth_token'; token: string } | { mode: 'api_key'; key: string };
 
 export type ProviderView = {
@@ -77,7 +78,7 @@ export type DirectProvider = Exclude<ModelProvider, 'paseo'>;
 export type ProviderSettings = { enabled: boolean; account?: AnthropicAccount; baseUrl?: string };
 export type Providers = Record<ModelProvider, ProviderSettings>;
 const DEFAULT_PROVIDERS: Providers = {
-  paseo: { enabled: false }, anthropic: { enabled: true, account: 'claude_code' }, openai: { enabled: false },
+  paseo: { enabled: false }, anthropic: { enabled: true }, openai: { enabled: false },
   gemini: { enabled: false }, openrouter: { enabled: false }, custom: { enabled: false },
 };
 
@@ -117,20 +118,22 @@ export class Settings {
     return this.read<string>('analysis_executor') === 'paseo' ? 'paseo' : 'anthropic';
   }
 
-  /** Every provider's switch, and for Anthropic its account and for a custom endpoint its base URL. */
+  /** Every provider's switch, for Anthropic how it is reached (unset means the default), and for a custom endpoint its base URL. */
   providers(): Providers {
     const stored = this.read<Partial<Record<ModelProvider, Partial<ProviderSettings>>>>('model_providers');
     if (stored) return { ...DEFAULT_PROVIDERS, ...Object.fromEntries(Object.entries(stored).map(([id, patch]) => [id, { ...DEFAULT_PROVIDERS[id as ModelProvider], ...patch }])) };
     // Nothing saved yet: a center that already ran keeps the executor and account it was using.
     const paseo = this.legacyProvider() === 'paseo';
-    return { ...DEFAULT_PROVIDERS, paseo: { enabled: paseo }, anthropic: { enabled: !paseo, account: this.read<{ mode: string }>('provider')?.mode === 'api_key' ? 'api_key' : 'claude_code' } };
+    return { ...DEFAULT_PROVIDERS, paseo: { enabled: paseo }, anthropic: { enabled: !paseo, account: this.read<{ mode: AnthropicAccount }>('provider')?.mode } };
   }
 
   setProvider(provider: ModelProvider, patch: z.infer<typeof ProviderPatch>): Providers {
     const parsed = ProviderPatch.safeParse(patch);
     if (!parsed.success) throw new SettingsError(parsed.error.issues[0]!.message);
     const current = this.providers();
-    const next = { ...current, [provider]: { ...current[provider], ...parsed.data } };
+    const { account, ...rest } = parsed.data;
+    const change = account === undefined ? rest : { ...rest, account: account ?? undefined };
+    const next = { ...current, [provider]: { ...current[provider], ...change } };
     this.write('model_providers', next);
     return next;
   }
@@ -246,50 +249,53 @@ export class Settings {
   }
 
   /**
-   * The credential Claude Code calls run under: the API key when the Anthropic account is `api_key`, else the stored
-   * setup token, else the config's oauthTokenFile, else the machine's Claude Code login.
+   * The credential Claude Code calls run under: the API key when Anthropic is reached that way, the stored setup token
+   * or else the config's oauthTokenFile when that was chosen or nothing was, else the machine's Claude Code login.
    */
   credential(): Credential {
-    const account = this.providers().anthropic.account!;
+    const account = this.providers().anthropic.account;
     const key = account === 'api_key' ? this.secret('anthropic') : null;
     if (key !== null) return { mode: 'api_key', key };
-    const token = this.secret('claude_code') ?? this.configOauthToken();
+    const token = account === 'login' ? null : this.secret('claude_code') ?? this.configOauthToken();
     return token === null ? { mode: 'login' } : { mode: 'oauth_token', token };
   }
 
+  /** Why a call to Anthropic cannot start on the Claude Code side, or null when it can. */
+  anthropicProblem(): string | null {
+    return this.providers().anthropic.account === 'oauth_token' && this.credential().mode !== 'oauth_token' ? 'No Claude Code setup token is saved.' : null;
+  }
+
   claudeAccountView(): ProviderView {
+    const account = this.providers().anthropic.account;
     const active = this.credential();
     const stored: ProviderView['stored'] = {};
     for (const [slot, kind] of [['anthropic', 'api_key'], ['claude_code', 'oauth_token']] as const) {
       const value = this.secret(slot);
       if (value !== null) stored[kind] = value.slice(-4);
     }
-    const origin: ProviderView['origin'] = active.mode === 'login' ? 'default' : active.mode === 'oauth_token' && this.secret('claude_code') === null ? 'config' : 'settings';
+    const chosen = account === 'login' || (account !== undefined && stored[account] !== undefined);
+    const origin: ProviderView['origin'] = chosen ? 'settings' : active.mode === 'oauth_token' ? 'config' : 'default';
     return { mode: active.mode, origin, stored };
   }
 
   /**
-   * Chooses one of the three Claude accounts for the center's own web UI. An account that needs a secret is refused
-   * while none is stored or given, so the center never switches to a credential it does not have.
+   * Chooses how Anthropic is reached, for the center's own web UI. A way that needs a secret is refused while none is
+   * stored or given, so the center never switches to a credential it does not have.
    */
   setClaudeAccount(mode: CredentialMode, secret?: string): ProviderView {
     const slot = mode === 'oauth_token' ? 'claude_code' : mode === 'api_key' ? 'anthropic' : null;
-    // The login is used only while no setup token is stored.
-    if (slot === null) this.removeSecret('claude_code');
-    else {
+    if (slot !== null) {
       if (secret !== undefined) this.setSecret(slot, secret);
       if (this.secret(slot) === null) throw new SettingsError(`no ${mode === 'api_key' ? 'API key' : 'OAuth token'} is stored yet`);
     }
-    this.setProvider('anthropic', { account: mode === 'api_key' ? 'api_key' : 'claude_code' });
+    this.setProvider('anthropic', { account: mode });
     return this.claudeAccountView();
   }
 
-  /** Deletes one of the Claude account's secrets; without its API key the account is the Claude Code login again. */
+  /** Deletes one of Anthropic's secrets. When it was the chosen way in, the default takes over: the config's token file, else the login. */
   clearClaudeSecret(kind: 'oauth_token' | 'api_key'): ProviderView {
-    if (kind === 'api_key') {
-      this.removeSecret('anthropic');
-      if (this.providers().anthropic.account === 'api_key') this.setProvider('anthropic', { account: 'claude_code' });
-    } else this.removeSecret('claude_code');
+    this.removeSecret(kind === 'oauth_token' ? 'claude_code' : 'anthropic');
+    if (this.providers().anthropic.account === kind) this.setProvider('anthropic', { account: null });
     return this.claudeAccountView();
   }
 

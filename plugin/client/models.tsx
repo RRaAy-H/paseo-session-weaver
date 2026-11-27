@@ -6,9 +6,9 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { localTime } from '../../src/shared/board-time.ts';
-import type { AnthropicAccount, CatalogModel, ModelProvider, ModelSelection, SecretSlot } from '../../src/shared/model-settings.ts';
+import { ANTHROPIC_ACCOUNTS, type AnthropicAccount, type CatalogModel, type ModelProvider, type ModelSelection, type SecretSlot } from '../../src/shared/model-settings.ts';
 import { modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
-import { SettingsAction, SettingsField, SettingsRow, SettingsSection, SettingsSelect, SettingsSwitch, useSettingsLook } from './settings-look.tsx';
+import { SettingsAction, SettingsField, SettingsRow, SettingsSection, SettingsToggle, useSettingsLook } from './settings-look.tsx';
 
 type Settings = RpcOutput<typeof modelSettings>;
 type Change = NonNullable<RpcInput<typeof modelSettings>['change']>;
@@ -30,7 +30,8 @@ const PLACEHOLDERS = {
   anthropic: 'sk-ant-api03-…', claude_code: 'sk-ant-oat01-…', openai: 'sk-…', gemini: 'AIza…', openrouter: 'sk-or-…', custom: 'API key',
 } as const satisfies Record<SecretSlot, string>;
 const ACCOUNTS: Record<AnthropicAccount, { label: string; hint: string }> = {
-  claude_code: { label: 'Claude Code login', hint: 'The coding plan or subscription behind this machine’s Claude Code login, or a setup token.' },
+  login: { label: 'Claude Code login', hint: 'The coding plan or subscription of this machine’s Claude Code login.' },
+  oauth_token: { label: 'Setup token', hint: 'A token from claude setup-token, on the same plan.' },
   api_key: { label: 'API key', hint: 'Billed per token to your Anthropic API account.' },
 };
 
@@ -57,40 +58,73 @@ function Test({ provider, version }: { provider: ModelProvider; version: string 
     disabled={start.isPending || probe.data?.status === 'running'} onPress={() => start.mutate()} />;
 }
 
+/** One of the ways into Anthropic. Choosing one leaves the others. */
+function AccessMethod({ method, account, saving, save }: { method: AnthropicAccount; account: AnthropicAccount; saving: boolean; save: Save }) {
+  const { colors, compact, font } = useSettingsLook();
+  const chosen = method === account;
+  return <Pressable accessibilityRole="radio" aria-checked={chosen} accessibilityLabel={ACCOUNTS[method].label} disabled={saving}
+    onPress={() => void save({ kind: 'provider', provider: 'anthropic', account: method })}
+    style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: compact ? 16 : 24, rowGap: compact ? 8 : 12, paddingHorizontal: 16, paddingVertical: 12, minHeight: 44, borderBottomWidth: 1, borderColor: colors.border }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', flexGrow: 1, flexShrink: 1, flexBasis: compact ? 140 : 220, minWidth: 0, gap: 10 }}>
+      <View style={{ width: 14, height: 14, borderRadius: 7, borderWidth: 1.5, borderColor: chosen ? colors.accent : colors.foregroundMuted, alignItems: 'center', justifyContent: 'center' }}>
+        {chosen && <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent }} />}
+      </View>
+      <Text style={{ ...font(), fontWeight: compact ? '400' : '500', color: colors.foreground }}>{ACCOUNTS[method].label}</Text>
+    </View>
+    <Text style={{ ...font(-1), color: colors.foregroundMuted, flexShrink: 1 }}>{ACCOUNTS[method].hint}</Text>
+  </Pressable>;
+}
+
+/** A provider on one line: its name, how it is doing, and its switch. Opening the row shows how to get in and the test. */
 function Provider({ provider, catalog, saving, save }: { provider: ProviderState; catalog?: Catalog; saving: boolean; save: Save }) {
+  const { colors, compact, font } = useSettingsLook();
+  const [open, setOpen] = useState(false);
   const id = provider.provider;
   const { name, about } = PROVIDERS[id];
-  const account = provider.account ?? 'claude_code';
-  // Say what is missing before anything else: a provider that is off, has no key, or refused to list its models.
-  const hint = !provider.enabled ? about : !provider.ready ? provider.missing
+  const account = provider.account ?? 'login';
+  // Off says what the provider is. On says how far it is: what is missing, why it refused, or the way in and its models.
+  const wayIn = id === 'anthropic' ? ACCOUNTS[account].label : id === 'paseo' || provider.stored.api_key === undefined ? undefined : 'Key saved';
+  const summary = !provider.enabled ? about : !provider.ready ? provider.missing
     : catalog?.status === 'error' || catalog?.status === 'unconfigured' ? catalog.message
-    : catalog?.status === 'ready' ? `${about} ${catalog.models.length} models.` : `${about} Loading models…`;
+    : [wayIn, catalog?.status === 'ready' ? `${catalog.models.length} models` : undefined].filter(Boolean).join(' · ') || 'Loading models…';
   const details: ReactNode[] = [];
-  if (provider.enabled) {
-    if (id === 'anthropic') details.push(
-      <SettingsSelect<AnthropicAccount> key="account" label="Account" hint={ACCOUNTS[account].hint} value={account} disabled={saving}
-        options={[{ value: 'claude_code', label: ACCOUNTS.claude_code.label }, { value: 'api_key', label: ACCOUNTS.api_key.label }]}
-        onValueChange={next => void save({ kind: 'provider', provider: id, account: next })} />,
-      account === 'claude_code'
-        ? <SecretField key="token" slot="claude_code" label="Setup token" provider={provider} saving={saving} save={save}
-            hint="Optional. Without one this machine’s Claude Code login is used." savedHint="Saved. Remove it to use this machine’s Claude Code login." />
-        : <SecretField key="key" slot="anthropic" label="API key" provider={provider} saving={saving} save={save}
-            hint={ACCOUNTS.api_key.hint} savedHint="Saved. Paste another key to replace it, or remove it." />);
-    if (id === 'custom') details.push(
-      <SettingsField key="url" label="Base URL" placeholder="https://api.example.com/v1" saving={saving}
-        hint={provider.baseUrl ? `Now ${provider.baseUrl}` : 'Its models load from <base URL>/models.'}
-        onSave={value => save({ kind: 'provider', provider: id, baseUrl: value })} />,
-      <SecretField key="key" slot="custom" label="API key" provider={provider} saving={saving} save={save}
-        hint="Billed to this key." savedHint="Saved. Paste another key to replace it, or remove it." />);
-    if (id === 'openai' || id === 'gemini' || id === 'openrouter') details.push(
-      <SecretField key="key" slot={id} label="API key" provider={provider} saving={saving} save={save}
-        hint="Billed to this key." savedHint="Saved. Paste another key to replace it, or remove it." />);
-    if (provider.ready) details.push(
-      <Test key="test" provider={id} version={[provider.account, provider.baseUrl, provider.stored.api_key, provider.stored.oauth_token].join(':')} />);
-  }
+  if (id === 'anthropic') details.push(
+    <View key="methods" accessibilityRole="radiogroup" accessibilityLabel="Access method">
+      <Text accessibilityRole="header" style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 2 }}>Access method</Text>
+      {ANTHROPIC_ACCOUNTS.map(method => <AccessMethod key={method} method={method} account={account} saving={saving} save={save} />)}
+    </View>,
+    account === 'oauth_token'
+      ? <SecretField key="token" slot="claude_code" label="Setup token" provider={provider} saving={saving} save={save}
+          hint={ACCOUNTS.oauth_token.hint} savedHint="Saved. Paste another token to replace it, or remove it." />
+      : account === 'api_key'
+        ? <SecretField key="key" slot="anthropic" label="API key" provider={provider} saving={saving} save={save}
+            hint={ACCOUNTS.api_key.hint} savedHint="Saved. Paste another key to replace it, or remove it." />
+        : <SettingsRow key="login" label="Nothing to fill in" hint="Calls use the Claude Code login of the machine the center runs on." />);
+  if (id === 'custom') details.push(
+    <SettingsField key="url" label="Base URL" placeholder="https://api.example.com/v1" saving={saving}
+      hint={provider.baseUrl ? `Now ${provider.baseUrl}` : 'Its models load from <base URL>/models.'}
+      onSave={value => save({ kind: 'provider', provider: id, baseUrl: value })} />);
+  if (id === 'openai' || id === 'gemini' || id === 'openrouter' || id === 'custom') details.push(
+    <SecretField key="key" slot={id} label="API key" provider={provider} saving={saving} save={save}
+      hint="Billed to this key." savedHint="Saved. Paste another key to replace it, or remove it." />);
+  if (provider.ready) details.push(
+    <Test key="test" provider={id} version={[provider.account, provider.baseUrl, provider.stored.api_key, provider.stored.oauth_token].join(':')} />);
   return <>
-    <SettingsSwitch label={name} hint={hint} value={provider.enabled} disabled={saving} onValueChange={enabled => void save({ kind: 'provider', provider: id, enabled })} />
-    {details}
+    <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 16, borderBottomWidth: open ? 0 : 1, borderColor: colors.border, backgroundColor: open ? colors.surface0 : undefined }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={name} aria-expanded={open} onPress={() => setOpen(!open)}
+        style={{ flex: 1, minWidth: 0, flexDirection: compact ? 'column' : 'row', alignItems: compact ? 'flex-start' : 'center', gap: compact ? 2 : 10, paddingVertical: 12, paddingRight: 8 }}>
+        <Text numberOfLines={1} style={{ ...font(), fontWeight: '500', color: colors.foreground }}>{name}</Text>
+        <Text numberOfLines={compact ? 2 : 1} style={{ ...font(-1), flexShrink: 1, color: colors.foregroundMuted }}>{summary}</Text>
+      </Pressable>
+      <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={colors.foregroundMuted} />
+      <View style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
+        <SettingsToggle label={name} value={provider.enabled} disabled={saving} onValueChange={enabled => void save({ kind: 'provider', provider: id, enabled })} />
+      </View>
+    </View>
+    {open && <View style={{ padding: 12, gap: 10, borderBottomWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+      <Text style={{ ...font(-1), color: colors.foregroundMuted, paddingHorizontal: 4 }}>{about}</Text>
+      <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, overflow: 'hidden', backgroundColor: colors.surface1 }}>{details}</View>
+    </View>}
   </>;
 }
 
@@ -198,21 +232,23 @@ export function ModelSettings({ wide }: { wide: boolean }) {
   const sources = (ids: ModelProvider[]): Source[] => ids.flatMap(id => { const item = entry(id); return item ? [{ provider: id, catalog: item }] : []; });
   const roleSources = sources(state?.providers.filter(p => p.enabled).map(p => p.provider) ?? []);
   const stewardSources = sources(['paseo']);
+  const loaded = (catalog.data?.providers ?? []).flatMap(entry => entry.status === 'ready' && state?.providers.find(provider => provider.provider === entry.provider)?.enabled ? [entry] : []);
   const reload = () => void list({ refresh: true }).then(fresh => { cache.setQueryData(key, fresh); setReloadFailed(false); }, () => setReloadFailed(true));
 
   return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 24 : 12 }}>
     {state && <View style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Providers">
-      <SettingsRow label="Providers run the models" hint="Turn a provider on and give it what it needs. Its models then appear under Analysis models." />
       {state.providers.map(provider => <Provider key={provider.provider} provider={provider} catalog={entry(provider.provider)} saving={saving} save={save} />)}
       {error?.where === 'providers' && <SettingsRow label={error.text} />}
     </SettingsSection></View>}
     <View style={{ width: wide && state ? '44%' : undefined, maxWidth: wide && state ? 640 : undefined, minWidth: 0 }}><SettingsSection title="Analysis models">
       {!state && <SettingsRow label={readFailed ? 'Could not load model settings. Check the center status.' : 'Loading model settings…'} />}
       {state && <>
-        <SettingsRow label={!state.enabled ? 'Analysis disabled' : state.paused_until ? 'Analysis paused' : 'Analysis enabled'}
-          hint={state.paused_until ? `Resumes at ${localTime(state.paused_until)}` : undefined} />
+        {(!state.enabled || state.paused_until) && <SettingsRow label={!state.enabled ? 'Analysis disabled' : 'Analysis paused'}
+          hint={state.paused_until ? `Resumes at ${localTime(state.paused_until)}` : undefined} />}
         <SettingsAction label="Model lists" actionLabel="Reload" disabled={catalog.isFetching}
-          hint={catalog.isError || reloadFailed ? 'Could not load models. Check the center status, then reload.' : catalog.isPending ? 'Loading models…' : 'Loaded from every provider that is on.'}
+          hint={catalog.isError || reloadFailed ? 'Could not load models. Check the center status, then reload.'
+            : catalog.isPending ? 'Loading models…' : loaded.length === 0 ? 'No provider is on yet.'
+            : `Loaded ${localTime(loaded.map(entry => entry.at).sort().at(-1)!)} from ${loaded.length} ${loaded.length === 1 ? 'provider' : 'providers'}.`}
           onPress={reload} />
         {state.roles.map(row => {
           const provider = state.providers.find(item => item.provider === row.provider);

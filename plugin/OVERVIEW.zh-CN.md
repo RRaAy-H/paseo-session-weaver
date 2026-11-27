@@ -1,6 +1,6 @@
 # task-manager
 
-从侧栏 **Task Manager** 打开项目列表。点 **Ask Steward** 可以用英文询问项目进度、阅读回答和继续追问。宽屏上对话与工作区并排，窄屏上用 **Back** 回到之前的项目或看板。右上角齿轮进入设置，**Sources** 管理来源和同步，**Models** 打开运行模型的 provider 并为摘要、整理和复核各选一个模型：Paseo 用当前主机的 Claude provider 起后台 agent；Anthropic 可用 Claude Code 登录（coding plan 或订阅，可另填 setup-token）或 API key；OpenAI、Gemini、OpenRouter 和自定义 OpenAI 兼容端点各用自己的 API key，打开且凭据齐全的 provider 会自动加载模型列表，**System** 管理数据库和存储，**Version** 在原页显示更新记录。所有标签下方共用 Overview，完整介绍默认展开；插件页的 **Details** 卡片同时列出包版本、源码修订、manifest ID、Paseo 和 Node.js 版本要求以及当前主机。点 **Check for updates** 可检查公开发布的版本。
+从侧栏 **Task Manager** 打开项目列表。点 **Ask Steward** 可以用英文询问项目进度、阅读回答和继续追问。宽屏上对话与工作区并排，窄屏上用 **Back** 回到之前的项目或看板。右上角齿轮进入设置，**Sources** 管理来源和同步，**Models** 打开运行模型的 provider 并为摘要、整理和复核各选一个模型：Paseo 用当前主机的 Claude provider 起后台 agent；Anthropic 可用本机 Claude Code 登录、setup-token 或 API key；OpenAI、Gemini、OpenRouter 和自定义 OpenAI 兼容端点各用自己的 API key，打开且凭据齐全的 provider 会自动加载模型列表，**System** 管理数据库和存储，**Version** 在原页显示更新记录。所有标签下方共用 Overview，完整介绍默认展开；插件页的 **Details** 卡片同时列出包版本、源码修订、manifest ID、Paseo 和 Node.js 版本要求以及当前主机。点 **Check for updates** 可检查公开发布的版本。
 
 插件在自己的进程里运行中心、网页和 MCP，采集选中主机的会话。关闭 app 后，采集器仍在后台运行。
 

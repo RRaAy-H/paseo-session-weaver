@@ -86,12 +86,15 @@ test('A key is stored in its own 0600 file and comes back only as its last four 
 test('Each provider says what it needs before it can run.', async () => {
   const center = await open();
   const view = () => Object.fromEntries(manageModels(center, {}).providers.map(provider => [provider.provider, provider] as const));
-  expect(view().anthropic).toMatchObject({ enabled: true, ready: true, account: 'claude_code' });
+  expect(view().anthropic).toMatchObject({ enabled: true, ready: true });
   expect(view().openai).toMatchObject({ enabled: false, ready: false, missing: 'No OpenAI key is saved.' });
   manageModels(center, { change: { kind: 'provider', provider: 'custom', enabled: true } });
   expect(view().custom).toMatchObject({ enabled: true, ready: false, missing: 'The custom endpoint has no base URL.' });
   manageModels(center, { change: { kind: 'provider', provider: 'anthropic', account: 'api_key' } });
   expect(view().anthropic).toMatchObject({ ready: false, missing: 'No Anthropic key is saved.' });
+  // The setup-token way is ready through the config's token file, which this center has.
+  manageModels(center, { change: { kind: 'provider', provider: 'anthropic', account: 'oauth_token' } });
+  expect(view().anthropic).toMatchObject({ ready: true, account: 'oauth_token' });
 });
 
 test('Reading settings reports each role’s provider and model, seven-day call and failure counts, and the analysis status.', async () => {

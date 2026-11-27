@@ -8,7 +8,8 @@ import type { ServerConfig } from './config.ts';
 import { browserAdmin } from './admin-auth.ts';
 import { userAuth } from './domain-routes.ts';
 import { createKey, KeyError, listKeys, principalOf, revokeKey } from './keys.ts';
-import { CREDENTIAL_MODES, LLM_ROLES, SettingsError } from './settings.ts';
+import { ANTHROPIC_ACCOUNTS } from '../shared/model-settings.ts';
+import { LLM_ROLES, SettingsError } from './settings.ts';
 import type { Settings } from './settings.ts';
 
 // `/admin/*`: API keys and settings, for an `admin` key only. Nothing here ever answers with a secret except the one
@@ -18,7 +19,7 @@ const MAX_BODY_BYTES = 16 * 1024;
 
 const CreateKey = z.object({ name: z.string(), scope: z.string() }).strict();
 const PutModels = z.object({ models: z.partialRecord(z.enum(LLM_ROLES), z.string()) }).strict();
-const PutProvider = z.object({ mode: z.enum(CREDENTIAL_MODES), secret: z.string().optional() }).strict();
+const PutProvider = z.object({ mode: z.enum(ANTHROPIC_ACCOUNTS), secret: z.string().optional() }).strict();
 
 async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T | Response> {
   let raw: unknown;
