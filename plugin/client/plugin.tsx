@@ -1,5 +1,5 @@
 import type { PluginClientContext } from '@getpaseo/plugin/client';
-import { SettingsEntry, SettingsScreen } from './settings-screen.tsx';
+import { SettingsScreen } from './settings-screen.tsx';
 import { DetailNavigation } from './detail-navigation.tsx';
 import { StewardHost } from './steward.tsx';
 import { BoardScreen, BoardSidebar, openBoard } from './board.tsx';
@@ -10,7 +10,7 @@ export default function contribute(client: PluginClientContext) {
   const links = { openScreen: client.openScreen, openSettings: client.openSettings };
   const registrations = [
     client.addSettingsScreen({ id: 'collection', title: 'Task Manager', icon: 'ListTodo', Component: props =>
-      <SettingsEntry theme={props.theme} onOpen={() => client.openScreen({ screenId: 'settings', params: { from: 'catalog' } })} /> }),
+      <SettingsScreen {...props} openVersion={() => client.openScreen({ screenId: 'settings', params: { from: 'catalog', tab: 'Version' } })} /> }),
     client.addSidebarHeaderItem({ id: 'board', title: 'Task Manager', Component: props =>
       <BoardSurface surface={{ ...props, ...links }}><BoardSidebar {...props} /></BoardSurface> }),
     client.addScreen({ id: 'board', title: 'Task Manager', Component: props =>

@@ -22,6 +22,8 @@ import { pluginPaths } from './config.ts';
 import { DatabaseProblem, openPluginDatabase, pluginConfig } from './database.ts';
 import { inProcessClient } from './in-process.ts';
 import { createSteward, openSteward } from './steward.ts';
+import { latestRelease } from '../shared/releases.ts';
+import { readLatestRelease } from './releases.ts';
 import { manageModels } from './models.ts';
 import { openSource, optionalFileCounter } from './route.ts';
 import { selectSource } from './sources.ts';
@@ -32,6 +34,7 @@ declare const CHECKOUT_WEB_DIR: string;
 
 export default function contribute(server: Pick<PluginServerContext, 'registerSettings' | 'handle' | 'addHook'>) {
   const stored = server.registerSettings(settings);
+  server.handle(latestRelease, () => readLatestRelease());
   const cfg = pluginPaths();
   const local = createPaseoClient({ url: cfg.daemonUrl, clientId: 'paseo-task-manager-' + randomUUID(), connectTimeoutMs: 5000 });
   const writers = new Map<string, string>();

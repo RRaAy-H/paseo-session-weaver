@@ -1,6 +1,6 @@
 import type { PluginTheme } from '@getpaseo/plugin';
 import type { PluginSurfaceProps } from '@getpaseo/plugin/client';
-import { Icon, Markdown, SettingsAction } from '@getpaseo/plugin/client/ui';
+import { Icon, Markdown } from '@getpaseo/plugin/client/ui';
 import { useState, type ReactNode } from 'react';
 import { Image, Pressable, ScrollView, Text, View } from 'react-native';
 
@@ -12,6 +12,7 @@ import inboxPreview from '../assets/previews/inbox.jpg';
 import stewardPreview from '../assets/previews/steward.jpg';
 import { DatabaseSettings, HostSettings, StoragePreferences } from './settings-controls.tsx';
 import { ModelSettings } from './models.tsx';
+import { ReleaseNotes } from './release-notes.tsx';
 import { SourceSettings } from './source-settings.tsx';
 
 declare const TASK_MANAGER_REVISION: string | null;
@@ -25,7 +26,7 @@ const sections = [
   { name: 'Sources', icon: 'Server', hint: 'Choose the hosts to collect, then check their last sync.' },
   { name: 'Models', icon: 'Cpu', hint: 'Choose a provider account and the models used for analysis and Steward.' },
   { name: 'System', icon: 'HardDrive', hint: 'Check the local database and set the storage limit for tool details.' },
-  { name: 'Version', icon: 'Info', hint: 'Installed build, compatibility and plugin overview.' },
+  { name: 'Version', icon: 'Info', hint: 'Build history, published updates and compatibility.' },
 ] as const;
 
 // The gallery supplies the original media and resolves its relative links. Inside
@@ -53,14 +54,6 @@ function ProductIntro({ colors, compact }: { colors: Colors; compact: boolean })
   </View>;
 }
 
-export function SettingsEntry({ theme, onOpen }: { theme: PluginTheme; onOpen(): void }) {
-  const [width, measure] = useState(0);
-  return <View onLayout={e => measure(e.nativeEvent.layout.width)} style={{ gap: 8 }}>
-    <ProductIntro colors={theme.colors} compact={width < 580} />
-    <SettingsAction label="Task Manager settings" hint="Sources, models, system and version information." actionLabel="Open settings" onPress={onOpen} />
-  </View>;
-}
-
 function Columns({ wide, left, right }: { wide: boolean; left: ReactNode; right: ReactNode }) {
   return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 16 : 10 }}>
     {[left, right].map((content, i) => <View key={i} style={{ flex: wide ? 1 : undefined, minWidth: 0 }}>{content}</View>)}
@@ -68,7 +61,7 @@ function Columns({ wide, left, right }: { wide: boolean; left: ReactNode; right:
 }
 
 function VersionInfo({ colors, wide, host }: { colors: Colors; wide: boolean; host: PluginSurfaceProps['host'] }) {
-  const [more, show] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const rows = [
     ['Package version', pkg.version], ['Source revision', TASK_MANAGER_REVISION ?? 'Unavailable'],
     ['Manifest ID', manifest.id], ['Paseo requirement', manifest.requirements.paseo],
@@ -76,39 +69,45 @@ function VersionInfo({ colors, wide, host }: { colors: Colors; wide: boolean; ho
   ];
   const title = { fontSize: 16, fontWeight: '600', color: colors.foreground } as const;
   const box = { backgroundColor: colors.surface1, borderRadius: 9, borderWidth: 1, borderColor: colors.border, padding: 12, gap: 8 };
-  return <Columns wide={wide} left={<View style={box}>
-    <Text accessibilityRole="header" style={title}>Overview</Text>
-    <Text style={{ fontSize: 14, lineHeight: 20, color: colors.foreground }}>{manifest.description}</Text>
-    <Text style={{ fontSize: 13, lineHeight: 18, color: colors.foregroundMuted }}>Selected hosts feed a local project database. Collection continues when the app closes.</Text>
-    <Pressable accessibilityRole="button" accessibilityState={{ expanded: more }} onPress={() => show(!more)}
-      style={{ alignSelf: 'flex-start', paddingVertical: 6 }}>
-      <Text style={{ fontWeight: '600', color: colors.foreground }}>{more ? 'Hide full overview' : 'Read full overview'}</Text>
-    </Pressable>
-    {more && <Markdown>{overviewBody}</Markdown>}
-  </View>} right={<View style={box}>
-    <Text accessibilityRole="header" style={title}>Details</Text>
-    {rows.map(([label, value]) => <View key={label} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12,
-      paddingTop: 6, borderTopWidth: 1, borderColor: colors.border }}>
-      <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{label}</Text>
-      <Text selectable style={{ color: colors.foreground, fontSize: 13, fontWeight: '500', flexShrink: 1, textAlign: 'right' }}>{value}</Text>
-    </View>)}
-  </View>} />;
+  return <View style={{ gap: 12 }}>
+    <Columns wide={wide} left={<ReleaseNotes colors={colors} />} right={<View style={box}>
+      <Text accessibilityRole="header" style={title}>Details</Text>
+      {rows.map(([label, value]) => <View key={label} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12,
+        paddingTop: 6, borderTopWidth: 1, borderColor: colors.border }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{label}</Text>
+        <Text selectable style={{ color: colors.foreground, fontSize: 13, fontWeight: '500', flexShrink: 1, textAlign: 'right' }}>{value}</Text>
+      </View>)}
+    </View>} />
+    <View style={box}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Overview" accessibilityState={{ expanded }}
+        onPress={() => setExpanded(!expanded)} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 3 }}>
+        <Text style={title}>Overview</Text><Icon name={expanded ? 'ChevronUp' : 'ChevronDown'} size={16} color={colors.foregroundMuted} />
+      </Pressable>
+      {expanded && <Markdown>{overviewBody}</Markdown>}
+    </View>
+  </View>;
 }
 
-export function SettingsScreen(props: PluginSurfaceProps) {
+type Tab = typeof sections[number]['name'];
+
+export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<string, string>; openVersion?: () => void }) {
   const { theme: { colors } } = props;
   const [width, measure] = useState(0);
-  const [tab, select] = useState<typeof sections[number]['name']>('Sources');
+  const [tab, select] = useState<Tab>(props.params?.tab === 'Version' ? 'Version' : 'Sources');
   const wide = width >= 810;
   const compact = width < 580;
-  return <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} keyboardShouldPersistTaps="handled"
-    onLayout={event => measure(event.nativeEvent.layout.width)}
-    contentContainerStyle={{ alignSelf: 'center', width: '100%', maxWidth: 1040, padding: compact ? 10 : 18, gap: 12 }}>
+  function choose(next: Tab) {
+    // Paseo appends its catalog metadata after the embedded settings contribution.
+    // Render Version on the plugin screen so its overview and details appear once.
+    if (next === 'Version' && props.openVersion) props.openVersion();
+    else select(next);
+  }
+  const content = <>
     <ProductIntro colors={colors} compact={compact} />
     <View style={{ gap: 7 }}>
       <View accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', gap: 2, borderRadius: 7, padding: 2, backgroundColor: colors.surface2 }}>
         {sections.map(s => <Pressable key={s.name} accessibilityRole="tab" accessibilityLabel={s.name} accessibilityState={{ selected: tab === s.name }}
-          onPress={() => select(s.name)} style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: compact ? 8 : 12, paddingVertical: 8,
+          onPress={() => choose(s.name)} style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: compact ? 8 : 12, paddingVertical: 8,
             borderRadius: 5, backgroundColor: tab === s.name ? colors.surface1 : colors.surface2 }}>
           {!compact && <Icon name={s.icon} size={14} color={tab === s.name ? colors.foreground : colors.foregroundMuted} />}
           <Text style={{ fontSize: 13, color: tab === s.name ? colors.foreground : colors.foregroundMuted, fontWeight: tab === s.name ? '600' : '400' }}>{s.name}</Text>
@@ -120,5 +119,14 @@ export function SettingsScreen(props: PluginSurfaceProps) {
     {tab === 'Models' && <ModelSettings wide={wide} />}
     {tab === 'System' && <Columns wide={wide} left={<DatabaseSettings />} right={<StoragePreferences />} />}
     {tab === 'Version' && <VersionInfo colors={colors} wide={wide} host={props.host} />}
+  </>;
+  if (props.openVersion) {
+    // The gallery already owns the vertical scroll view.
+    return <View onLayout={e => measure(e.nativeEvent.layout.width)} style={{ gap: 12, minWidth: 0 }}>{content}</View>;
+  }
+  return <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} keyboardShouldPersistTaps="handled"
+    onLayout={e => measure(e.nativeEvent.layout.width)}
+    contentContainerStyle={{ alignSelf: 'center', width: '100%', maxWidth: 1040, padding: compact ? 10 : 18, gap: 12 }}>
+    {content}
   </ScrollView>;
 }
