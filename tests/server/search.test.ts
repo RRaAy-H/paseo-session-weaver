@@ -43,9 +43,12 @@ test('project-scoped search returns only that project’s matches', () => {
   expect(searchContext(center.db, '主题', { scope: 'all', limit: 10, projectId: 'p_old' }).map(hit => hit.ref)).toEqual(['p_old']);
 });
 
-test('digest-scoped search excludes matching ledger entries', () => {
+test('digest search retains the exact digest and its navigable session', async () => {
+  const writer = new PaseoWriter(center);
+  await writer.lease();
+  await writer.snapshot([agent('search', { native_id: 'session', native_id_origin: 'runtime' })]);
   center.db.prepare("INSERT INTO digests(session_key,json) VALUES ('claude:session',?)").run(JSON.stringify({ progress: ['摘要主题'] }));
-  expect(searchContext(center.db, '主题', { scope: 'digests', limit: 10 }).map(hit => hit.kind)).toEqual(['digest']);
+  expect(searchContext(center.db, '主题', { scope: 'digests', limit: 10 })).toEqual([expect.objectContaining({ kind: 'digest', ref: 's:session', source_ref: expect.stringMatching(/^digest:\d+$/) })]);
 });
 
 async function writeMessageRevision(): Promise<void> {

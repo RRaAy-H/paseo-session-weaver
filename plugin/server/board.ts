@@ -1,3 +1,4 @@
+import { projectWorkSources } from './work-evidence.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
 import type { PluginServerContext } from '@getpaseo/plugin/server';
@@ -5,7 +6,6 @@ import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { ContextAddressError, parseAddress } from '../../src/context/address.ts';
 import { markOverviewRead, readOverview, readSession, readTurn } from '../../src/context/read.ts';
 import { explicitItem } from '../../src/context/upstream.ts';
-import { getEvidence } from '../../src/domain/evidence.ts';
 import { getProject, listProjects, listQuestions, sessionLinks } from '../../src/domain/read.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
 import type { OverviewSources } from '../../src/mcp/context-tools.ts';
@@ -17,6 +17,8 @@ import {
   boardChanges, boardDirectory, boardQuestions, boardEvidence, boardItem, boardOverview, boardProject, boardProjects, boardSearch,
   boardSession, boardTurn, boardWorkspace,
 } from '../shared/board.ts';
+
+import { readBoardSource } from './board-source.ts';
 
 type Available = { db: DatabaseSync; feed: ChangeFeed; sources: OverviewSources };
 type BoardOptions = {
@@ -69,7 +71,10 @@ export function registerBoard(server: Pick<PluginServerContext, 'handle'>, optio
   server.handle(boardQuestions, () => read(({ db }, now) => listQuestions(db, { ...defaultDeps(), now: () => now }, { status: 'pending' })));
   server.handle(boardDirectory, () => read(({ db }, now) => listSessions(db, {}, now).map(({ key, short_id, title, machine, ignored }) => ({ key, short_id, title, machine, ignored: !!ignored }))));
   server.handle(boardProjects, () => read(({ db }, now) => listProjects(db, now, {})));
-  server.handle(boardProject, ({ id }) => read(({ db }, now) => getProject(db, now, id)));
+  server.handle(boardProject, ({ id }) => read(({ db }, now) => {
+    const project = getProject(db, now, id);
+    return project && { ...project, ...projectWorkSources(db, project) };
+  }));
   server.handle(boardSearch, ({ query }) => read(({ db }) => searchContext(db, query, { scope: 'all', limit: 20 })));
   server.handle(boardSession, ({ address, before }) => read(({ db }, now) => {
     const parsed = parseAddress(address);
@@ -89,15 +94,7 @@ export function registerBoard(server: Pick<PluginServerContext, 'handle'>, optio
     if (parsed.kind !== 'item') throw new ContextAddressError('Expected a turn item address');
     return explicitItem(db, parsed.session, parsed.turn, parsed.item, offset, sources.upstream);
   }));
-  server.handle(boardEvidence, ({ ref }) => read(({ db }, now) => {
-    const base = ref.split('#', 1)[0];
-    const [kind, id] = base.split(':');
-    if (kind !== 'event' && kind !== 'question') return getEvidence(db, now, ref.startsWith('s:') ? ref : base);
-    const sql = kind === 'event' ? 'SELECT op AS text, reason AS detail, occurred_at AS at, project_id FROM events WHERE id=?'
-      : 'SELECT prompt AS text, context AS detail, created_at AS at, project_id FROM questions WHERE id=?';
-    const entry = db.prepare(sql).get(id) as { text: string; detail: string | null; at: string; project_id: string | null } | undefined;
-    return entry ? { kind, ...entry } : null;
-  }));
+  server.handle(boardEvidence, ({ ref }) => read(({ db }, now) => readBoardSource(db, now, ref)));
   server.handle(boardWorkspace, ({ directory, serverId }) => read(({ db }, now) => {
     const sessions = db.prepare(`SELECT DISTINCT o.session_key FROM session_sources o JOIN ingest_sources s USING(source_id)
       WHERE s.kind='paseo' AND s.server_id=? AND o.cwd=?`).all(serverId, directory);

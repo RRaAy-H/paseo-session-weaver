@@ -58,7 +58,7 @@ export function searchTool(db: DatabaseSync): ToolDef {
           hits
             .map(
               (h) =>
-                `- ${labels[h.kind]} · ${h.project_id ? oneLine(String(title.get(h.project_id)?.title ?? '')) + '（' + h.project_id + '） · ' : ''}${oneLine(h.snippet)} · ${h.ref}`,
+                `- ${labels[h.kind]} · ${h.project_id ? oneLine(String(title.get(h.project_id)?.title ?? '')) + '（' + h.project_id + '） · ' : ''}${oneLine(h.snippet)} · ${h.ref}${h.source_ref && h.source_ref !== h.ref ? ' · ' + h.source_ref : ''}`,
             )
             .join('\n') || '没有匹配的内容',
       };

@@ -26,6 +26,8 @@ const project = z.looseObject({
   pending_questions: question.array(),
 });
 const detail = project.extend({
+  work_evidence: z.record(string, strings).optional(),
+  evidence_sessions: z.record(string, z.object({ short_id: string, title: string })).optional(),
   milestones: task.array(), todos: task.array(), blockers: blocker.array(),
   decisions: z.looseObject({ ...checked, id: string, text: string, evidence: strings, decided_at: string }).array(),
   contributions: z.looseObject({ session_key: string, milestone_id: optionalText, id: string, summary: optionalText, actor: string, created_at: string, ts_end: optionalText, session: sessionTag.nullable() }).array(),
@@ -58,16 +60,23 @@ export const boardOverview = read('overview', z.object({ markRead: z.boolean().o
 }));
 export const boardProjects = read('projects', empty, project.array());
 export const boardProject = read('project', z.object({ id: string.min(1) }), detail.nullable());
-export const boardSearch = read('search', z.object({ query: string }), z.looseObject({ ref: string, kind: string, project_id: optionalText, ts: optionalText, snippet: string }).array());
+export const boardSearch = read('search', z.object({ query: string }), z.looseObject({ ref: string, source_ref: string.optional(), kind: string, project_id: optionalText, ts: optionalText, snippet: string }).array());
 export const boardSession = read('session', address.extend({ before: z.int().positive().optional() }), z.object({ session, agent: agent.nullable(), ignored: z.boolean(), links: z.object({ id: string, title: string }).array() }));
 export const boardTurn = read('turn', address, turn);
 export const boardItem = read('item', address.extend({ offset: z.int().nonnegative() }),
   z.looseObject({ address: string, text: string, total: number, next_offset: number.nullable(), refused: z.boolean(), missing: z.boolean() }));
 export const boardWorkspace = read('workspace', z.object({ directory: string, serverId: string.min(1) }), project.array());
+// Older digests store progress and tasks as strings. Newer records attach turn numbers.
+const digestPoint = z.union([string, z.object({ text: string, turns: z.array(z.int().positive()).optional(), quote_ref: string.optional() })]);
+const digestPoints = z.array(digestPoint).optional().catch(undefined);
+const digest = z.object({ topics: z.object({ label: string, summary: string }).array().optional(),
+  decisions: digestPoints, progress: digestPoints, todos_added: digestPoints, todos_done: digestPoints, blockers: digestPoints });
 export const boardEvidence = read('evidence', z.object({ ref: string }), z.union([
-  z.object({ kind: z.enum(['event', 'question']), text: string, detail: optionalText, at: string, project_id: optionalText }),
-  z.object({ kind: z.enum(['chunk', 'digest', 'turn']), ref: string, ts_end: optionalText, session: z.object({ short_id: string }).nullable(),
-  digest: z.object({ topics: z.object({ label: string, summary: string }).array().optional() }).nullable(),
+  z.object({ kind: z.enum(['event', 'question', 'task', 'milestone', 'blocker', 'decision']), text: string, detail: optionalText, at: string,
+    actor: string, checked_at: optionalText, status: optionalText, project_id: optionalText, project_title: optionalText,
+    session: z.object({ short_id: string, title: string }).nullable(), evidence: strings }),
+  z.object({ kind: z.enum(['chunk', 'digest', 'turn']), ref: string, ts_end: optionalText, cited_lines: optionalText.optional(), session: z.object({ short_id: string, title: string }).nullable(),
+  digest: digest.nullable(),
   chunks: z.object({ id: number, text: string, truncated: z.boolean() }).array(),
 })]).nullable());
 export const boardChanges = defineSubscription({ name: 'board.changes', input: empty, event: z.enum(['ready', 'events', 'sessions', 'questions', 'status']) });

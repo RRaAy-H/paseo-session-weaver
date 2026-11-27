@@ -4,30 +4,15 @@ import { View } from 'react-native';
 
 import { entityNames } from '../../src/shared/operation-labels.ts';
 import { actorLabel, entityLabel, opLabel, stageLabels } from './labels.ts';
-import { boardEvidence, boardItem, boardProject, boardSession, boardTurn, boardWorkspace, type BoardProjectCard } from '../shared/board.ts';
+import { boardItem, boardProject, boardSession, boardTurn, boardWorkspace, type BoardDetail, type BoardProjectCard } from '../shared/board.ts';
 import { boardOperate } from '../shared/board-writes.ts';
 import { ItemEditor, ProjectEditor, QuestionActions, StageEditor, WriteButton } from './board-controls.tsx';
 import { useOpenSteward } from './steward.tsx';
+import { Reference } from './board-reference.tsx';
+import { groupWorkSources, referenceLabel } from './work-sources.ts';
 import { LinkEditor } from './board-links.tsx';
 import { MergeEditor } from './board-merge.tsx';
 import { Action, BoardTime, Card, openAddress, Page, Provenance, Read, Tabs, row, useBoard, useBoardQuery, Words } from './board-ui.tsx';
-
-function Reference({ address }: { address: string }) {
-  const { openScreen } = useBoard();
-  const [isOpen, setOpen] = useState(false);
-  const evidence = useBoardQuery(boardEvidence, { ref: address }, isOpen);
-  return <View style={{ gap: 6 }}><Action label={address.startsWith('event:') ? 'View change' : address.startsWith('question:') ? 'View question' : address} onPress={() => address.startsWith('s:') ? openAddress(openScreen, address) : setOpen(!isOpen)} />
-    {isOpen && <Read query={evidence}>{source => !source ? <Words tone="muted">Evidence unavailable</Words> : 'text' in source ? <Card>
-      <Words>{source.kind === 'event' ? opLabel(source.text, 'Project update') : source.text}</Words>{source.detail && <Words>{source.detail}</Words>}<BoardTime prefix="Recorded · " at={source.at} />
-      {source.project_id && <Action label="Open source project" onPress={() => openAddress(openScreen, source.project_id!)} />}
-    </Card> : <Card>
-      {source.digest?.topics?.map((t, index) => <Words key={index}>{t.label} · {t.summary}</Words>)}
-      <BoardTime prefix={(source.digest ? 'Inferred' : 'Recorded') + ' · as of '} at={source.ts_end} />
-      {source.chunks.map(c => <Words key={c.id}>{c.text}{c.truncated ? '…' : ''}</Words>)}
-      {source.session && <Action label="Open source session" onPress={() => openAddress(openScreen, 's:' + source.session!.short_id)} />}
-    </Card>}</Read>}
-  </View>;
-}
 
 const statusLabel: Record<string, string> = {
   todo: 'To do', doing: 'In progress', done: 'Done', open: 'Open', cleared: 'Cleared', working: 'Running', blocked: 'Needs input',
@@ -55,44 +40,129 @@ function ProjectBrief({ project, action, children, showFields = true }: { projec
   </>;
 }
 
+type Contribution = BoardDetail['contributions'][number];
+type WorkItem = BoardDetail['todos'][number];
+
+function WorkItemSources({ item, entity, project, sessions }: {
+  item: WorkItem; entity: string; project: BoardDetail; sessions: ReadonlyMap<string, NonNullable<Contribution['session']>>;
+}) {
+  const sources = groupWorkSources(project.work_evidence?.[entity + ':' + item.id] ?? [], item.checked_ref, sessions, project.evidence_sessions);
+  if (!sources.sessions.length && !sources.other.length) return null;
+  return <View style={{ gap: 6 }}>
+    <Words tone="muted">{entity === 'todos' ? 'Task sources' : 'Milestone sources'}</Words>
+    {sources.sessions.map(({ session, references }) => <View key={session.short_id} style={row}>
+      <Reference address={'s:' + session.short_id} label={session.title || 'Session ' + session.short_id} />
+      {references.map(ref => <Reference key={ref} address={ref} label={referenceLabel(ref, true)} />)}
+    </View>)}
+    {!!sources.other.length && <View style={row}>{sources.other.map(ref => <Reference key={ref} address={ref} />)}</View>}
+  </View>;
+}
+
+function ProjectWork({ project, sessions }: {
+  project: BoardDetail; sessions: ReadonlyMap<string, NonNullable<Contribution['session']>>;
+}) {
+  const [includeDone, setIncludeDone] = useState(false);
+  const completed = project.todos.filter(t => t.status === 'done').length;
+  const groups = new Map<string | null, WorkItem[]>(project.milestones.map(m => [m.id, []]));
+  const unassigned: WorkItem[] = [];
+  for (const task of project.todos) (groups.get(task.milestone_id ?? null) ?? unassigned).push(task);
+  const linked = new Map<string, Contribution[]>();
+  for (const contribution of project.contributions) {
+    if (!contribution.milestone_id) continue;
+    const group = linked.get(contribution.milestone_id) ?? [];
+    group.push(contribution);
+    linked.set(contribution.milestone_id, group);
+  }
+  function taskCard(t: WorkItem) {
+    return <Card key={t.id}><Words>{t.title}</Words>
+      <Provenance prefix={[t.priority, statusLabel[t.status] ?? t.status].filter(Boolean).join(' · ') + ' · '}
+        actor={t.created_by} at={t.created_at} checked={t.checked_at} />
+      <WorkItemSources item={t} entity="todos" project={project} sessions={sessions} />
+      <ItemEditor project={project} kind="todo" item={t} />
+    </Card>;
+  }
+  return <>
+    <View style={{ ...row, justifyContent: 'space-between' }}>
+      <Words tone="heading">{includeDone ? 'Tasks' : 'Open tasks'} · {includeDone ? project.todos.length : project.todos.length - completed}</Words>
+      <View style={row}><ItemEditor project={project} kind="todo" /><ItemEditor project={project} kind="milestone" /></View>
+    </View>
+    {(completed > 0 || project.milestones.some(m => m.status === 'done')) &&
+      <Action label={includeDone ? 'Hide completed work' : 'Show completed work'} selected={includeDone} onPress={() => setIncludeDone(!includeDone)} />}
+    {!project.todos.length && <Words tone="muted">No tasks yet.</Words>}
+    {project.milestones.map(m => {
+      const related = linked.get(m.id) ?? [];
+      const tasks = groups.get(m.id)!;
+      const openTasks = tasks.filter(t => t.status !== 'done');
+      if (!includeDone && !openTasks.length && m.status === 'done') return null;
+      return <View key={m.id} style={{ gap: 8 }}>
+        <Words tone="muted">{m.id === project.current_milestone?.id ? 'Current milestone' : 'Milestone'}</Words>
+        <Words tone="heading">{m.title}</Words>
+        <Provenance actor={m.created_by} at={m.created_at} checked={m.checked_at}
+          prefix={(statusLabel[m.status] ?? m.status) + ' · ' + (tasks.length ? (tasks.length - openTasks.length) + '/' + tasks.length + ' tasks done · ' : '')} />
+        <WorkItemSources item={m} entity="milestones" project={project} sessions={sessions} />
+        {!!related.length && <><Words tone="muted">Sessions linked to this milestone</Words>
+          <View style={row}>{related.map(c => c.session ? <Reference key={c.id} address={'s:' + c.session.short_id} label={c.session.title || c.session.short_id} />
+            : <Words key={c.id} tone="muted">{c.session_key} · Session unavailable</Words>)}</View></>}
+        <ItemEditor project={project} kind="milestone" item={m} />
+        {(includeDone ? tasks : openTasks).map(taskCard)}
+      </View>;
+    })}
+    {unassigned.some(t => includeDone || t.status !== 'done') && <View style={{ gap: 8 }}>
+      {!!project.milestones.length && <Words tone="heading">Tasks without a milestone</Words>}
+      {unassigned.filter(t => includeDone || t.status !== 'done').map(taskCard)}
+    </View>}
+  </>;
+}
+
 export function ProjectScreen({ params }: PluginScreenProps): ReactElement {
   const ask = useOpenSteward();
   const operate = useRpc(boardOperate);
   const sections = ['Work', 'Sessions', 'History', 'Manage'] as const;
   const [section, setSection] = useState<typeof sections[number]>('Work');
   const project = useBoardQuery(boardProject, { id: params.id });
-  const { openScreen } = useBoard();
   return <Page><Read query={project}>{p => {
     if (!p) return <Words>Project not found.</Words>;
     const names = entityNames([], p);
+    const blockedSessions = p.active_sessions.filter(s => s.effective_status === 'blocked');
+    const clearedBlockers = p.blockers.filter(b => b.status !== 'open');
+    const milestones = new Map(p.milestones.map(m => [m.id, m.title]));
     const sessions = new Map(p.contributions.flatMap(c => c.session ? [[c.session.short_id, c.session] as const] : []));
     return <>
       <ProjectBrief project={p} showFields={section === 'Work'} action={<Action label="Ask Steward" primary onPress={() => ask({ projectId: p.id, projectTitle: p.title })} />}>
-        <Tabs options={sections} value={section} change={setSection} />
+        <Tabs options={sections} value={section} change={setSection} counts={{ Sessions: p.contributions.length }} />
       </ProjectBrief>
       {section === 'Manage' && <><ProjectEditor project={p} /><StageEditor project={p} />{p.stage !== 'merged' && <MergeEditor project={p} />}</>}
       {section === 'Work' && <>
-        <Words tone="heading">Needs your input · {p.pending_questions.length + p.open_blockers.filter(b => b.kind === 'user').length}</Words>
+        {(p.pending_questions.length > 0 || blockedSessions.length > 0) && <Words tone="heading">Needs your input</Words>}
+        {blockedSessions.map(s => <View key={s.short_id} style={row}><Words tone="muted">Session waiting · {s.machine}</Words>
+          <Reference address={'s:' + s.short_id} label={s.title || s.short_id} /></View>)}
         {p.pending_questions.map(q => <Card key={q.id}><Words>{q.prompt}</Words>{q.context && <Words>{q.context}</Words>}
           <Provenance actor={q.created_by} at={q.created_at} />{q.evidence.map(ref => <Reference key={ref} address={ref} />)}<QuestionActions question={q} project={p} /></Card>)}
-        {p.open_blockers.filter(b => b.kind === 'user').map(b => <LedgerEntry key={b.id} entry={b} title={b.text} />)}
-        <Words tone="heading">Milestones · {p.milestones.length}</Words>
-        <ItemEditor project={p} kind="milestone" />
-        {p.milestones.map(m => <LedgerEntry key={m.id} entry={m} title={m.title} status={m.status}>
-          <ItemEditor project={p} kind="milestone" item={m} /></LedgerEntry>)}
-        <Words tone="heading">Tasks · {p.todos.length}</Words><ItemEditor project={p} kind="todo" />
-        {p.todos.map(t => <LedgerEntry key={t.id} entry={t} title={t.title} status={t.status}>
-          <ItemEditor project={p} kind="todo" item={t} /></LedgerEntry>)}
+        {!!p.open_blockers.length && <><Words tone="heading">Open blockers · {p.open_blockers.length}</Words><ItemEditor project={p} kind="blocker" />
+          {p.open_blockers.map(b => <LedgerEntry key={b.id} entry={b} title={b.text} evidence={p.work_evidence?.['blockers:' + b.id]}>
+            <Words tone="muted">{{ user: 'Waiting for you', external: 'External dependency', technical: 'Technical blocker' }[b.kind] ?? b.kind}</Words>
+            <View style={row}><WriteButton label="Resolve blocker" run={() => operate({ op: 'clear_blocker', args: { project: p.id, id: b.id } })} />
+              <ItemEditor project={p} kind="blocker" item={b} /></View>
+          </LedgerEntry>)}</>}
+        <ProjectWork project={p} sessions={sessions} />
         <Words tone="heading">Decisions · {p.decisions.length}</Words><ItemEditor project={p} kind="decision" />
-        {p.decisions.map(d => <LedgerEntry key={d.id} entry={d} title={d.text} evidence={d.evidence}>
+        {p.decisions.map(d => <LedgerEntry key={d.id} entry={d} title={d.text} evidence={[...d.evidence, ...(p.work_evidence?.['decisions:' + d.id] ?? [])]}>
           <ItemEditor project={p} kind="decision" item={d} /></LedgerEntry>)}
-        <Words tone="heading">Blockers · {p.blockers.length}</Words><ItemEditor project={p} kind="blocker" />
-        {p.blockers.map(b => <LedgerEntry key={b.id} entry={b} title={b.text} status={b.status}>
+        {!p.open_blockers.length && <ItemEditor project={p} kind="blocker" />}
+        {!!clearedBlockers.length && <Words tone="heading">Cleared blockers · {clearedBlockers.length}</Words>}
+        {clearedBlockers.map(b => <LedgerEntry key={b.id} entry={b} title={b.text} status={b.status} evidence={p.work_evidence?.['blockers:' + b.id]}>
           <ItemEditor project={p} kind="blocker" item={b} /></LedgerEntry>)}
       </>}
-      {section === 'Sessions' && <><Words tone="heading">Linked sessions · {sessions.size}</Words><LinkEditor project={p} />{[...sessions.values()].map(s => <Card key={s.short_id}>
-        <Action label={s.title || s.short_id} onPress={() => openAddress(openScreen, 's:' + s.short_id)} /><Words tone="muted">{s.machine} · {statusLabel[s.effective_status] ?? s.effective_status}</Words>
-      </Card>)}
+      {section === 'Sessions' && <><Words tone="heading">Linked sessions · {p.contributions.length}</Words><LinkEditor project={p} />
+        {!p.contributions.length && <Words tone="muted">No sessions linked to this project yet.</Words>}
+        {p.contributions.map(c => <Card key={c.id}>
+          {c.session ? <><Reference address={'s:' + c.session.short_id} label={c.session.title || c.session.short_id} />
+            <Words tone="muted">{c.session.machine} · {statusLabel[c.session.effective_status] ?? c.session.effective_status}</Words></>
+            : <Words tone="muted">{c.session_key} · Session unavailable</Words>}
+          <Words>{c.milestone_id && milestones.has(c.milestone_id) ? 'Milestone · ' + milestones.get(c.milestone_id) : 'Entire project'}</Words>
+          {c.summary && <Words>{c.summary}</Words>}
+          <BoardTime prefix={(c.actor === 'user' ? 'Confirmed' : 'Inferred') + ' · '} at={c.ts_end ?? c.created_at} />
+        </Card>)}
       </>}
       {section === 'History' && <><Words tone="heading">Timeline</Words>
         {!p.events.length && !p.contributions.length && <Words tone="muted">No project history yet.</Words>}
@@ -112,7 +182,10 @@ export function SessionScreen({ params }: PluginScreenProps): ReactElement {
   const [before, setBefore] = useState<number>();
   const query = useBoardQuery(boardSession, { address: params.address, before });
   return <Page><Read query={query}>{({ session: s, agent, ignored, links }) => <>
-    <Words tone="title">{s.title || s.address}</Words><Words tone="muted">{s.address} · {s.machine} · {statusLabel[s.status] ?? s.status} · {s.projects.join(', ') || 'No linked project'}</Words>
+    <Words tone="title">{s.title || s.address}</Words><Words tone="muted">{s.address} · {s.machine} · {statusLabel[s.status] ?? s.status}</Words>
+    <Words tone="heading">Linked projects · {links.length}</Words>
+    {links.length ? <View style={row}>{links.map(p => <Action key={p.id} label={p.title} onPress={() => openScreen({ screenId: 'project', params: { id: p.id } })} />)}</View>
+      : <Words tone="muted">No linked project.</Words>}
     {agent && navigation && <Action label="Open in Paseo" onPress={() => navigation.openAgent(agent)} />}
     <LinkEditor sessionKey={s.key} ignored={ignored} links={links} />
     <Words tone="heading">Session brief</Words>
@@ -139,15 +212,23 @@ function ItemText({ address }: { address: string }) {
       {page.next_offset !== null && <Action label="Next page" onPress={() => setOffset(page.next_offset!)} />}</View></>}</Read>;
 }
 export function TurnScreen({ params }: PluginScreenProps): ReactElement {
-  const [expanded, setExpanded] = useState<string | undefined>(params.item);
+  const [expanded, setExpanded] = useState<string>();
+  const [showFull, setShowFull] = useState(!params.item);
   const query = useBoardQuery(boardTurn, { address: params.address });
-  return <Page><Read query={query}>{turn => <><Words tone="title">Turn {turn.address.split('#')[1]}</Words><Words tone="muted">Recorded · {turn.address}</Words>
-    {turn.items.map(item => <Card key={item.address}><Words tone="heading">{item.tool?.name ?? statusLabel[item.kind] ?? item.kind}</Words>
+  return <Page><Read query={query}>{turn => {
+    const cited = turn.address + '.' + params.item?.split('.').at(-1);
+    const items = showFull ? turn.items : turn.items.filter(i => i.address === cited);
+    return <><Words tone="title">Turn {turn.address.split('#')[1]}</Words><Words tone="muted">Recorded · {turn.address}</Words>
+    <View style={row}><Reference address={turn.address.split('#')[0]} label="Open session" />
+      {params.item && <Action label={showFull ? 'Show cited item' : 'Show full turn'} onPress={() => setShowFull(!showFull)} />}</View>
+    {!showFull && <Words tone={items.length ? 'muted' : 'warning'}>{items.length ? 'Cited item' : 'The cited item is unavailable in this turn.'}</Words>}
+    {items.map(item => <Card key={item.address}><Words tone="heading">{item.tool?.name ?? statusLabel[item.kind] ?? item.kind}</Words>
       <Words tone="muted">{item.address}{item.refused ? ' · Digest previously refused' : ''}</Words>
-      <Words>{item.tool ? [item.tool.status, item.tool.input, item.detail].filter(Boolean).join(' · ') : item.text}</Words>
-      {(item.tool || item.cleared) && <Action label={expanded === item.address ? 'Hide source' : 'View tool source'} onPress={() => setExpanded(expanded === item.address ? undefined : item.address)} />}
-      {expanded === item.address && <ItemText key={item.address} address={item.address} />}
-    </Card>)}</>}</Read></Page>;
+      {showFull && <Words>{item.tool ? [item.tool.status, item.tool.input, item.detail].filter(Boolean).join(' · ') : item.text}</Words>}
+      {showFull && (item.tool || item.cleared) && <Action label={expanded === item.address ? 'Hide source' : 'View source'} onPress={() => setExpanded(expanded === item.address ? undefined : item.address)} />}
+      {(!showFull || expanded === item.address) && <ItemText key={item.address} address={item.address} />}
+    </Card>)}</>;
+  }}</Read></Page>;
 }
 
 export function WorkspacePanel({ workspaceId, host }: PluginWorkspacePanelProps): ReactElement {

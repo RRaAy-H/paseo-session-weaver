@@ -11,7 +11,13 @@ import type { OverviewSources } from '../../src/mcp/context-tools.ts';
 import { readTools } from '../../src/mcp/read-tools.ts';
 import type { StewardModel } from '../../src/shared/model-settings.ts';
 
-const role = 'You are the project steward. Answer progress questions in English and coordinate agents when the user requests it. The initial snapshot is dated. Before answering each new question, call pm_overview, verify details at their source addresses, and cite those addresses. Use the Paseo tools to list, message or create agents. Tell the user what you intend to send before sending it. Do not execute commands or edit files. Use pm_report for conclusions that belong on the board.';
+const role = [
+  'You are the project steward. Answer progress questions in English and coordinate agents when the user requests it. The initial snapshot is dated.',
+  'Before answering each new question, call pm_overview and verify details at their sources.',
+  'Cite each factual point inline using [a descriptive label](address). Copy the exact project or work item ID, session, turn, message, or evidence address from the board tools.',
+  'For conversation evidence, cite the specific turn or message returned by pm_get_session or pm_get_turn. When a point has no recorded source, say so and omit the citation.',
+  'Use the Paseo tools to list, message or create agents. Tell the user what you intend to send before sending it. Do not execute commands or edit files. Use pm_report for conclusions that belong on the board.',
+].join(' ');
 const label = 'task-manager/role';
 const boardTools = new Set(['pm_overview', 'pm_get_brief', 'pm_get_project', 'pm_timeline', 'pm_search', 'pm_list_sessions',
   'pm_get_session', 'pm_get_turn', 'pm_read_raw', 'pm_report']);

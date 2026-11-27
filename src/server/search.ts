@@ -5,6 +5,7 @@ import { assignShortIds } from '../shared/session-key.ts';
 export type SearchScope = 'all' | 'ledger' | 'digests' | 'messages';
 export type SearchHit = {
   ref: string;
+  source_ref?: string;
   kind: 'project' | 'milestone' | 'todo' | 'decision' | 'blocker' | 'digest' | 'message';
   project_id: string | null;
   session_key: string | null;
@@ -78,6 +79,6 @@ export function searchContext(
     let ref = hit.ref;
     if (shortId && hit.kind === 'message') ref = 's:' + shortId + hit.ref.slice(hit.ref.lastIndexOf('#'));
     else if (shortId && hit.kind === 'digest') ref = 's:' + shortId;
-    return { ...hit, ref, project_id: linked_project, snippet };
+    return { ...hit, ref, ...(hit.kind === 'digest' ? { source_ref: hit.ref } : {}), project_id: linked_project, snippet };
   });
 }

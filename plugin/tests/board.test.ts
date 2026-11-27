@@ -57,8 +57,32 @@ test('The board lists the domain project cards.', async () => {
   expect((await call('projects')).value).toEqual(listProjects(center.db, center.now, {}));
 });
 test('The project page reads the full domain detail.', async () => {
-  expect((await call('project', { id: 'p_fixture' })).value).toEqual(getProject(center.db, center.now, 'p_fixture'));
+  expect((await call('project', { id: 'p_fixture' })).value).toEqual({ ...getProject(center.db, center.now, 'p_fixture'), work_evidence: {}, evidence_sessions: {} });
 });
+test('Tasks retain exact source sessions beyond the recent history window and exclude reverted evidence', async () => {
+  const { db } = center;
+  const deps = { now: () => center.now, newId: (prefix: string) => prefix + '_old' };
+  const chunk = db.prepare('SELECT id FROM chunks LIMIT 1').get()!;
+  const ref = 'chunk:' + chunk.id + '#L1';
+  execute(db, deps, { op: 'upsert_todo', args: { project: 'p_fixture', title: 'Verify import' },
+    actor: 'ai:curator', reason: 'requested', evidence: [ref] });
+  const update = execute(db, deps, { op: 'upsert_todo', args: { project: 'p_fixture', id: 't_old', status: 'doing' },
+    actor: 'ai:curator', reason: 'started', evidence: [address + '#1'] });
+  if (update.status !== 'applied' || !update.event_id) throw new Error('Expected a source event');
+  const undo = execute(db, deps, { op: 'revert_event', actor: 'user', args: { event_id: update.event_id } });
+  if (undo.status !== 'applied' || !undo.event_id) throw new Error('Expected the source to be reverted');
+  for (let i = 0; i < 205; i++) execute(db, deps, {
+    op: 'update_project', actor: 'user', args: { project: 'p_fixture', fields: { summary: 'Update ' + i } },
+  });
+  const project = (await call('project', { id: 'p_fixture' })).value;
+  expect(project.events.every((e: { entity: string }) => e.entity !== 'todos:t_old')).toBe(true);
+  expect(project.work_evidence).toEqual({ 'todos:t_old': [ref] });
+  expect(project.evidence_sessions[ref]).toMatchObject({ short_id: 'abcd1234' });
+  execute(db, deps, { op: 'revert_event', actor: 'user', args: { event_id: undo.event_id } });
+  const restored = (await call('project', { id: 'p_fixture' })).value;
+  expect(restored.work_evidence['todos:t_old']).toEqual([address + '#1', ref]);
+});
+
 test('Searching returns the domain search addresses.', async () => {
   expect((await call('search', { query: 'Demo' })).value).toEqual(searchContext(center.db, 'Demo', { scope: 'all', limit: 20 }));
 });
@@ -141,4 +165,56 @@ test('Expanding a cleared tool reads the requested page from its source.', async
 test('A legacy chunk citation opens its original text with a line hint.', async () => {
   const chunk = center.db.prepare('SELECT id, text FROM chunks LIMIT 1').get()!;
   expect((await call('evidence', { ref: 'chunk:' + chunk.id + '#L1' })).value.chunks[0].text).toBe(chunk.text);
+});
+
+test('Work citations resolve by their global ID to their own live record and recorded evidence.', async () => {
+  const deps = { now: () => center.now, newId: (prefix: string) => prefix + '_cited' };
+  const args = { project: 'p_fixture' };
+  const provenance = { actor: 'ai:curator', reason: 'source', evidence: [address + '#1'] } as const;
+  const operations = [
+    { op: 'upsert_todo', args: { ...args, title: 'Deploy changes' }, ref: 't_cited', kind: 'task' },
+    { op: 'upsert_milestone', args: { ...args, title: 'First release' }, ref: 'm_cited', kind: 'milestone' },
+    { op: 'record_decision', args: { ...args, text: 'Ship today' }, ref: 'd_cited', kind: 'decision' },
+    { op: 'set_blocker', args: { ...args, text: 'Waiting for approval', kind: 'user' }, ref: 'b_cited', kind: 'blocker' },
+  ] as const;
+  for (const { op, args: item, ref, kind } of operations) {
+    execute(center.db, deps, { ...provenance, evidence: [...provenance.evidence], op, args: item });
+    expect((await call('evidence', { ref })).value).toMatchObject({
+      kind, text: 'title' in item ? item.title : item.text, project_id: 'p_fixture',
+      project_title: 'Demo project', actor: 'ai:curator', evidence: provenance.evidence,
+    });
+  }
+  center.db.prepare("UPDATE todos SET deleted_at=? WHERE id='t_cited'").run(center.now.toISOString());
+  expect((await call('evidence', { ref: 't_cited' })).value).toBeNull();
+  center.db.prepare("UPDATE projects SET deleted_at=? WHERE id='p_fixture'").run(center.now.toISOString());
+  expect((await call('evidence', { ref: 'm_cited' })).value).toBeNull();
+});
+
+test('A question citation links to its own session, project and evidence after resolution.', async () => {
+  center.db.prepare(`INSERT INTO questions (id, project_id, session_key, status, created_by, created_at, prompt, evidence)
+    VALUES ('q_cited', 'p_fixture', 'claude:abcd1234', 'answered', 'ai:curator', ?, 'Ship today?', ?)`)
+    .run(center.now.toISOString(), JSON.stringify([address + '#1']));
+  expect((await call('evidence', { ref: 'question:q_cited' })).value).toMatchObject({
+    kind: 'question', text: 'Ship today?', status: 'answered', project_id: 'p_fixture',
+    session: { short_id: 'abcd1234' }, evidence: [address + '#1'],
+  });
+});
+
+test('A chunk line citation shows the requested text even past the preview limit.', async () => {
+  const chunk = center.db.prepare('SELECT id FROM chunks LIMIT 1').get()!;
+  center.db.prepare('UPDATE chunks SET text=? WHERE id=?').run('a'.repeat(5000) + '\nCited line\nAnother line', chunk.id);
+  const ref = 'chunk:' + chunk.id;
+  expect((await call('evidence', { ref: ref + '#L2-L3' })).value).toMatchObject({
+    cited_lines: 'Cited line\nAnother line', session: { short_id: 'abcd1234' },
+  });
+  expect((await call('evidence', { ref: ref + '#L7' })).value.cited_lines).toBeNull();
+});
+
+test('A digest citation retains older text points and the exact turns behind newer points.', async () => {
+  const digest = { progress: ['Initial import'], decisions: [{ text: 'Keep imports idempotent', turns: [1], quote_ref: address + '#1' }] };
+  const { lastInsertRowid } = center.db.prepare("INSERT INTO digests(session_key, json, chunk_ids) VALUES('claude:abcd1234', ?, '[]')")
+    .run(JSON.stringify(digest));
+  expect((await call('evidence', { ref: 'digest:' + lastInsertRowid })).value).toMatchObject({
+    kind: 'digest', digest, session: { short_id: 'abcd1234' },
+  });
 });

@@ -8,6 +8,8 @@ import type { z } from 'zod';
 import { localTime, preciseTime } from '../../src/shared/board-time.ts';
 import { boardChanges, boardOverview } from '../shared/board.ts';
 
+import { boardAddressRoute } from './board-address.ts';
+
 type BoardNavigation = Pick<PluginClientContext, 'openScreen' | 'openSettings'>;
 type Surface = PluginHostProps & BoardNavigation & Pick<PluginSurfaceProps, 'navigation'>;
 const BoardContext = createContext<Surface | null>(null);
@@ -20,9 +22,9 @@ export function BoardNavigationProvider({ openScreen, children }: Pick<BoardNavi
 }
 
 const affected: Record<Exclude<SubscriptionEvent<typeof boardChanges>, 'ready'>, readonly string[]> = {
-  events: ['overview', 'projects', 'project', 'workspace', 'search', 'session', 'questions', 'merge.read'],
+  events: ['evidence', 'overview', 'projects', 'project', 'workspace', 'search', 'session', 'questions', 'merge.read'],
   sessions: ['overview', 'projects', 'project', 'workspace', 'session', 'turn', 'item', 'search', 'evidence', 'merge.read', 'directory'],
-  questions: ['overview', 'projects', 'project', 'workspace', 'questions'],
+  questions: ['evidence', 'overview', 'projects', 'project', 'workspace', 'questions'],
   status: ['merge.read', 'overview', 'session', 'turn', 'item', 'search', 'evidence'],
 };
 export function BoardSurface({ surface, children }: { surface: Surface; children: ReactNode }): ReactElement {
@@ -114,13 +116,8 @@ export function BoardTime({ at, prefix = '', suffix = '', empty = 'Unknown time'
 export function Provenance({ actor, at, checked, prefix = '' }: { actor: string; at: string | null; checked?: string | null; prefix?: string }): ReactElement {
   return <BoardTime at={checked ?? at} prefix={prefix + (actor === 'user' || checked ? 'Confirmed' : 'Inferred') + ' · as of '} suffix={checked ? ' · Verified' : ''} />;
 }
-export function openAddress(openScreen: BoardNavigation['openScreen'], address: string, project?: string | null): void {
-  if (!address.startsWith('s:')) {
-    openScreen({ screenId: 'project', params: { id: project ?? address } });
-    return;
-  }
-  const [session, ordinal] = address.split('#');
-  if (!ordinal) openScreen({ screenId: 'session', params: { address: session } });
-  else openScreen({ screenId: 'turn', params: { address: session + '#' + ordinal.split('.')[0], ...(ordinal.includes('.') ? { item: address } : {}) } });
+export function openAddress(openScreen: BoardNavigation['openScreen'], address: string): void {
+  const route = boardAddressRoute(address);
+  if (route) openScreen(route);
 }
 export const row = { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' } as const;

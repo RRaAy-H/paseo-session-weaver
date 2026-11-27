@@ -1,29 +1,36 @@
 import type { RpcOutput } from '@getpaseo/plugin';
-import { usePaseo, useRpc } from '@getpaseo/plugin/client';
+import { usePaseo, useRpc, type PluginClientContext } from '@getpaseo/plugin/client';
 import { Icon } from '@getpaseo/plugin/client/ui';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from 'react';
 import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { askSteward } from '../shared/models.ts';
-import { Action, row, useBoard, Words } from './board-ui.tsx';
+import { Action, BoardNavigationProvider, row, useBoard, Words } from './board-ui.tsx';
+import { stewardCitations } from './steward-citations.ts';
 
 type Scope = { projectId?: string; projectTitle?: string };
 type Agent = RpcOutput<typeof askSteward>;
 type Conversation = { draft: string; agent?: Agent; attempt?: { text: string; key: string }; sending?: boolean; error?: string };
 const empty: Conversation = { draft: '' };
 const OpenSteward = createContext<(scope?: Scope) => void>(() => {});
-const Docked = createContext(false);
 export const useOpenSteward = () => useContext(OpenSteward);
-export const useStewardDocked = () => useContext(Docked);
 
-export function StewardHost({ children, request, projectId, projectTitle }: Scope & { children: ReactNode; request?: string }) {
+type Threads = Record<string, Conversation>;
+const ThreadContext = createContext<[Threads, Dispatch<SetStateAction<Threads>>] | null>(null);
+
+export function StewardThreads({ children }: { children: ReactNode }) {
+  const state = useState<Threads>({});
+  return <ThreadContext.Provider value={state}>{children}</ThreadContext.Provider>;
+}
+
+export function StewardHost({ children, request, projectId, projectTitle, active, openSource }: Scope & {
+  children: ReactNode; request?: string; active: boolean; openSource: PluginClientContext['openScreen'];
+}) {
   const { layout } = useBoard();
   const [width, setWidth] = useState(0);
   const [scope, select] = useState<Scope>();
-  // A reply can arrive after the user switches projects or goes back to the board.
-  // Keep drafts and in-flight updates keyed to the conversation that sent them.
-  const [threads, setThreads] = useState<Record<string, Conversation>>({});
+  const [threads, setThreads] = useContext(ThreadContext)!;
   const open = useCallback((value: Scope = {}) => select(value), []);
   useEffect(() => { if (request) open({ projectId, projectTitle }); }, [request, projectId, projectTitle, open]);
   const split = !layout.compact && width >= 920;
@@ -32,18 +39,27 @@ export function StewardHost({ children, request, projectId, projectTitle }: Scop
     ...prior, [key]: { ...(prior[key] ?? empty), ...patch },
   }));
   const close = useCallback(() => select(undefined), []);
-  return <OpenSteward.Provider value={open}><Docked.Provider value={!!scope && split}>
+  return <OpenSteward.Provider value={open}>
     <View style={{ flex: 1, minHeight: 0, flexDirection: 'row' }} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
       <View style={{ flex: 1, minWidth: 0, minHeight: 0, display: scope && !split ? 'none' : 'flex' }}>{children}</View>
       {scope && <View style={{ width: split ? Math.min(420, Math.round(width * 0.34)) : '100%', minHeight: 0 }}>
-        <StewardPane key={key} scope={scope} split={split} conversation={threads[key] ?? empty} update={update} close={close} />
+        <BoardNavigationProvider openScreen={openSource}><StewardPane key={key} active={active} scope={scope} split={split} conversation={threads[key] ?? empty} update={update} close={close} /></BoardNavigationProvider>
       </View>}
     </View>
-  </Docked.Provider></OpenSteward.Provider>;
+  </OpenSteward.Provider>;
 }
 
-function StewardPane({ scope, split, conversation, update, close }: {
-  scope: Scope; split: boolean; conversation: Conversation; update(patch: Partial<Conversation>): void; close(): void;
+function StewardAnswer({ text }: { text: string }) {
+  const { openScreen, theme: { colors } } = useBoard();
+  return <Words>{stewardCitations(text).map((part, index) => typeof part === 'string' ? part :
+    <Text key={index} accessibilityRole="link" accessibilityLabel={part.text} accessibilityHint={part.address}
+      style={{ color: colors.accent, textDecorationLine: 'underline' }} onPress={() => openScreen(part.route)}>
+      {part.text}
+    </Text>)}</Words>;
+}
+
+function StewardPane({ active, scope, split, conversation, update, close }: {
+  active: boolean; scope: Scope; split: boolean; conversation: Conversation; update(patch: Partial<Conversation>): void; close(): void;
 }) {
   const { theme: { colors }, navigation } = useBoard();
   const api = usePaseo();
@@ -57,7 +73,7 @@ function StewardPane({ scope, split, conversation, update, close }: {
   const { draft, agent, sending, error } = conversation;
 
   const timeline = useQuery({
-    queryKey: ['steward-conversation', agent?.serverId, agent?.agentId], enabled: !!agent, retry: false,
+    queryKey: ['steward-conversation', agent?.serverId, agent?.agentId], enabled: active && !!agent, retry: false,
     queryFn: async () => {
       const handle = api.agents.ref(agent!.agentId);
       const page = await handle.timeline.refetch({ direction: 'tail', limit: 64, projection: 'projected' });
@@ -102,6 +118,7 @@ function StewardPane({ scope, split, conversation, update, close }: {
     if (previous) requestAnimationFrame(() => { if (previous.isConnected) previous.focus(); });
   }, [close]);
   useEffect(() => {
+    if (!active) return;
     const element = panel.current as unknown as HTMLElement | null;
     const doc = element?.ownerDocument;
     previousFocus.current = doc?.activeElement as HTMLElement | null;
@@ -115,7 +132,7 @@ function StewardPane({ scope, split, conversation, update, close }: {
     element?.addEventListener?.('keydown', keydown);
     const listener = Platform.OS === 'android' ? BackHandler.addEventListener('hardwareBackPress', () => { back(); return true; }) : undefined;
     return () => { element?.removeEventListener?.('keydown', keydown); listener?.remove(); };
-  }, [back]);
+  }, [active, back]);
 
   const suggestions = scope.projectId ? ['What is blocking this project?', 'What changed recently?', 'What should I do next?']
     : ['Which projects need my input?', 'Summarize recent decisions.', 'What should I prioritize today?'];
@@ -157,7 +174,9 @@ function StewardPane({ scope, split, conversation, update, close }: {
           </Pressable>)}</View></> : <>
           {timeline.data?.older && <Words tone="muted">Showing recent messages.</Words>}
           {timeline.data?.messages.map(message => <View key={message.seq} style={{ gap: 4 }}>
-            <Words tone={message.role === 'Error' ? 'warning' : 'muted'}>{message.role}</Words><Words>{message.text}</Words></View>)}
+            <Words tone={message.role === 'Error' ? 'warning' : 'muted'}>{message.role}</Words>
+            {message.role === 'Steward' ? <StewardAnswer text={message.text} /> : <Words>{message.text}</Words>}
+          </View>)}
           {timeline.isError ? <><Words tone="warning">{timeline.error.message}</Words><Action label="Retry" onPress={() => void timeline.refetch()} /></>
             : timeline.data?.permissions ? <Words tone="warning">Open the conversation to review the permission request.</Words>
             : <Words tone="muted">{timeline.isPending ? 'Loading conversation…' : timeline.data.status === 'running' ? 'Steward is working…' : timeline.data.status === 'idle' ? 'Ready for a follow-up.' : timeline.data.status}</Words>}

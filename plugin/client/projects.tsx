@@ -8,11 +8,9 @@ import { ProjectForm } from './board-controls.tsx';
 import { Action, BoardTime, Card, openAddress, Read, row, useBoard, useBoardQuery, Words } from './board-ui.tsx';
 import { stageLabels } from './labels.ts';
 import { cardSignal, lanes, needsInput, projectLane, type Focus, type Lane } from './project-board-model.ts';
-import { useStewardDocked } from './steward.tsx';
-import { ProjectInspector } from './project-inspector.tsx';
 
-function ProjectTile({ project: p, lane, selected, select }: {
-  project: BoardProjectCard; lane: Lane; selected: boolean; select(): void;
+function ProjectTile({ project: p, lane, open }: {
+  project: BoardProjectCard; lane: Lane; open(): void;
 }) {
   const { theme: { colors } } = useBoard();
   const caption = { color: colors.foregroundMuted, fontSize: 12 };
@@ -20,9 +18,9 @@ function ProjectTile({ project: p, lane, selected, select }: {
   const progress = p.milestones_progress;
   const milestones = progress.done + progress.doing + progress.todo;
   const running = p.active_sessions.filter(s => s.effective_status === 'working').length;
-  return <Pressable accessibilityRole="button" accessibilityLabel={'Inspect ' + p.title} accessibilityState={{ selected }}
-    onPress={select} style={({ pressed }) => ({ padding: 13, gap: 9, borderRadius: 10, borderWidth: 1,
-      backgroundColor: pressed ? colors.surface2 : colors.surface1, borderColor: selected ? colors.accent : colors.border })}>
+  return <Pressable accessibilityRole="button" accessibilityLabel={'Open project ' + p.title}
+    onPress={open} style={({ pressed }) => ({ padding: 13, gap: 9, borderRadius: 10, borderWidth: 1,
+      backgroundColor: pressed ? colors.surface2 : colors.surface1, borderColor: colors.border })}>
     <View style={{ ...row, justifyContent: 'space-between' }}>
       <Text style={caption}>{stageLabels[p.stage]}</Text>
       {p.priority && <Text style={{ ...caption, color: p.priority === 'P0' ? colors.statusDanger : colors.foregroundMuted,
@@ -64,15 +62,11 @@ export function ProjectList() {
   const [showFilters, toggleFilters] = useState(false);
   const [records, showRecords] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [selectedId, select] = useState<string>();
   const term = useDeferredValue(query.trim());
   const projects = useBoardQuery(boardProjects, {});
   const hits = useBoardQuery(boardSearch, { query: term }, records && !!term);
   const cards = projects.data && 'value' in projects.data ? projects.data.value : [];
-  const selected = cards.find(p => p.id === selectedId);
   const compact = layout.compact || width < 820;
-  const docked = useStewardDocked();
-  const inspectorOnly = !!selected && (docked || width < 1180);
   const activeFilters = Number(stage !== 'all') + Number(focus !== 'All projects');
   const reset = () => { setQuery(''); setStage('all'); setFocus('All projects'); showRecords(false); };
   const keyword = term.toLowerCase();
@@ -85,14 +79,14 @@ export function ProjectList() {
     const lane = projectLane(p);
     sections.find(s => s.lane.id === lane)!.data.push(p);
   }
-  const tile = (p: BoardProjectCard, lane: Lane) => <ProjectTile project={p} lane={lane} selected={p.id === selectedId} select={() => select(p.id)} />;
+  const tile = (p: BoardProjectCard, lane: Lane) => <ProjectTile project={p} lane={lane} open={() => openScreen({ screenId: 'project', params: { id: p.id } })} />;
   const inset = compact ? 12 : 18;
   return <View onLayout={e => setWidth(e.nativeEvent.layout.width)} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
     {creating ? <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: inset, gap: 14, width: '100%', maxWidth: 680 }}>
       <View style={{ ...row, justifyContent: 'space-between' }}><Words tone="title">New project</Words><Action label="Cancel" onPress={() => setCreating(false)} /></View>
       <ProjectForm close={() => setCreating(false)} />
     </ScrollView> : <>
-      {!inspectorOnly && <View style={{ paddingHorizontal: inset, paddingVertical: 10, gap: 10, backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}>
+      <View style={{ paddingHorizontal: inset, paddingVertical: 10, gap: 10, backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}>
         <View style={{ ...row, gap: 8 }}>
           {!compact && <View style={{ ...row, gap: 9, flexGrow: 1 }}><Words tone="heading">Project board</Words>
             {projects.data && 'value' in projects.data && <Words tone="muted">{cards.length} projects</Words>}</View>}
@@ -100,7 +94,7 @@ export function ProjectList() {
             borderWidth: 1, borderColor: colors.border }}>
             <Icon name="Search" size={15} color={colors.foregroundMuted} />
             <TextInput accessibilityLabel="Search projects" placeholder={compact ? "Search projects" : "Search projects and work"} value={query} placeholderTextColor={colors.foregroundMuted}
-              onChangeText={value => { setQuery(value); showRecords(false); select(undefined); }}
+              onChangeText={value => { setQuery(value); showRecords(false); }}
               style={{ minWidth: 0, flex: 1, minHeight: 35, color: colors.foreground }} />
           </View>
           <Action label={activeFilters ? 'Filters · ' + activeFilters : 'Filters'} selected={showFilters} onPress={() => toggleFilters(!showFilters)} />
@@ -108,42 +102,37 @@ export function ProjectList() {
         </View>
         {showFilters && <View style={{ gap: 6 }}>
           <View style={row}>{(['All projects', 'Needs input', 'Blocked'] as const).map(f => <Action key={f} label={f} selected={focus === f}
-            onPress={() => { setFocus(f); select(undefined); }} />)}</View>
+            onPress={() => setFocus(f)} />)}</View>
           <View style={row}>{(['all', ...STAGES] as const).map(s => <Action key={s} label={s === 'all' ? 'All stages' : stageLabels[s]} selected={stage === s}
-            onPress={() => { setStage(s); select(undefined); }} />)}</View>
+            onPress={() => setStage(s)} />)}</View>
         </View>}
-        {!!term && <Action label={records ? 'Back to project board' : 'Search project records and messages'} onPress={() => { showRecords(!records); select(undefined); }} />}
-      </View>}
+        {!!term && <Action label={records ? 'Back to project board' : 'Search project records and messages'} onPress={() => showRecords(!records)} />}
+      </View>
       {records && term ? <ScrollView contentContainerStyle={{ padding: inset, gap: 10 }}>
         <Read query={hits}>{matches => matches.length ? matches.map((hit, i) => <Card key={hit.ref + i}><Words>{hit.snippet}</Words>
           <BoardTime prefix={(hit.kind === 'digest' ? 'Inferred' : 'Recorded') + ' · '} at={hit.ts} />
-          <Action label={hit.ref} onPress={() => openAddress(openScreen, hit.ref, hit.project_id)} /></Card>) : <Words>No matching records.</Words>}</Read>
-      </ScrollView> : <View style={{ flex: 1, minHeight: 0, flexDirection: 'row' }}>
-        <View style={{ display: inspectorOnly ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0, paddingHorizontal: inset, paddingTop: 8 }}>
-          <Read query={projects}>{() => {
-            if (!cards.length) return <Card><Words tone="heading">No projects yet</Words>
-              <Words tone="muted">Create a project or connect a host to collect its sessions.</Words>
-              <View style={row}><Action label="Create your first project" onPress={() => setCreating(true)} />
-                <Action label="Collection settings" onPress={() => openSettings('collection')} /></View></Card>;
-            if (!sections.some(s => s.data.length)) return <Card><Words>No matching projects</Words><Action label="Clear filters" onPress={reset} /></Card>;
-            if (compact) return <SectionList sections={sections.filter(s => s.data.length)} keyExtractor={p => p.id}
-              showsVerticalScrollIndicator={false} stickySectionHeadersEnabled={false} contentContainerStyle={{ gap: 8, paddingBottom: inset }}
-              renderSectionHeader={({ section }) => <LaneTitle lane={section.lane} count={section.data.length} />}
-              renderItem={({ item, section }) => tile(item, section.lane)} />;
-            return <View style={{ flex: 1, flexDirection: 'row', gap: 12 }}>
-              {sections.map(({ lane, data }) => <View key={lane.id} style={{ flex: 1, minWidth: 0 }}>
-                <LaneTitle lane={lane} count={data.length} />
-                <FlatList data={data} keyExtractor={p => p.id} extraData={selectedId} renderItem={({ item }) => tile(item, lane)}
-                  contentContainerStyle={{ gap: 9, paddingTop: 4, paddingBottom: inset }}
-                  ListEmptyComponent={<View style={{ padding: 12, borderColor: colors.border, borderWidth: 1, borderStyle: 'dashed', borderRadius: 8 }}>
-                    <Words tone="muted">{lane.empty}</Words></View>} />
-              </View>)}
-            </View>;
-          }}</Read>
-        </View>
-        {selected && <View style={{ width: inspectorOnly ? '100%' : 340, borderLeftWidth: inspectorOnly ? 0 : 1, borderColor: colors.border }}>
-          <ProjectInspector key={selected.id} project={selected} close={() => select(undefined)} />
-        </View>}
+          <Action label={hit.source_ref ?? hit.ref} onPress={() => openAddress(openScreen, hit.source_ref ?? hit.ref)} /></Card>) : <Words>No matching records.</Words>}</Read>
+      </ScrollView> : <View style={{ flex: 1, minWidth: 0, minHeight: 0, paddingHorizontal: inset, paddingTop: 8 }}>
+        <Read query={projects}>{() => {
+          if (!cards.length) return <Card><Words tone="heading">No projects yet</Words>
+            <Words tone="muted">Create a project or connect a host to collect its sessions.</Words>
+            <View style={row}><Action label="Create your first project" onPress={() => setCreating(true)} />
+              <Action label="Collection settings" onPress={() => openSettings('collection')} /></View></Card>;
+          if (!sections.some(s => s.data.length)) return <Card><Words>No matching projects</Words><Action label="Clear filters" onPress={reset} /></Card>;
+          if (compact) return <SectionList sections={sections.filter(s => s.data.length)} keyExtractor={p => p.id}
+            showsVerticalScrollIndicator={false} stickySectionHeadersEnabled={false} contentContainerStyle={{ gap: 8, paddingBottom: inset }}
+            renderSectionHeader={({ section }) => <LaneTitle lane={section.lane} count={section.data.length} />}
+            renderItem={({ item, section }) => tile(item, section.lane)} />;
+          return <View style={{ flex: 1, flexDirection: 'row', gap: 12 }}>
+            {sections.map(({ lane, data }) => <View key={lane.id} style={{ flex: 1, minWidth: 0 }}>
+              <LaneTitle lane={lane} count={data.length} />
+              <FlatList data={data} keyExtractor={p => p.id} renderItem={({ item }) => tile(item, lane)}
+                contentContainerStyle={{ gap: 9, paddingTop: 4, paddingBottom: inset }}
+                ListEmptyComponent={<View style={{ padding: 12, borderColor: colors.border, borderWidth: 1, borderStyle: 'dashed', borderRadius: 8 }}>
+                  <Words tone="muted">{lane.empty}</Words></View>} />
+            </View>)}
+          </View>;
+        }}</Read>
       </View>}
     </>}
   </View>;

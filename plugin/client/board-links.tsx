@@ -19,25 +19,31 @@ function LinkForm({ project, sessionKey, links, ignored, close }: {
 }): ReactElement {
   const projects = useBoardQuery(boardProjects, {}, !project);
   const directory = useBoardQuery(boardDirectory, {}, !!project);
-  const [selected, select] = useState('');
-  const [milestone, setMilestone] = useState('');
+  const [selected, setSelected] = useState('');
+  const [chosenMilestone, setMilestone] = useState<string>();
+  function select(id: string) {
+    setSelected(id);
+    setMilestone(undefined);
+  }
   const operate = useRpc(boardOperate);
   const existing = project ? project.contributions.map(c => ({ id: c.session_key, title: c.session?.title || c.session_key })) : links;
   const target = project?.id ?? selected;
   const session = sessionKey ?? selected;
   const isIgnored = sessionKey ? ignored : directory.data && 'value' in directory.data && directory.data.value.find(s => s.key === selected)?.ignored;
   const isLinked = existing.some(link => link.id === selected);
+  const linkedMilestone = project?.contributions.find(c => c.session_key === selected)?.milestone_id ?? '';
+  const milestone = chosenMilestone ?? linkedMilestone;
   return <>
     {project ? <Read query={directory}>{sessions => <Choices label="Session" value={selected} choose={select}
       choices={sessions.map(s => ({ value: s.key, label: (s.title || s.short_id) + ' · ' + s.machine + ' · ' + s.short_id }))} />}</Read>
-      : <Read query={projects}>{cards => <Choices label="Project" value={selected} choose={id => { select(id); setMilestone(''); }}
+      : <Read query={projects}>{cards => <Choices label="Project" value={selected} choose={select}
         choices={cards.filter(p => p.stage !== 'merged').map(p => ({ value: p.id, label: p.title }))} />}</Read>}
-    {project && selected && !isLinked && <Choices label="Link to milestone" value={milestone} choose={setMilestone}
+    {project && selected && <Choices label="Link to milestone" value={milestone} choose={setMilestone}
       choices={[{ value: '', label: 'Entire project' }, ...project.milestones.map(m => ({ value: m.id, label: m.title }))]} />}
-    <WriteButton label={isLinked ? 'Unlink' : 'Link'} disabled={!selected} onSaved={close}
-      confirm={isLinked ? 'Remove the link between this project and session?' : undefined}
-      run={() => operate({ op: isLinked ? 'unlink_session' : 'link_session', args: { project: target, session,
-        ...(!isLinked && milestone ? { milestone_id: milestone } : {}) } })} />
+    {(!isLinked || (project && milestone !== linkedMilestone)) && <WriteButton label={isLinked ? 'Save link' : 'Link'} disabled={!selected} onSaved={close}
+      run={() => operate({ op: 'link_session', args: { project: target, session, ...(project ? { milestone_id: milestone || null } : {}) } })} />}
+    {isLinked && <WriteButton label="Unlink" onSaved={close} confirm="Remove the link between this project and session?"
+      run={() => operate({ op: 'unlink_session', args: { project: target, session } })} />}
     {existing.length > 0 && <><Words tone="muted">Existing links</Words><View style={row}>{existing.map(link =>
       <Action key={link.id} label={link.title} onPress={() => select(link.id)} selected={selected === link.id} />)}</View></>}
     {session && <WriteButton label={isIgnored ? 'Resume tracking' : 'Ignore session'} confirm={isIgnored ? undefined : 'Stop tracking this session?'} onSaved={close}
