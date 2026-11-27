@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { CREDENTIAL_MODES, LLM_ROLES, type StewardModel } from '../shared/model-settings.ts';
+import { CREDENTIAL_MODES, LLM_ROLES, type AnalysisExecutor, type StewardModel } from '../shared/model-settings.ts';
 import type { ServerConfig } from './config.ts';
 import { understandingSettings } from './config.ts';
 
@@ -106,6 +106,14 @@ export class Settings {
     }
     this.write('models', current);
     return this.models();
+  }
+
+  analysisExecutor(): AnalysisExecutor {
+    return this.read<string>('analysis_executor') === 'paseo' ? 'paseo' : 'sdk';
+  }
+
+  setAnalysisExecutor(value: AnalysisExecutor) {
+    this.write('analysis_executor', value);
   }
 
   stewardModel(): StewardModel {

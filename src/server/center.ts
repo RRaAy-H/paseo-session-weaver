@@ -24,6 +24,7 @@ export type CenterOptions = {
   webDir: string;
   log: (line: string) => void;
   runner?: LlmRunner;
+  paseoRunner?: LlmRunner;
   plugin?: AppOptions['plugin'];
   upstream?: AppOptions['upstream'];
   toolUsage?: AppOptions['toolUsage'];
@@ -53,9 +54,8 @@ function readTokenFile(path: string): string {
   return token;
 }
 
-export async function startCenter({ config, configDir, webDir, log, runner, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb }: CenterOptions): Promise<RunningCenter> {
+export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb }: CenterOptions): Promise<RunningCenter> {
   const understanding = understandingSettings(config);
-  if (understanding.enabled && understanding.oauthTokenFile) readTokenFile(understanding.oauthTokenFile);
   let guard: DatabaseSync | undefined;
   let db: DatabaseSync | undefined;
   try {
@@ -77,7 +77,9 @@ export async function startCenter({ config, configDir, webDir, log, runner, plug
     let scheduler: Scheduler | null = null;
     let mergeLlm: MergeLlm | null = null;
     if (understanding.enabled) {
-      const run = runner ?? agentSdkRunner({ credential: () => settings.credential() });
+      if (understanding.oauthTokenFile && !(paseoRunner && settings.analysisExecutor() === 'paseo')) readTokenFile(understanding.oauthTokenFile);
+      const sdk = runner ?? agentSdkRunner({ credential: () => settings.credential() });
+      const run: LlmRunner = call => paseoRunner && settings.analysisExecutor() === 'paseo' ? paseoRunner(call) : sdk(call);
       const llm: LlmRunner = plugin ? call => run({ ...call, system: call.system +
         '\nWrite new project descriptions, task details, questions, summaries and recommendations in English. Preserve source quotations, project names, identifiers and schema keys.' }) : run;
       const key = config.understanding?.jevKeyFile;
@@ -86,7 +88,7 @@ export async function startCenter({ config, configDir, webDir, log, runner, plug
       if (decider) log('agent-pm server: questions that need no user are decided by TypeSafe Jev');
       scheduler = new Scheduler(database, defaultDeps(), llm, () => settings.models(), decider);
       mergeLlm = { runner: llm, model: () => settings.models().curate };
-      if (settings.credential().mode === 'login' && !process.env.CLAUDE_CODE_OAUTH_TOKEN) {
+      if (!(paseoRunner && settings.analysisExecutor() === 'paseo') && settings.credential().mode === 'login' && !process.env.CLAUDE_CODE_OAUTH_TOKEN) {
         log("agent-pm server: no understanding.oauthTokenFile and no CLAUDE_CODE_OAUTH_TOKEN; model calls use this machine's Claude Code login");
       }
     }

@@ -25,8 +25,8 @@ export type LlmResult =
       ok: true;
       text: string;
       structured: unknown;
-      usage: { input_tokens: number; output_tokens: number; cache_read_tokens: number };
-      costUsd: number;
+      usage: { input_tokens: number | null; output_tokens: number | null; cache_read_tokens: number | null };
+      costUsd: number | null;
       durationMs: number;
     }
   | { ok: false; kind: LlmErrorKind; message: string; durationMs: number };

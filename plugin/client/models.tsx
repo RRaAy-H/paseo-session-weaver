@@ -6,7 +6,8 @@ import { SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSe
 
 import { localTime } from '../../src/shared/board-time.ts';
 import { CREDENTIAL_MODES } from '../../src/shared/model-settings.ts';
-import { modelSettings } from '../shared/models.ts';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { modelSettings, workerCheck } from '../shared/models.ts';
 
 type View = RpcOutput<typeof modelSettings>;
 type Save = (change: NonNullable<RpcInput<typeof modelSettings>['change']>) => Promise<boolean>;
@@ -60,6 +61,17 @@ function Account({ provider, saving, save }: { provider: View['provider']; savin
   </>;
 }
 
+function WorkerCheck() {
+  const check = useRpc(workerCheck);
+  const cache = useQueryClient();
+  const key = ['task-manager-worker-check'];
+  const state = useQuery({ queryKey: key, queryFn: () => check({}), refetchInterval: q => q.state.data?.status === 'running' ? 2000 : false });
+  const start = useMutation({ mutationFn: () => check({ start: true }), onSuccess: data => cache.setQueryData(key, data) });
+  return <SettingsAction label="Test background worker" actionLabel="Test worker"
+    hint={start.error?.message || state.data?.message || 'Runs a synthetic tool call with the digest model on this host.'}
+    disabled={start.isPending || state.data?.status === 'running'} onPress={() => start.mutate()} />;
+}
+
 export function ModelSettings({ wide }: { wide: boolean }) {
   const rpc = useRpc(modelSettings);
   const [state, setState] = useState<View>();
@@ -94,15 +106,21 @@ export function ModelSettings({ wide }: { wide: boolean }) {
       setState(await rpc({ change }));
       return true;
     } catch {
-      setError(change.kind !== 'provider' ? 'Could not save the model. Check its ID and try again.' : 'Could not save the account. Check your credentials and try again.');
+      setError(change.kind === 'executor' ? 'Could not save the analysis executor.' : change.kind !== 'provider' ? 'Could not save the model. Check its ID and try again.' : 'Could not save the account. Check your credentials and try again.');
       return false;
     } finally {
       setSaving(false);
     }
   };
   return <LayoutView style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 16 : 10 }}>
-    {state && <LayoutView style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Account">
-      <Account key={state.provider.mode + ':' + state.provider.origin} provider={state.provider} saving={saving} save={save} />
+    {state && <LayoutView style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Analysis execution">
+      <SettingsSelect label="Run analysis with" value={state.executor} disabled={saving}
+        options={[{ value: 'sdk', label: 'Claude Agent SDK' }, { value: 'paseo', label: 'Paseo background agent' }]}
+        hint={state.executor === 'paseo' ? 'Uses the Claude provider login on this Paseo host. A private worker handles each job and is archived afterward.'
+          : 'Uses the account selected below for summaries, project curation and stage review.'}
+        onValueChange={executor => void save({ kind: 'executor', executor })} />
+      {state.executor === 'sdk' && <Account key={state.provider.mode + ':' + state.provider.origin} provider={state.provider} saving={saving} save={save} />}
+      <WorkerCheck />
     </SettingsSection></LayoutView>}
     <LayoutView style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Analysis models">
       {readFailed && <SettingsRow label="Could not load model settings. Check the center status." />}

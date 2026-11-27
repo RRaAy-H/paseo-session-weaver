@@ -7,7 +7,7 @@ import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { startCenter, type RunningCenter } from '../../src/server/center.ts';
 import type { PaseoSource } from '../../src/server/ingest-repo.ts';
 import { ToolStorage } from '../../src/server/tool-storage.ts';
-import { askSteward, modelSettings } from '../shared/models.ts';
+import { askSteward, modelSettings, workerCheck } from '../shared/models.ts';
 import { catalogOverview, centerStatus, importProgress, storageState, settings, type Preferences } from '../shared/settings.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
 import { registerBoardWrites } from './board-writes.ts';
@@ -21,6 +21,7 @@ import { StateDir } from './collector/state-store.ts';
 import { pluginPaths } from './config.ts';
 import { DatabaseProblem, openPluginDatabase, pluginConfig } from './database.ts';
 import { inProcessClient } from './in-process.ts';
+import { analysisAgents } from './analysis-agent.ts';
 import { createSteward, openSteward } from './steward.ts';
 import { latestRelease } from '../shared/releases.ts';
 import { readLatestRelease } from './releases.ts';
@@ -51,6 +52,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       return !!identity && identity.kind !== 'directory' && !!identity.registry?.id;
     } finally { await client.close(); }
   });
+  const analysis = analysisAgents(local, cfg.stateRoot);
   const writers = new Map<string, string>();
   const workers = new Map<string, PaseoCollector>();
   const ledgers = new Map<string, HistoryImport>();
@@ -88,7 +90,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       config = pluginConfig(cfg);
       center = await startCenter({
         config, configDir: dirname(cfg.configPath), webDir: CHECKOUT_WEB_DIR, log, upstream,
-        plugin: { paseoHostSelection },
+        plugin: { paseoHostSelection }, paseoRunner: analysis.run,
         afterBatch: enforceLimit, toolUsage: () => storage?.status(),
         openDatabase: path => openPluginDatabase(cfg, path, fresh),
       });
@@ -120,7 +122,26 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     now: () => new Date(),
     whenReady: listen => { centerReady.add(listen); return () => { centerReady.delete(listen); }; },
   });
-  const removeStewardHook = server.addHook('agent.open.before', ({ request }) => openSteward(request, async () => {
+  let probe: { status: 'ready' | 'running' | 'passed' | 'failed'; message: string } = { status: 'ready', message: '' };
+  server.handle(workerCheck, ({ start }) => {
+    if (start && probe.status !== 'running') {
+      if (!center || stopped) throw new Error('Center unavailable.');
+      const token = randomUUID();
+      probe = { status: 'running', message: 'Starting a background worker…' };
+      void analysis.run({ role: 'digest', model: center.settings.models().digest, maxTurns: 5, timeoutMs: 120_000,
+        system: 'This is a synthetic connection test. Read the token using read_probe, then submit it.',
+        prompt: 'Call read_probe to get the token, then call submit_analysis with that token.',
+        tools: [{ name: 'read_probe', description: 'Read the synthetic test token.', input: {}, handler: async () => ({ text: token }) }],
+        outputSchema: { type: 'object', properties: { token: { type: 'string' } }, required: ['token'], additionalProperties: false },
+      }).then(result => {
+        const passed = result.ok && (result.structured as { token?: string } | null)?.token === token;
+        probe = passed ? { status: 'passed', message: 'Worker connected, called its tool and returned a validated result.' }
+          : { status: 'failed', message: result.ok ? 'Worker returned an incorrect test result.' : result.message };
+      }).catch(() => { probe = { status: 'failed', message: 'Worker check failed.' }; });
+    }
+    return probe;
+  });
+  const removeStewardHook = server.addHook('agent.open.before', async ({ request }) => analysis.open(request) ?? openSteward(request, async () => {
     await starting;
     if (!center || stopped) throw new Error(reason || 'The center is not ready yet.');
     return { db: center.db, deps, sources: { config: { ...config, paseoHostSelection }, startedAt, upstream, toolUsage: () => storage?.status() } };
@@ -257,16 +278,16 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   const timer = setInterval(refresh, 10_000);
   return async () => {
     stopped = true;
+    analysis.stop();
     removeStewardHook();
     clearInterval(timer);
     await unsubscribe();
     await current;
     try { await Promise.all([...workers].map(([id, w]) => stop(id, w))); }
     finally {
-      await local.close();
       await starting;
       await storage?.stop();
-      await center?.stop();
+      try { await center?.stop(); } finally { await local.close(); }
     }
   };
 }

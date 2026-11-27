@@ -23,7 +23,7 @@ test.skipIf(!live)(
     console.log('structured call result:', JSON.stringify(r));
     expect(r).toMatchObject({ ok: true, structured: { ok: true } });
     if (r.ok) {
-      expect(r.usage.input_tokens + r.usage.cache_read_tokens).toBeGreaterThan(0);
+      expect((r.usage.input_tokens ?? 0) + (r.usage.cache_read_tokens ?? 0)).toBeGreaterThan(0);
       expect(r.usage.output_tokens).toBeGreaterThan(0);
     }
   },
