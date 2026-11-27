@@ -48,8 +48,10 @@ function Button({ label, onPress, disabled, accessibilityLabel, expanded }: { la
     <Text style={{ ...font(-1), color: colors.foreground, fontWeight: '500' }}>{label}</Text>
   </Pressable>;
 }
-export function SettingsAction({ actionLabel, onPress, disabled, ...row }: Row & { actionLabel: string; onPress(): void; disabled?: boolean }) {
-  return <SettingsRow {...row}><Button label={actionLabel} onPress={onPress} disabled={disabled} /></SettingsRow>;
+export function SettingsAction({ actionLabel, onPress, disabled, accessibilityLabel, ...row }: Row & {
+  actionLabel: string; onPress(): void; disabled?: boolean; accessibilityLabel?: string;
+}) {
+  return <SettingsRow {...row}><Button label={actionLabel} onPress={onPress} disabled={disabled} accessibilityLabel={accessibilityLabel} /></SettingsRow>;
 }
 export function SettingsSwitch({ value, onValueChange, disabled, ...row }: Row & { value: boolean; onValueChange(value: boolean): void; disabled?: boolean }) {
   const { colors } = useSettingsLook();
@@ -82,4 +84,22 @@ export function SettingsInput({ initialValue, onChangeText, disabled, secureText
     autoCapitalize="none" autoCorrect={false} onChangeText={v => { setText(v); onChangeText(v); }}
     style={{ ...font(), borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0,
       color: colors.foreground, minHeight: 32, minWidth: 100, maxWidth: '100%', paddingHorizontal: 8, flexGrow: 1 }} /></SettingsRow>;
+}
+/** A text field with its own Save button, for a value that is saved on its own: a key, a token or an endpoint. */
+export function SettingsField({ label, hint, savedHint, saved, secret, placeholder, onSave, onRemove, saving }: Row & {
+  saved?: string; savedHint?: string; secret?: boolean; placeholder?: string;
+  onSave(text: string): Promise<boolean>; onRemove?(): void; saving: boolean;
+}) {
+  const { colors, font } = useSettingsLook();
+  const [draft, setDraft] = useState('');
+  return <SettingsRow label={label} hint={saved ? savedHint : hint}>
+    <View style={{ flexDirection: 'row', flexShrink: 1, gap: 8 }}>
+      <TextInput accessibilityLabel={label} value={draft} onChangeText={setDraft} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted}
+        secureTextEntry={secret} autoCapitalize="none" autoCorrect={false}
+        style={{ ...font(), borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, flexGrow: 1, flexBasis: 220,
+          color: colors.foreground, minHeight: 32, paddingHorizontal: 8 }} />
+      <Button label="Save" disabled={saving || !draft.trim()} onPress={() => void onSave(draft.trim()).then(ok => { if (ok) setDraft(''); })} />
+      {saved && onRemove && <Button label="Remove" disabled={saving} onPress={onRemove} />}
+    </View>
+  </SettingsRow>;
 }

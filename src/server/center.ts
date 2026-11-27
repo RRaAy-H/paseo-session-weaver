@@ -4,8 +4,11 @@ import type { Server } from 'node:http';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { defaultDeps } from '../domain/types.ts';
+import type { CatalogModel } from '../shared/model-settings.ts';
+import { parseModelRef } from '../shared/model-settings.ts';
 import { exclusiveLock } from '../shared/exclusive-lock.ts';
 import { agentSdkRunner } from '../understand/agent-sdk.ts';
+import { apiRunner, directAccess } from '../understand/api-runner.ts';
 import { jevDecider } from '../understand/decider.ts';
 import type { LlmRunner } from '../understand/llm.ts';
 import { Scheduler } from '../understand/scheduler.ts';
@@ -15,7 +18,8 @@ import { understandingSettings, type ServerConfig } from './config.ts';
 import { createMergePreviews, type MergeLlm } from './merge-routes.ts';
 import { openDb } from './db.ts';
 import { createApp, type AppOptions } from './http.ts';
-import { Settings } from './settings.ts';
+import { ModelCatalog } from './model-catalog.ts';
+import { MODEL_OPTIONS, Settings } from './settings.ts';
 import { attachStream } from './stream.ts';
 
 export type CenterOptions = {
@@ -25,6 +29,10 @@ export type CenterOptions = {
   log: (line: string) => void;
   runner?: LlmRunner;
   paseoRunner?: LlmRunner;
+  directRunner?: LlmRunner;
+  /** The Claude models the host reports; a center on its own offers a fixed list. */
+  claudeModels?: () => Promise<CatalogModel[]>;
+  fetchImpl?: typeof fetch;
   plugin?: AppOptions['plugin'];
   upstream?: AppOptions['upstream'];
   toolUsage?: AppOptions['toolUsage'];
@@ -39,6 +47,9 @@ export type RunningCenter = {
   scheduler: NonNullable<AppOptions['scheduler']> | null;
   feed: ChangeFeed;
   settings: Settings;
+  /** Runs one model call on the provider its model names. */
+  run: LlmRunner;
+  catalog: ModelCatalog;
   status(): SchedulerStatus;
   stop(): Promise<void>;
 };
@@ -54,7 +65,7 @@ function readTokenFile(path: string): string {
   return token;
 }
 
-export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb }: CenterOptions): Promise<RunningCenter> {
+export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, directRunner, claudeModels, fetchImpl, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb }: CenterOptions): Promise<RunningCenter> {
   const understanding = understandingSettings(config);
   let guard: DatabaseSync | undefined;
   let db: DatabaseSync | undefined;
@@ -74,21 +85,32 @@ export async function startCenter({ config, configDir, webDir, log, runner, pase
     const database = openDatabase(config.dbPath);
     db = database;
     const settings = new Settings(database, config, join(configDir, 'secrets'));
+    // The provider named in a call's model decides who runs it: the host's Paseo agent, the Claude Agent SDK on a
+    // Claude Code account, or the vendor's own API on an API key.
+    const sdk = runner ?? agentSdkRunner({ credential: () => settings.credential() });
+    const direct = directRunner ?? apiRunner((provider) => directAccess(settings, provider), fetchImpl);
+    const onPaseo: LlmRunner = paseoRunner ?? (async () => ({ ok: false, kind: 'other', message: 'Paseo is not available from this center', durationMs: 0 }));
+    const run: LlmRunner = (call) => {
+      const selection = parseModelRef(call.model);
+      if (selection.provider === 'paseo') return onPaseo({ ...call, model: selection.model });
+      if (selection.provider === 'anthropic' && settings.providers().anthropic.account !== 'api_key') return sdk({ ...call, model: selection.model });
+      return direct(call);
+    };
+    const catalog = new ModelCatalog(settings, claudeModels ?? (async () => MODEL_OPTIONS.map(({ id, label }) => ({ id, label: label.split('（')[0]! }))), fetchImpl);
     let scheduler: Scheduler | null = null;
     let mergeLlm: MergeLlm | null = null;
     if (understanding.enabled) {
-      if (understanding.oauthTokenFile && !(paseoRunner && settings.analysisExecutor() === 'paseo')) readTokenFile(understanding.oauthTokenFile);
-      const sdk = runner ?? agentSdkRunner({ credential: () => settings.credential() });
-      const run: LlmRunner = call => paseoRunner && settings.analysisExecutor() === 'paseo' ? paseoRunner(call) : sdk(call);
+      const claudeCode = settings.providers().anthropic.account !== 'api_key' && Object.values(settings.references()).some((ref) => ref.startsWith('anthropic/'));
+      if (understanding.oauthTokenFile && claudeCode) readTokenFile(understanding.oauthTokenFile);
       const llm: LlmRunner = plugin ? call => run({ ...call, system: call.system +
         '\nWrite new project descriptions, task details, questions, summaries and recommendations in English. Preserve source quotations, project names, identifiers and schema keys.' }) : run;
       const key = config.understanding?.jevKeyFile;
       const decider = key ? jevDecider({ key: readTokenFile(key), baseUrl: process.env.TYPESAFE_BASE_URL,
         model: process.env.TYPESAFE_DEFAULT_MODEL }) : undefined;
       if (decider) log('agent-pm server: questions that need no user are decided by TypeSafe Jev');
-      scheduler = new Scheduler(database, defaultDeps(), llm, () => settings.models(), decider);
-      mergeLlm = { runner: llm, model: () => settings.models().curate };
-      if (!(paseoRunner && settings.analysisExecutor() === 'paseo') && settings.credential().mode === 'login' && !process.env.CLAUDE_CODE_OAUTH_TOKEN) {
+      scheduler = new Scheduler(database, defaultDeps(), llm, () => settings.references(), decider);
+      mergeLlm = { runner: llm, model: () => settings.references().curate };
+      if (claudeCode && settings.credential().mode === 'login' && !process.env.CLAUDE_CODE_OAUTH_TOKEN) {
         log("agent-pm server: no understanding.oauthTokenFile and no CLAUDE_CODE_OAUTH_TOKEN; model calls use this machine's Claude Code login");
       }
     }
@@ -136,7 +158,7 @@ export async function startCenter({ config, configDir, webDir, log, runner, pase
         }
       }
     }
-    return { db: database, feed, previews, scheduler, port: address, settings, status, stop: () => stopping ??= shutdown() };
+    return { db: database, feed, previews, scheduler, port: address, settings, run, catalog, status, stop: () => stopping ??= shutdown() };
   } catch (err) {
     db?.close();
     guard?.close();

@@ -7,7 +7,9 @@ import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { startCenter, type RunningCenter } from '../../src/server/center.ts';
 import type { PaseoSource } from '../../src/server/ingest-repo.ts';
 import { ToolStorage } from '../../src/server/tool-storage.ts';
-import { askSteward, modelSettings, workerCheck } from '../shared/models.ts';
+import { askSteward, modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
+import { listCatalog, manageModels, probeModel, type Probe } from './models.ts';
+import { modelRef, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
 import { catalogOverview, centerStatus, importProgress, storageState, settings, type Preferences } from '../shared/settings.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
 import { registerBoardWrites } from './board-writes.ts';
@@ -25,7 +27,6 @@ import { analysisAgents } from './analysis-agent.ts';
 import { createSteward, openSteward } from './steward.ts';
 import { latestRelease } from '../shared/releases.ts';
 import { readLatestRelease } from './releases.ts';
-import { manageModels } from './models.ts';
 import { openSource, optionalFileCounter } from './route.ts';
 import { selectSource } from './sources.ts';
 import { upstreamReader } from './upstream.ts';
@@ -53,6 +54,13 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     } finally { await client.close(); }
   });
   const analysis = analysisAgents(local, cfg.stateRoot);
+  // Paseo's own list of Claude models serves both the Paseo provider and the Claude Code account.
+  const claudeModels = async (): Promise<CatalogModel[]> => {
+    await local.connect();
+    const listed = await local.providers.listModels('claude');
+    if (!listed.models) throw new Error(listed.error ?? 'Paseo listed no Claude models');
+    return listed.models.filter((model) => model.isSelectable !== false).map(({ id, label }) => ({ id, label }));
+  };
   const writers = new Map<string, string>();
   const workers = new Map<string, PaseoCollector>();
   const ledgers = new Map<string, HistoryImport>();
@@ -90,7 +98,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       config = pluginConfig(cfg);
       center = await startCenter({
         config, configDir: dirname(cfg.configPath), webDir: CHECKOUT_WEB_DIR, log, upstream,
-        plugin: { paseoHostSelection }, paseoRunner: analysis.run,
+        plugin: { paseoHostSelection }, paseoRunner: analysis.run, claudeModels,
         afterBatch: enforceLimit, toolUsage: () => storage?.status(),
         openDatabase: path => openPluginDatabase(cfg, path, fresh),
       });
@@ -122,24 +130,16 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     now: () => new Date(),
     whenReady: listen => { centerReady.add(listen); return () => { centerReady.delete(listen); }; },
   });
-  let probe: { status: 'ready' | 'running' | 'passed' | 'failed'; message: string } = { status: 'ready', message: '' };
-  server.handle(workerCheck, ({ start }) => {
-    if (start && probe.status !== 'running') {
+  const probes = new Map<ModelProvider, Probe>();
+  server.handle(workerCheck, ({ provider, model, start }) => {
+    if (start && probes.get(provider)?.status !== 'running') {
       if (!center || stopped) throw new Error('Center unavailable.');
-      const token = randomUUID();
-      probe = { status: 'running', message: 'Starting a background worker…' };
-      void analysis.run({ role: 'digest', model: center.settings.models().digest, maxTurns: 5, timeoutMs: 120_000,
-        system: 'This is a synthetic connection test. Read the token using read_probe, then submit it.',
-        prompt: 'Call read_probe to get the token, then call submit_analysis with that token.',
-        tools: [{ name: 'read_probe', description: 'Read the synthetic test token.', input: {}, handler: async () => ({ text: token }) }],
-        outputSchema: { type: 'object', properties: { token: { type: 'string' } }, required: ['token'], additionalProperties: false },
-      }).then(result => {
-        const passed = result.ok && (result.structured as { token?: string } | null)?.token === token;
-        probe = passed ? { status: 'passed', message: 'Worker connected, called its tool and returned a validated result.' }
-          : { status: 'failed', message: result.ok ? 'Worker returned an incorrect test result.' : result.message };
-      }).catch(() => { probe = { status: 'failed', message: 'Worker check failed.' }; });
+      probes.set(provider, { status: 'running', message: 'Starting the test…' });
+      // A failure to run at all is a failed test; the UI reads the outcome from `probes`.
+      testProvider(center, provider, model).then((probe) => probes.set(provider, probe), () => probes.set(provider, { status: 'failed', message: 'The test could not run.' }));
     }
-    return probe;
+    const idle: Probe = { status: 'ready', message: 'The test calls one model, uses a tool and checks the structured result.' };
+    return probes.get(provider) ?? idle;
   });
   const removeStewardHook = server.addHook('agent.open.before', async ({ request }) => analysis.open(request) ?? openSteward(request, async () => {
     await starting;
@@ -155,6 +155,10 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   server.handle(modelSettings, input => {
     if (!center) throw new Error('The center is not ready yet.');
     return manageModels(center, input);
+  });
+  server.handle(modelCatalog, input => {
+    if (!center) throw new Error('The center is not ready yet.');
+    return listCatalog(center, input);
   });
   server.handle(storageState, async ({ previewLimit }) => {
     if (!storage || !settingsReady) return null;
@@ -290,4 +294,20 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       try { await center?.stop(); } finally { await local.close(); }
     }
   };
+}
+
+/** Runs the synthetic tool call every provider gets as its test, the way a digest would run. */
+async function testProvider(center: RunningCenter, provider: ModelProvider, model?: string): Promise<Probe> {
+  const chosen = await probeModel(center, provider, model);
+  if (!chosen) return { status: 'failed', message: 'No model to test with. Load the provider’s models first.' };
+  const token = randomUUID();
+  const result = await center.run({ role: 'digest', model: modelRef({ provider, model: chosen.id }), maxTurns: 5, timeoutMs: 120_000,
+    system: 'This is a synthetic connection test. Read the token using read_probe, then return it.',
+    prompt: 'Call read_probe to get the token, then return it as the result.',
+    tools: [{ name: 'read_probe', description: 'Read the synthetic test token.', input: {}, handler: async () => ({ text: token }) }],
+    outputSchema: { type: 'object', properties: { token: { type: 'string' } }, required: ['token'], additionalProperties: false },
+  });
+  const passed = result.ok && (result.structured as { token?: string } | null)?.token === token;
+  return passed ? { status: 'passed', message: `${chosen.label} connected, called its tool and returned a validated result.` }
+    : { status: 'failed', message: result.ok ? 'The model returned an incorrect test result.' : result.message };
 }

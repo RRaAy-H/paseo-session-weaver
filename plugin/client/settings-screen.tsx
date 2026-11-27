@@ -28,7 +28,7 @@ const previews = [
 ] as const;
 const sections = [
   { name: 'Sources', icon: 'Server', hint: 'Choose the hosts to collect, then check their last sync.' },
-  { name: 'Models', icon: 'Cpu', hint: 'Choose a provider account and the models used for analysis and Steward.' },
+  { name: 'Models', icon: 'Cpu', hint: 'Turn providers on, then choose the model behind each part of the analysis.' },
   { name: 'System', icon: 'HardDrive', hint: 'Check the local database and set the storage limit for tool details.' },
   { name: 'Version', icon: 'Info', hint: 'Build history and published updates.' },
 ] as const;

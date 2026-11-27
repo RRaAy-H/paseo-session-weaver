@@ -2,107 +2,144 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 
-import { startCenter, type RunningCenter } from '../../src/server/center.ts';
-import { Settings } from '../../src/server/settings.ts';
+import { startCenter, type CenterOptions, type RunningCenter } from '../../src/server/center.ts';
 import { TICK_MS } from '../../src/understand/scheduler.ts';
+import { ENDPOINTS } from '../../src/understand/api-runner.ts';
 import { config } from '../../tests/helpers/center.ts';
-import { modelSettings } from '../shared/models.ts';
-import { manageModels } from '../server/models.ts';
+import { modelCatalog, modelSettings } from '../shared/models.ts';
+import { listCatalog, manageModels, probeModel } from '../server/models.ts';
 
-let dir: string;
-let center: RunningCenter;
+const centers: RunningCenter[] = [];
+const dirs: string[] = [];
 const log = vi.fn();
-const background = vi.fn(async () => ({ ok: false as const, kind: 'other' as const, message: 'test', durationMs: 1 }));
-const runner = vi.fn(async () => ({ ok: false as const, kind: 'rate_limit' as const, message: 'fixture', durationMs: 1 }));
+const answer = (kind: 'rate_limit' | 'other') => vi.fn(async () => ({ ok: false as const, kind, message: 'fixture', durationMs: 1 }));
+const sdk = answer('rate_limit');
+const paseo = answer('other');
+const direct = answer('rate_limit');
+const claude = [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }, { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' }];
 
-beforeEach(async () => {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-  dir = mkdtempSync(join(tmpdir(), 'model-settings-'));
+async function open(options: Partial<CenterOptions> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'model-settings-'));
+  dirs.push(dir);
   const file = join(dir, 'config-oauth');
   writeFileSync(file, 'fixture-config-secret');
-  center = await startCenter({ config: { ...config, port: 0, dbPath: ':memory:', understanding: { enabled: true, oauthTokenFile: file } },
-    configDir: dir, webDir: dir, log, runner, paseoRunner: background });
-});
+  const center = await startCenter({ config: { ...config, port: 0, dbPath: ':memory:', understanding: { enabled: true, oauthTokenFile: file } },
+    configDir: dir, webDir: dir, log, runner: sdk, paseoRunner: paseo, directRunner: direct, ...options });
+  centers.push(center);
+  return center;
+}
 
 afterEach(async () => {
-  await center.stop();
-  rmSync(dir, { recursive: true, force: true });
+  for (const center of centers.splice(0)) await center.stop();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   vi.useRealTimers();
   vi.clearAllMocks();
 });
 
-test('The next curator run uses the custom model saved through the settings handler.', async () => {
-  manageModels(center, { change: { kind: 'model', role: 'curate', model: 'custom-curator' } });
+/** Makes the scheduler run one curator job on the next tick. */
+async function dueForCuration(center: RunningCenter) {
   const at = new Date(Date.now() - 3600_000).toISOString();
   center.db.prepare(`INSERT INTO digests(session_key,chunk_ids,json,ts_start,ts_end,backfill,trivial,skipped,curated,created_at)
     VALUES ('claude:fixture','[]','{}',?,?,0,0,0,0,?)`).run(at, at, at);
   await vi.advanceTimersByTimeAsync(TICK_MS);
-  expect(runner).toHaveBeenCalledWith(expect.objectContaining({ role: 'curate', model: 'custom-curator' }));
+}
+
+test('The next curator run goes to the provider and model saved through the settings handler.', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const center = await open();
+  manageModels(center, { change: { kind: 'provider', provider: 'openai', enabled: true } });
+  manageModels(center, { change: { kind: 'secret', slot: 'openai', value: 'sk-synthetic-openai-key-abcd' } });
+  manageModels(center, { change: { kind: 'model', role: 'curate', provider: 'openai', model: 'custom-curator' } });
+  await dueForCuration(center);
+  expect(direct).toHaveBeenCalledWith(expect.objectContaining({ role: 'curate', model: 'openai/custom-curator' }));
   const state = manageModels(center, {});
   expect(state.pause_reason).toContain('限流');
   expect(Date.parse(state.paused_until!)).toBeGreaterThan(Date.now());
 });
 
-test('the executor choice is applied to the next scheduler job without changing provider credentials', async () => {
-  const original = manageModels(center, {});
-  expect(original.executor).toBe('sdk');
-  expect(manageModels(center, { change: { kind: 'executor', executor: 'paseo' } }).provider).toEqual(original.provider);
-  const at = new Date(Date.now() - 3600_000).toISOString();
-  center.db.prepare(`INSERT INTO digests(session_key,chunk_ids,json,ts_start,ts_end,backfill,trivial,skipped,curated,created_at)
-    VALUES ('claude:fixture','[]','{}',?,?,0,0,0,0,?)`).run(at, at, at);
-  await vi.advanceTimersByTimeAsync(TICK_MS);
-  expect(background).toHaveBeenCalledWith(expect.objectContaining({ role: 'curate', model: original.roles.find(r => r.role === 'curate')?.model }));
-  expect(runner).not.toHaveBeenCalled();
-  expect(manageModels(center, { change: { kind: 'executor', executor: 'sdk' } }).executor).toBe('sdk');
+test('A role on Paseo runs on the Paseo worker; the others stay on the account they had.', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const center = await open();
+  manageModels(center, { change: { kind: 'provider', provider: 'paseo', enabled: true } });
+  manageModels(center, { change: { kind: 'model', role: 'curate', provider: 'paseo', model: 'claude-sonnet-5-5' } });
+  await dueForCuration(center);
+  expect(paseo).toHaveBeenCalledWith(expect.objectContaining({ role: 'curate', model: 'claude-sonnet-5-5' }));
+  expect(sdk).not.toHaveBeenCalled();
 });
 
-test('Selecting an API key stores it privately and returns only its suffix.', () => {
-  const secret = 'synthetic-provider-secret-abcd';
-  const response = modelSettings.output.parse(manageModels(center, { change: { kind: 'provider', mode: 'api_key', secret } }));
-  const path = join(dir, 'secrets', 'anthropic-api-key');
+test('A key is stored in its own 0600 file and comes back only as its last four characters.', async () => {
+  const center = await open();
+  const secret = 'synthetic-openai-secret-abcd';
+  manageModels(center, { change: { kind: 'provider', provider: 'openai', enabled: true } });
+  const response = modelSettings.output.parse(manageModels(center, { change: { kind: 'secret', slot: 'openai', value: secret } }));
+  const path = join(dirs[0]!, 'secrets', 'openai-api-key');
   expect(statSync(path).mode & 0o777).toBe(0o600);
   expect(readFileSync(path, 'utf8').trim()).toBe(secret);
-  expect(response.provider).toEqual({ mode: 'api_key', origin: 'settings', stored: { api_key: 'abcd' } });
-  expect(JSON.stringify([response, manageModels(center, {}), log.mock.calls])).not.toContain(secret);
+  expect(response.providers.find(provider => provider.provider === 'openai')).toMatchObject({ enabled: true, ready: true, stored: { api_key: 'abcd' } });
+  expect(JSON.stringify([response, manageModels(center, {}), center.db.prepare('SELECT value FROM settings').all(), log.mock.calls])).not.toContain(secret);
+  const removed = manageModels(center, { change: { kind: 'secret', slot: 'openai' } });
+  expect(removed.providers.find(provider => provider.provider === 'openai')).toMatchObject({ ready: false, missing: 'No OpenAI key is saved.', stored: {} });
 });
 
-test('Choosing a missing stored OAuth token leaves the current login active.', () => {
-  manageModels(center, { change: { kind: 'provider', mode: 'login' } });
-  expect(() => manageModels(center, { change: { kind: 'provider', mode: 'oauth_token' } })).toThrow(/no OAuth token/);
-  expect(manageModels(center, {}).provider).toMatchObject({ mode: 'login', origin: 'settings' });
+test('Each provider says what it needs before it can run.', async () => {
+  const center = await open();
+  const view = () => Object.fromEntries(manageModels(center, {}).providers.map(provider => [provider.provider, provider] as const));
+  expect(view().anthropic).toMatchObject({ enabled: true, ready: true, account: 'claude_code' });
+  expect(view().openai).toMatchObject({ enabled: false, ready: false, missing: 'No OpenAI key is saved.' });
+  manageModels(center, { change: { kind: 'provider', provider: 'custom', enabled: true } });
+  expect(view().custom).toMatchObject({ enabled: true, ready: false, missing: 'The custom endpoint has no base URL.' });
+  manageModels(center, { change: { kind: 'provider', provider: 'anthropic', account: 'api_key' } });
+  expect(view().anthropic).toMatchObject({ ready: false, missing: 'No Anthropic key is saved.' });
 });
 
-test('Reading settings reports configured credentials, each effective model and seven-day call and failure counts.', () => {
+test('Reading settings reports each role’s provider and model, seven-day call and failure counts, and the analysis status.', async () => {
+  const center = await open();
   const add = center.db.prepare('INSERT INTO llm_runs(role,ok,ts) VALUES(?,?,?)');
   add.run('digest', 1, new Date().toISOString());
   add.run('digest', 0, new Date().toISOString());
   add.run('restage', 0, new Date(Date.now() - 8 * 86400_000).toISOString());
   const state = modelSettings.output.parse(manageModels(center, {}));
-  expect(state.provider).toMatchObject({ mode: 'oauth_token', origin: 'config' });
-  expect(state.paused_until).toBeNull();
   expect(state.roles).toMatchObject([
-    { role: 'digest', model: center.settings.models().digest, calls: 2, failures: 1 },
-    { role: 'curate', model: center.settings.models().curate, calls: 0, failures: 0 },
-    { role: 'restage', model: center.settings.models().restage, calls: 0, failures: 0 },
+    { role: 'digest', provider: 'anthropic', model: 'claude-haiku-5-5', calls: 2, failures: 1 },
+    { role: 'curate', provider: 'anthropic', model: 'claude-sonnet-5-5', calls: 0, failures: 0 },
+    { role: 'restage', provider: 'anthropic', model: 'claude-sonnet-5-5', calls: 0, failures: 0 },
   ]);
-  expect(state.model_options.map(option => option.id)).toEqual(center.settings.view().model_options.map(option => option.id));
-  expect(state.model_options[0].label).toBe('Haiku 5.5');
+  expect(state).toMatchObject({ paused_until: null, steward: { provider: 'claude', model: 'claude-opus-5-5' } });
 });
 
-test('The reported source follows the config token when a previously stored OAuth credential disappears.', () => {
-  manageModels(center, { change: { kind: 'provider', mode: 'oauth_token', secret: 'synthetic-oauth-token-for-fixture' } });
-  rmSync(join(dir, 'secrets', 'anthropic-oauth-token'));
-  expect(manageModels(center, {}).provider).toMatchObject({ mode: 'oauth_token', origin: 'config', stored: {} });
+test('The catalog lists the models of every provider that is on, always those of Paseo, and says off for the rest.', async () => {
+  const urls: string[] = [];
+  const fetchImpl = vi.fn(async (input: URL | RequestInfo) => {
+    urls.push(String(input));
+    return new Response(JSON.stringify({ data: [{ id: 'gpt-5.5' }, { id: 'text-embedding-3-large' }] }), { status: 200 });
+  });
+  const center = await open({ fetchImpl, claudeModels: async () => claude });
+  const before = modelCatalog.output.parse(await listCatalog(center, {}));
+  expect(before.providers.find(provider => provider.provider === 'paseo')).toMatchObject({ status: 'ready', models: claude });
+  expect(before.providers.find(provider => provider.provider === 'anthropic')).toMatchObject({ status: 'ready', models: claude });
+  expect(before.providers.find(provider => provider.provider === 'openai')).toEqual({ provider: 'openai', status: 'off', models: [], message: 'Off' });
+  expect(urls).toHaveLength(0);
+  manageModels(center, { change: { kind: 'provider', provider: 'openai', enabled: true } });
+  manageModels(center, { change: { kind: 'secret', slot: 'openai', value: 'sk-synthetic-openai-key-abcd' } });
+  const after = await listCatalog(center, {});
+  expect(after.providers.find(provider => provider.provider === 'openai')).toMatchObject({ status: 'ready', models: [{ id: 'gpt-5.5' }] });
+  expect(urls).toEqual([ENDPOINTS.openai + '/models']);
 });
 
-test('The steward starts with Opus and keeps its chosen Claude model across settings reads.', () => {
-  expect(manageModels(center, {}).steward).toEqual({ provider: 'claude', model: 'claude-opus-5-5' });
+test('A provider is tested with the model a role uses on it, else the first one it offers.', async () => {
+  const center = await open({ claudeModels: async () => claude });
+  expect(await probeModel(center, 'anthropic')).toEqual({ id: 'claude-haiku-5-5', label: 'claude-haiku-5-5' });
+  expect(await probeModel(center, 'paseo')).toEqual(claude[0]);
+  expect(await probeModel(center, 'paseo', 'claude-fable-5-1')).toEqual({ id: 'claude-fable-5-1', label: 'claude-fable-5-1' });
+  expect(await probeModel(center, 'gemini')).toBeUndefined();
+});
+
+test('The steward keeps its chosen model, and only Claude may be named as its provider.', async () => {
+  const center = await open();
   manageModels(center, { change: { kind: 'steward', provider: 'claude', model: 'claude-sonnet-5-5' } });
-  const settings = new Settings(center.db, config, null);
-  expect(settings.stewardModel()).toEqual({ provider: 'claude', model: 'claude-sonnet-5-5' });
-});
-test('A model update cannot select a provider with command execution for the steward.', () => {
+  expect(manageModels(center, {}).steward).toEqual({ provider: 'claude', model: 'claude-sonnet-5-5' });
   expect(modelSettings.input.safeParse({ change: { kind: 'steward', provider: 'codex', model: 'example' } }).success).toBe(false);
+  expect(modelSettings.input.safeParse({ change: { kind: 'model', role: 'digest', provider: 'elsewhere', model: 'x' } }).success).toBe(false);
 });

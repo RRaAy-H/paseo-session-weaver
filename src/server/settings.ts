@@ -2,14 +2,17 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { CREDENTIAL_MODES, LLM_ROLES, type AnalysisExecutor, type StewardModel } from '../shared/model-settings.ts';
+import {
+  ANTHROPIC_ACCOUNTS, CREDENTIAL_MODES, LLM_ROLES, MODEL_PROVIDERS, SECRET_SLOTS, modelRef, parseModelRef,
+  type AnthropicAccount, type ModelProvider, type ModelSelection, type SecretSlot, type StewardModel,
+} from '../shared/model-settings.ts';
 import type { ServerConfig } from './config.ts';
 import { understandingSettings } from './config.ts';
 
-// What the web UI may change while the center runs: the model each LLM role uses, and which credential the model calls
-// run under. Model choices are plain settings in the database. Provider secrets never are: they are written to files
-// in `secretsDir` (next to the server config, mode 0600), read at each call, and never sent back to a browser (only
-// their last four characters, to recognize them).
+// What the UIs may change while the center runs: which model each LLM role uses, and the providers that run them.
+// Choices are plain settings in the database. Provider secrets never are: they are written to files in `secretsDir`
+// (next to the server config, mode 0600), read at each call, and never sent back to a browser (only their last four
+// characters, to recognize them).
 
 export { CREDENTIAL_MODES, LLM_ROLES };
 export type LlmRole = (typeof LLM_ROLES)[number];
@@ -20,7 +23,7 @@ export const ROLE_LABEL: Record<LlmRole, { label: string; detail: string }> = {
   restage: { label: '复核员', detail: '规则变化后，把每个项目的阶段和优先级复核一次' },
 };
 
-/** Offered in the UI; any other model id the provider accepts can be typed in. */
+/** Claude models a Claude Code login may use when the host cannot list them; any other model id can be typed in. */
 export const MODEL_OPTIONS = [
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5（快、便宜，适合摘要）' },
   { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5（均衡，适合整理）' },
@@ -29,13 +32,17 @@ export const MODEL_OPTIONS = [
 ];
 
 export const ModelId = z.string().regex(/^[A-Za-z0-9._:[\]-]{1,100}$/, 'a model id: letters, digits and . _ : - [ ]');
+const Selection = z.object({ provider: z.enum(MODEL_PROVIDERS), model: ModelId });
+const ProviderPatch = z.object({
+  enabled: z.boolean().optional(),
+  account: z.enum(ANTHROPIC_ACCOUNTS).optional(),
+  baseUrl: z.string().trim().url('a base URL such as https://api.example.com/v1').max(300)
+    .refine(value => /^https?:\/\//.test(value), 'a base URL such as https://api.example.com/v1')
+    .transform(value => value.replace(/\/+$/, '')).optional(),
+});
 
-/**
- * `login`: the Claude Code login of the center's machine (subscription). `oauth_token`: a `claude setup-token` token
- * (subscription). `api_key`: an Anthropic API key (billed per token to that API account).
- */
+/** The Claude Code accounts the center's own web UI chooses between. */
 export type CredentialMode = (typeof CREDENTIAL_MODES)[number];
-
 export type Credential = { mode: 'login' } | { mode: 'oauth_token'; token: string } | { mode: 'api_key'; key: string };
 
 export type ProviderView = {
@@ -47,6 +54,7 @@ export type ProviderView = {
 };
 
 export type SettingsView = {
+  /** Each role's model: the bare id while it runs on Anthropic, else `<provider>/<model>`. */
   models: Record<LlmRole, string>;
   model_options: typeof MODEL_OPTIONS;
   roles: Array<{ role: LlmRole; label: string; detail: string }>;
@@ -55,9 +63,25 @@ export type SettingsView = {
   secrets_writable: boolean;
 };
 
+/** A stored secret: the API key of one vendor, or the Claude Code setup token. */
+export { SECRET_SLOTS, type SecretSlot };
+const SECRET_FILE: Record<SecretSlot, string> = {
+  anthropic: 'anthropic-api-key', claude_code: 'anthropic-oauth-token', openai: 'openai-api-key', gemini: 'gemini-api-key',
+  openrouter: 'openrouter-api-key', custom: 'custom-api-key',
+};
+const Secret = z.string().trim().min(8, 'too short to be a key or token').max(500).regex(/^\S+$/, 'must not contain whitespace');
+
+/** Vendors a plugin calls directly with a key. */
+export type DirectProvider = Exclude<ModelProvider, 'paseo'>;
+
+export type ProviderSettings = { enabled: boolean; account?: AnthropicAccount; baseUrl?: string };
+export type Providers = Record<ModelProvider, ProviderSettings>;
+const DEFAULT_PROVIDERS: Providers = {
+  paseo: { enabled: false }, anthropic: { enabled: true, account: 'claude_code' }, openai: { enabled: false },
+  gemini: { enabled: false }, openrouter: { enabled: false }, custom: { enabled: false },
+};
+
 const StewardSelection = z.object({ provider: z.literal('claude'), model: ModelId });
-const SECRET_FILE: Record<'oauth_token' | 'api_key', string> = { oauth_token: 'anthropic-oauth-token', api_key: 'anthropic-api-key' };
-const Secret = z.string().trim().min(20, 'too short to be a token or key').max(500).regex(/^\S+$/, 'must not contain whitespace');
 
 export class SettingsError extends Error {}
 
@@ -88,32 +112,77 @@ export class Settings {
       .run(key, JSON.stringify(value), this.clock().toISOString());
   }
 
-  /** Each role's model: what the UI set, else the server config's (`restage` follows `curate` unless set). */
-  models(): Record<LlmRole, string> {
+  /** The provider a center that predates providers ran its models on. */
+  private legacyProvider(): ModelProvider {
+    return this.read<string>('analysis_executor') === 'paseo' ? 'paseo' : 'anthropic';
+  }
+
+  /** Every provider's switch, and for Anthropic its account and for a custom endpoint its base URL. */
+  providers(): Providers {
+    const stored = this.read<Partial<Record<ModelProvider, Partial<ProviderSettings>>>>('model_providers');
+    if (stored) return { ...DEFAULT_PROVIDERS, ...Object.fromEntries(Object.entries(stored).map(([id, patch]) => [id, { ...DEFAULT_PROVIDERS[id as ModelProvider], ...patch }])) };
+    // Nothing saved yet: a center that already ran keeps the executor and account it was using.
+    const paseo = this.legacyProvider() === 'paseo';
+    return { ...DEFAULT_PROVIDERS, paseo: { enabled: paseo }, anthropic: { enabled: !paseo, account: this.read<{ mode: string }>('provider')?.mode === 'api_key' ? 'api_key' : 'claude_code' } };
+  }
+
+  setProvider(provider: ModelProvider, patch: z.infer<typeof ProviderPatch>): Providers {
+    const parsed = ProviderPatch.safeParse(patch);
+    if (!parsed.success) throw new SettingsError(parsed.error.issues[0]!.message);
+    const current = this.providers();
+    const next = { ...current, [provider]: { ...current[provider], ...parsed.data } };
+    this.write('model_providers', next);
+    return next;
+  }
+
+  /** Each role's provider and model: what the UI set, else what the center used before a model had a provider, else the config's. */
+  selections(): Record<LlmRole, ModelSelection> {
     const u = understandingSettings(this.config);
-    const set = this.read<Partial<Record<LlmRole, string>>>('models') ?? {};
-    const curate = set.curate ?? u.curateModel;
-    return { digest: set.digest ?? u.digestModel, curate, restage: set.restage ?? curate };
+    const stored = this.read<Partial<Record<LlmRole, ModelSelection | string>>>('models') ?? {};
+    const pick = (role: LlmRole, fallback: string): ModelSelection => {
+      const value = stored[role];
+      return typeof value === 'string' ? { provider: this.legacyProvider(), model: value } : value ?? { provider: this.legacyProvider(), model: fallback };
+    };
+    const curate = pick('curate', u.curateModel);
+    // `restage` follows `curate` until it is set on its own.
+    return { digest: pick('digest', u.digestModel), curate, restage: stored.restage === undefined ? curate : pick('restage', curate.model) };
+  }
+
+  setSelection(role: LlmRole, selection: ModelSelection): Record<LlmRole, ModelSelection> {
+    const parsed = Selection.safeParse(selection);
+    if (!parsed.success) throw new SettingsError(`${role}: ${parsed.error.issues[0]!.message}`);
+    const stored = this.read<Partial<Record<LlmRole, ModelSelection | string>>>('models') ?? {};
+    const current = this.selections();
+    // Carrying the other roles over in the new form finishes their move off the bare model ids.
+    const restage = stored.restage === undefined ? {} : { restage: current.restage };
+    this.write('models', { digest: current.digest, curate: current.curate, ...restage, [role]: parsed.data });
+    return this.selections();
+  }
+
+  /** Each role's model as the string a call carries: `<provider>/<model>`. */
+  references(): Record<LlmRole, string> {
+    const { digest, curate, restage } = this.selections();
+    return { digest: modelRef(digest), curate: modelRef(curate), restage: modelRef(restage) };
+  }
+
+  /** For the center's own web UI, which only knows Claude models: the bare id on Anthropic, else `<provider>/<model>`. */
+  models(): Record<LlmRole, string> {
+    const { digest, curate, restage } = this.selections();
+    const shown = ({ provider, model }: ModelSelection) => (provider === 'anthropic' ? model : modelRef({ provider, model }));
+    return { digest: shown(digest), curate: shown(curate), restage: shown(restage) };
   }
 
   setModels(patch: Partial<Record<LlmRole, string>>): Record<LlmRole, string> {
-    const current = this.read<Partial<Record<LlmRole, string>>>('models') ?? {};
     for (const [role, model] of Object.entries(patch)) {
-      if (!LLM_ROLES.includes(role as LlmRole)) throw new SettingsError(`unknown role ${JSON.stringify(role)}`);
-      const parsed = ModelId.safeParse(model);
-      if (!parsed.success) throw new SettingsError(`${role}: ${parsed.error.issues[0]!.message}`);
-      current[role as LlmRole] = parsed.data;
+      let selection: ModelSelection;
+      try {
+        selection = model.includes('/') ? parseModelRef(model) : { provider: 'anthropic', model };
+      } catch (error) {
+        throw new SettingsError((error as Error).message);
+      }
+      this.setSelection(role as LlmRole, selection);
     }
-    this.write('models', current);
     return this.models();
-  }
-
-  analysisExecutor(): AnalysisExecutor {
-    return this.read<string>('analysis_executor') === 'paseo' ? 'paseo' : 'sdk';
-  }
-
-  setAnalysisExecutor(value: AnalysisExecutor) {
-    this.write('analysis_executor', value);
   }
 
   stewardModel(): StewardModel {
@@ -124,12 +193,12 @@ export class Settings {
     this.write('steward_model', StewardSelection.parse(selection));
   }
 
-  private secretPath(kind: 'oauth_token' | 'api_key'): string | null {
-    return this.secretsDir === null ? null : join(this.secretsDir, SECRET_FILE[kind]);
+  private secretPath(slot: SecretSlot): string | null {
+    return this.secretsDir === null ? null : join(this.secretsDir, SECRET_FILE[slot]);
   }
 
-  private readSecret(kind: 'oauth_token' | 'api_key'): string | null {
-    const path = this.secretPath(kind);
+  secret(slot: SecretSlot): string | null {
+    const path = this.secretPath(slot);
     if (path === null) return null;
     try {
       const value = readFileSync(path, 'utf8').trim();
@@ -137,6 +206,32 @@ export class Settings {
     } catch {
       return null;
     }
+  }
+
+  /** The last four characters of each stored secret, so the UI can show which ones are saved. */
+  storedSecrets(): Partial<Record<SecretSlot, string>> {
+    const stored: Partial<Record<SecretSlot, string>> = {};
+    for (const slot of SECRET_SLOTS) {
+      const value = this.secret(slot);
+      if (value !== null) stored[slot] = value.slice(-4);
+    }
+    return stored;
+  }
+
+  setSecret(slot: SecretSlot, secret: string): void {
+    const parsed = Secret.safeParse(secret);
+    if (!parsed.success) throw new SettingsError(parsed.error.issues[0]!.message);
+    if (this.secretsDir === null) throw new SettingsError('this center was started without a place for secrets');
+    const path = this.secretPath(slot)!;
+    mkdirSync(this.secretsDir, { recursive: true, mode: 0o700 });
+    const tmp = `${path}.tmp-${process.pid}`;
+    writeFileSync(tmp, `${parsed.data}\n`, { mode: 0o600 });
+    renameSync(tmp, path);
+  }
+
+  removeSecret(slot: SecretSlot): void {
+    const path = this.secretPath(slot);
+    if (path !== null) rmSync(path, { force: true });
   }
 
   private configOauthToken(): string | null {
@@ -151,68 +246,51 @@ export class Settings {
   }
 
   /**
-   * The credential model calls run under now: the mode chosen in the UI (with its stored secret), else the config's
-   * oauthTokenFile, else the machine's Claude Code login. A chosen mode whose secret is gone falls back to the login.
+   * The credential Claude Code calls run under: the API key when the Anthropic account is `api_key`, else the stored
+   * setup token, else the config's oauthTokenFile, else the machine's Claude Code login.
    */
   credential(): Credential {
-    const chosen = this.read<{ mode: CredentialMode }>('provider')?.mode;
-    if (chosen === 'oauth_token') {
-      const token = this.readSecret('oauth_token');
-      if (token !== null) return { mode: 'oauth_token', token };
-    } else if (chosen === 'api_key') {
-      const key = this.readSecret('api_key');
-      if (key !== null) return { mode: 'api_key', key };
-    } else if (chosen === 'login') {
-      return { mode: 'login' };
-    }
-    const fromConfig = this.configOauthToken();
-    return fromConfig === null ? { mode: 'login' } : { mode: 'oauth_token', token: fromConfig };
+    const account = this.providers().anthropic.account!;
+    const key = account === 'api_key' ? this.secret('anthropic') : null;
+    if (key !== null) return { mode: 'api_key', key };
+    const token = this.secret('claude_code') ?? this.configOauthToken();
+    return token === null ? { mode: 'login' } : { mode: 'oauth_token', token };
   }
 
-  provider(): ProviderView {
-    const chosen = this.read<{ mode: CredentialMode }>('provider')?.mode;
+  claudeAccountView(): ProviderView {
     const active = this.credential();
     const stored: ProviderView['stored'] = {};
-    for (const kind of ['oauth_token', 'api_key'] as const) {
-      const v = this.readSecret(kind);
-      if (v !== null) stored[kind] = v.slice(-4);
+    for (const [slot, kind] of [['anthropic', 'api_key'], ['claude_code', 'oauth_token']] as const) {
+      const value = this.secret(slot);
+      if (value !== null) stored[kind] = value.slice(-4);
     }
-    let origin: ProviderView['origin'] = 'default';
-    if (chosen === 'login' || (chosen && stored[chosen] !== undefined)) origin = 'settings';
-    else if (active.mode === 'oauth_token') origin = 'config';
+    const origin: ProviderView['origin'] = active.mode === 'login' ? 'default' : active.mode === 'oauth_token' && this.secret('claude_code') === null ? 'config' : 'settings';
     return { mode: active.mode, origin, stored };
   }
 
   /**
-   * Chooses the credential mode, storing `secret` for it when given. Choosing a mode that needs a secret without one
-   * stored (or given) is refused, so the center never switches to a credential it does not have.
+   * Chooses one of the three Claude accounts for the center's own web UI. An account that needs a secret is refused
+   * while none is stored or given, so the center never switches to a credential it does not have.
    */
-  setProvider(mode: CredentialMode, secret?: string): ProviderView {
-    if (!CREDENTIAL_MODES.includes(mode)) throw new SettingsError(`unknown mode ${JSON.stringify(mode)}`);
-    if (mode !== 'login') {
-      if (secret !== undefined) {
-        const parsed = Secret.safeParse(secret);
-        if (!parsed.success) throw new SettingsError(parsed.error.issues[0]!.message);
-        const path = this.secretPath(mode);
-        if (path === null) throw new SettingsError('this center was started without a place for secrets');
-        mkdirSync(this.secretsDir!, { recursive: true, mode: 0o700 });
-        const tmp = `${path}.tmp-${process.pid}`;
-        writeFileSync(tmp, `${parsed.data}\n`, { mode: 0o600 });
-        renameSync(tmp, path);
-      }
-      if (this.readSecret(mode) === null) throw new SettingsError(`no ${mode === 'api_key' ? 'API key' : 'OAuth token'} is stored yet`);
+  setClaudeAccount(mode: CredentialMode, secret?: string): ProviderView {
+    const slot = mode === 'oauth_token' ? 'claude_code' : mode === 'api_key' ? 'anthropic' : null;
+    // The login is used only while no setup token is stored.
+    if (slot === null) this.removeSecret('claude_code');
+    else {
+      if (secret !== undefined) this.setSecret(slot, secret);
+      if (this.secret(slot) === null) throw new SettingsError(`no ${mode === 'api_key' ? 'API key' : 'OAuth token'} is stored yet`);
     }
-    this.write('provider', { mode });
-    return this.provider();
+    this.setProvider('anthropic', { account: mode === 'api_key' ? 'api_key' : 'claude_code' });
+    return this.claudeAccountView();
   }
 
-  /** Deletes a stored secret; if it was the active one, the login (or the config's token file) takes over. */
-  clearSecret(kind: 'oauth_token' | 'api_key'): ProviderView {
-    const path = this.secretPath(kind);
-    if (path !== null) rmSync(path, { force: true });
-    // It was the active one: back to the default (the config's token file, else the login).
-    if (this.read<{ mode: CredentialMode }>('provider')?.mode === kind) this.db.prepare(`DELETE FROM settings WHERE key = 'provider'`).run();
-    return this.provider();
+  /** Deletes one of the Claude account's secrets; without its API key the account is the Claude Code login again. */
+  clearClaudeSecret(kind: 'oauth_token' | 'api_key'): ProviderView {
+    if (kind === 'api_key') {
+      this.removeSecret('anthropic');
+      if (this.providers().anthropic.account === 'api_key') this.setProvider('anthropic', { account: 'claude_code' });
+    } else this.removeSecret('claude_code');
+    return this.claudeAccountView();
   }
 
   callsLastWeek(): Array<{ role: LlmRole; calls: number; failures: number }> {
@@ -228,7 +306,7 @@ export class Settings {
       models: this.models(),
       model_options: MODEL_OPTIONS,
       roles: LLM_ROLES.map((role) => ({ role, ...ROLE_LABEL[role] })),
-      provider: this.provider(),
+      provider: this.claudeAccountView(),
       secrets_writable: this.secretsDir !== null,
     };
   }

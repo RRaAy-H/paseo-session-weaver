@@ -85,7 +85,7 @@ export function mountAdminRoutes(app: Hono, db: DatabaseSync, config: ServerConf
     const args = await body(c, PutProvider);
     if (args instanceof Response) return args;
     try {
-      settings.setProvider(args.mode, args.secret);
+      settings.setClaudeAccount(args.mode, args.secret);
       return c.json(settings.view());
     } catch (err) {
       if (err instanceof SettingsError) return c.json({ error: 'invalid', message: err.message }, 400);
@@ -96,7 +96,7 @@ export function mountAdminRoutes(app: Hono, db: DatabaseSync, config: ServerConf
   app.delete('/admin/settings/provider/:kind', admin, (c) => {
     const kind = c.req.param('kind');
     if (kind !== 'oauth_token' && kind !== 'api_key') return c.json({ error: 'not_found' }, 404);
-    settings.clearSecret(kind);
+    settings.clearClaudeSecret(kind);
     return c.json(settings.view());
   });
 }

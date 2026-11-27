@@ -1,0 +1,112 @@
+import { expect, test, vi } from 'vitest';
+import { ModelCatalog } from '../../src/server/model-catalog.ts';
+import type { Providers, Settings } from '../../src/server/settings.ts';
+import { ENDPOINTS } from '../../src/understand/api-runner.ts';
+
+const KEY = 'sk-test-key-0001';
+const claude = [{ id: 'claude-opus-5-5', label: 'Opus 5.5' }];
+
+function settings(over: Partial<Providers> = {}, secrets: Record<string, string | null> = {}): Pick<Settings, 'providers' | 'secret'> {
+  return {
+    providers: () => ({ paseo: { enabled: false }, anthropic: { enabled: true, account: 'claude_code' }, openai: { enabled: false }, gemini: { enabled: false }, openrouter: { enabled: false }, custom: { enabled: false }, ...over }),
+    secret: (slot) => secrets[slot] ?? null,
+  };
+}
+
+/** A catalog whose vendor endpoints answer from `answers`, keyed by URL. A URL that is missing answers 404. */
+function catalog(answers: Record<string, unknown> = {}, over: Partial<Providers> = {}, secrets: Record<string, string | null> = {}) {
+  const requests: Array<{ url: string; headers: Record<string, string> }> = [];
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    requests.push({ url: String(url), headers: init.headers as Record<string, string> });
+    const body = answers[String(url)];
+    return new Response(JSON.stringify(body ?? { error: { message: 'not found' } }), { status: body === undefined ? 404 : 200 });
+  });
+  const claudeModels = vi.fn(async () => claude);
+  const models = new ModelCatalog(settings(over, secrets), claudeModels, fetch as typeof globalThis.fetch);
+  return { requests, claudeModels, list: (provider: Parameters<ModelCatalog['list']>[0], refresh = false) => models.list(provider, refresh) };
+}
+
+test('OpenAI: the model list comes from its endpoint with the key as a bearer token, without the families that cannot chat', async () => {
+  const { list, requests } = catalog({ [ENDPOINTS.openai + '/models']: { data: [{ id: 'gpt-5.5' }, { id: 'text-embedding-3-large' }, { id: 'whisper-1' }, { id: 'gpt-5.5-mini' }] } }, {}, { openai: KEY });
+  expect(await list('openai')).toMatchObject({ status: 'ready', models: [{ id: 'gpt-5.5', label: 'gpt-5.5' }, { id: 'gpt-5.5-mini', label: 'gpt-5.5-mini' }] });
+  expect(requests[0]).toEqual({ url: 'https://api.openai.com/v1/models', headers: { authorization: 'Bearer ' + KEY } });
+});
+
+test('Anthropic on its API key account lists models by display name', async () => {
+  const { list, requests } = catalog({ [ENDPOINTS.anthropic + '/models?limit=1000']: { data: [{ id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5' }] } },
+    { anthropic: { enabled: true, account: 'api_key' } }, { anthropic: KEY });
+  expect(await list('anthropic')).toMatchObject({ status: 'ready', models: [{ id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' }] });
+  expect(requests[0].headers).toEqual({ 'x-api-key': KEY, 'anthropic-version': '2023-06-01' });
+});
+
+test('Gemini: only models that generate content, named without the models/ prefix', async () => {
+  const { list, requests } = catalog({ [ENDPOINTS.gemini + '/models?pageSize=1000']: { models: [
+    { name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', supportedGenerationMethods: ['generateContent', 'countTokens'] },
+    { name: 'models/embedding-001', displayName: 'Embedding', supportedGenerationMethods: ['embedContent'] },
+  ] } }, {}, { gemini: KEY });
+  expect(await list('gemini')).toMatchObject({ status: 'ready', models: [{ id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' }] });
+  expect(requests[0].headers).toEqual({ 'x-goog-api-key': KEY });
+});
+
+test('OpenRouter: keeps the models that take text and tool calls, named by their own name', async () => {
+  const { list } = catalog({ [ENDPOINTS.openrouter + '/models']: { data: [
+    { id: 'anthropic/claude-sonnet-4.5', name: 'Anthropic: Claude Sonnet 4.5', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, supported_parameters: ['tools', 'reasoning'] },
+    { id: 'openai/gpt-4o', name: 'OpenAI: GPT-4o', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, supported_parameters: ['response_format'] },
+    { id: 'stability/SDXL', name: 'Stability AI: SDXL', architecture: { input_modalities: ['text'], output_modalities: ['image'] }, supported_parameters: ['tools'] },
+  ] } }, {}, { openrouter: KEY });
+  expect(await list('openrouter')).toMatchObject({ status: 'ready', models: [{ id: 'anthropic/claude-sonnet-4.5', label: 'Anthropic: Claude Sonnet 4.5' }] });
+});
+
+test('A custom endpoint lists whatever its base URL serves', async () => {
+  const { list, requests } = catalog({ 'https://api.example.com/coding/v4/models': { data: [{ id: 'glm-5.4' }, { id: 'embedding-3' }] } },
+    { custom: { enabled: true, baseUrl: 'https://api.example.com/coding/v4' } }, { custom: KEY });
+  expect(await list('custom')).toMatchObject({ status: 'ready', models: [{ id: 'glm-5.4', label: 'glm-5.4' }, { id: 'embedding-3', label: 'embedding-3' }] });
+  expect(requests[0].url).toBe('https://api.example.com/coding/v4/models');
+});
+
+test('A provider without what it needs is unconfigured and is not asked', async () => {
+  const missingKey = catalog({}, {}, {});
+  expect(await missingKey.list('openai')).toEqual({ provider: 'openai', status: 'unconfigured', models: [], message: 'No OpenAI key is saved.' });
+  const noUrl = catalog({}, { custom: { enabled: true } }, { custom: KEY });
+  expect(await noUrl.list('custom')).toMatchObject({ status: 'unconfigured', message: 'The custom endpoint has no base URL.' });
+  expect(missingKey.requests).toHaveLength(0);
+});
+
+test('Paseo and the Claude Code account share the Claude models the host reports', async () => {
+  const { list, requests, claudeModels } = catalog();
+  expect(await list('paseo')).toMatchObject({ status: 'ready', models: claude });
+  expect(await list('anthropic')).toMatchObject({ status: 'ready', models: claude });
+  expect(claudeModels).toHaveBeenCalledTimes(2);
+  expect(requests).toHaveLength(0);
+});
+
+test('A list is kept for ten minutes, dropped when the key changes, and fetched again on request', async () => {
+  let body: unknown = { data: [{ id: 'gpt-5.5' }] };
+  const requests: string[] = [];
+  const fetch = vi.fn(async (request: string, init: RequestInit) => {
+    requests.push(String((init.headers as Record<string, string>).authorization));
+    return new Response(JSON.stringify(body), { status: 200 });
+  });
+  let key = 'sk-test-key-0001';
+  const models = new ModelCatalog({ providers: () => settings().providers(), secret: () => key }, async () => claude, fetch as typeof globalThis.fetch);
+  await models.list('openai');
+  await models.list('openai');
+  expect(requests).toHaveLength(1);
+  key = 'sk-test-key-0002';
+  await models.list('openai');
+  expect(requests).toHaveLength(2);
+  body = { data: [{ id: 'gpt-5.6' }] };
+  await models.list('openai', true);
+  expect(requests).toHaveLength(3);
+  expect(await models.list('openai')).toMatchObject({ models: [{ id: 'gpt-5.6' }] });
+});
+
+test("A provider that refuses says why, and a later request asks it again", async () => {
+  let status = 401;
+  const fetch = vi.fn(async () => new Response(JSON.stringify({ error: { message: 'Incorrect API key provided' } }), { status }));
+  const models = new ModelCatalog(settings({}, { openai: KEY }), async () => claude, fetch as typeof globalThis.fetch);
+  expect(await models.list('openai')).toEqual({ provider: 'openai', status: 'error', models: [], message: 'Could not list models: Incorrect API key provided' });
+  status = 200;
+  expect(await models.list('openai')).toMatchObject({ status: 'error' });
+  expect(await models.list('openai', true)).toMatchObject({ status: 'ready' });
+});

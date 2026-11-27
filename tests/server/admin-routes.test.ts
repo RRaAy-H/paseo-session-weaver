@@ -160,7 +160,7 @@ describe('settings', () => {
   test('with nothing chosen, the config oauthTokenFile is used; deleting the active secret falls back to it', async () => {
     config.understanding = { ...config.understanding, oauthTokenFile: join(dir, 'config-oauth') };
     expect(settings.credential()).toEqual({ mode: 'oauth_token', token: 'sk-ant-oat-from-config-file-0000' });
-    expect(settings.provider().origin).toBe('config');
+    expect(settings.claudeAccountView().origin).toBe('config');
     await req('PUT', '/admin/settings/provider', USER, { mode: 'oauth_token', secret: 'sk-ant-oat-from-the-ui-0000-1111' });
     expect(settings.credential()).toEqual({ mode: 'oauth_token', token: 'sk-ant-oat-from-the-ui-0000-1111' });
     await req('DELETE', '/admin/settings/provider/oauth_token', USER);
