@@ -107,7 +107,7 @@ test('calling pm_get_brief over HTTP returns the brief text', async () => {
 
   const result = await client.callTool({ name: 'pm_get_brief', arguments: { project_id: p } });
   expect(result.isError).toBeFalsy();
-  expect(result.content).toEqual([{ type: 'text', text: renderBrief(getProject(t.db, new Date(NOW), p)!) }]);
+  expect(result.content).toEqual([{ type: 'text', text: renderBrief(getProject(t.db, new Date(NOW), p)!, { asOf: new Date(NOW) }) }]);
   expect(JSON.stringify(result.content)).toContain('接上 MCP');
 
   const missing = await client.callTool({ name: 'pm_get_brief', arguments: { project_id: 'p_nope' } });

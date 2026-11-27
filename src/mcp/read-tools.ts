@@ -4,11 +4,12 @@ import { z } from 'zod';
 
 import { getProject, listProjects } from '../domain/read.ts';
 import type { ProjectDetail } from '../domain/read.ts';
+import { projectWorkSources } from '../domain/work-evidence.ts';
 import { CLOSED } from '../domain/stage.ts';
 import { PRIORITIES, STAGE_LABEL, STAGES } from '../domain/types.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import { findByShortId, listSessions, mergeTarget } from '../server/sessions-repo.ts';
-import { minute, oneLine, renderBrief, renderProjectMarkdown } from '../understand/render.ts';
+import { contributionText, minute, oneLine, renderBrief, renderProjectMarkdown } from '../understand/render.ts';
 import type { ToolDef, ToolOutput } from '../understand/tool-def.ts';
 import { contextTools, searchTool, type OverviewSources } from './context-tools.ts';
 import { defineTool } from './define-tool.ts';
@@ -102,12 +103,15 @@ function getProjectTool(db: DatabaseSync, deps: DomainDeps): ToolDef {
     {
       name: 'pm_get_project',
       description:
-        '只读：返回一个项目的完整 Markdown：阶段、一句话、为什么、完成标准、全部里程碑和 todo、决策（带证据）、阻塞、关联的 session、贡献记录、用户删除过的内容、最近事件。想要开始干活前的短版，用 pm_get_brief。项目不存在时报错。',
+        '只读：返回一个项目的完整 Markdown：阶段、一句话、为什么、完成标准、全部里程碑和 todo、决策（带证据）、阻塞、关联的 session、贡献的观测区间、待回答问题、已解除阻塞、用户删除过的内容、最近事件。工作项含所属里程碑、记录时间和来源地址，可追到原始回合。想要开始干活前的短版，用 pm_get_brief。项目不存在时报错。',
       input: PROJECT_ID_INPUT,
     },
     (args) => {
-      const project = getProject(db, deps.now(), args.project_id);
-      return project === null ? notFound(args.project_id) : { text: renderProjectMarkdown(project) };
+      const asOf = deps.now();
+      const project = getProject(db, asOf, args.project_id);
+      return project === null ? notFound(args.project_id) : {
+        text: renderProjectMarkdown(project, { asOf, sources: projectWorkSources(db, project) }),
+      };
     },
   );
 }
@@ -117,12 +121,13 @@ function getBriefTool(db: DatabaseSync, deps: DomainDeps): ToolDef {
     {
       name: 'pm_get_brief',
       description:
-        '只读：返回一个项目的简报，开始干活前读它：阶段、一句话、为什么、完成标准、当前里程碑、最多 10 条未完成 todo、未解决阻塞、最近 5 条决策、正在做它的 session。信息不够再用 pm_get_project。项目不存在时报错。',
+        '只读：返回一个项目的简报，开始干活前读它：阶段、一句话、为什么、完成标准、当前里程碑、任务和里程碑状态计数、最多 10 条未完成 todo 与阻塞、3 个待答问题、5 条决策和 10 个活跃 session。信息不够再用 pm_get_project。项目不存在时报错。',
       input: PROJECT_ID_INPUT,
     },
     (args) => {
-      const project = getProject(db, deps.now(), args.project_id);
-      return project === null ? notFound(args.project_id) : { text: renderBrief(project) };
+      const asOf = deps.now();
+      const project = getProject(db, asOf, args.project_id);
+      return project === null ? notFound(args.project_id) : { text: renderBrief(project, { asOf }) };
     },
   );
 }
@@ -148,16 +153,13 @@ function eventEntry(e: EventRow): TimelineEntry {
   if (e.entity !== null) parts.push(e.entity);
   if (e.reason !== null && e.reason.trim() !== '') parts.push(oneLine(e.reason));
   const marks = (e.reverted_by !== null ? '（已被撤销）' : '') + (e.reverts !== null ? `（撤销 #${e.reverts}）` : '');
-  return { at: e.occurred_at, line: `- ${parts.join(' · ')}${marks}` };
+  return { at: e.occurred_at, line: `- ${parts.join(' · ')}${marks} · event:${e.id} · 发生 ${e.occurred_at}` };
 }
 
 function contributionEntry(c: ProjectDetail['contributions'][number]): TimelineEntry {
   // A link made without times is dated by when it was recorded.
   const at = c.ts_end ?? c.ts_start ?? c.created_at;
-  const parts = [minute(at), '贡献', c.id, c.session ? [c.session.short_id, c.session.machine, c.session.agent_kind].join(' · ') : c.session_key];
-  if (c.milestone_id !== null) parts.push(`里程碑 ${c.milestone_id}`);
-  if (c.summary !== null && c.summary.trim() !== '') parts.push(oneLine(c.summary));
-  return { at, line: `- ${parts.join(' · ')}` };
+  return { at, line: `- ${minute(at)} · 贡献 · ${contributionText(c)}` };
 }
 
 function timelineTool(db: DatabaseSync, deps: DomainDeps): ToolDef {

@@ -151,7 +151,7 @@ export function contextTools(db: DatabaseSync, deps: DomainDeps, reader: string,
             `${overview.healthySources} healthy sources`,
           ], 'Open Task Manager settings → Sources'],
           ['Inbox', overview.pending.map(p => `${p.since ?? ''} · ${oneLine(p.text).slice(0, 90)} · ${p.ref}`), 'Open Inbox'],
-          ['Running', overview.running.map(s => `${s.machine} · ${s.projects.join(', ') || 'No project'} · Turn ${s.turn ?? '—'} · ${Math.floor((s.age_ms ?? 0) / 1000)}s · ${oneLine(s.user)} · ${s.address}`), 'Use pm_list_sessions'],
+          ['Running', overview.running.map(s => `${s.machine} · ${s.projects.join(', ') || 'No project'} · Turn ${s.turn ?? '—'} · ${s.age_ms === null ? 'Start unknown' : Math.floor(s.age_ms / 1000) + 's since turn start'} · ${oneLine(s.user)} · ${s.address}`), 'Use pm_list_sessions'],
           ['Since last visit', overview.changes.map(c => `${c.stages} stage changes, ${c.decisions} decisions, ${c.completed_todos} tasks completed, ${c.new_blockers} blockers opened, ${c.cleared_blockers} cleared · ${oneLine(c.project_title)} · ${c.project_id}`), 'Use pm_timeline'],
         ] as const : [
           [
@@ -170,7 +170,7 @@ export function contextTools(db: DatabaseSync, deps: DomainDeps, reader: string,
             '正在运行',
             overview.running.map(
               (s) =>
-                `${s.machine} · ${s.projects.join('、') || '未归属'} · 回合 ${s.turn ?? '—'} · 已过 ${Math.floor((s.age_ms ?? 0) / 1000)} 秒 · ${oneLine(s.user)} · ${s.address}`,
+                `${s.machine} · ${s.projects.join('、') || '未归属'} · 回合 ${s.turn ?? '—'} · ${s.age_ms === null ? '回合开始时间未知' : '距回合开始 ' + Math.floor(s.age_ms / 1000) + ' 秒'} · ${oneLine(s.user)} · ${s.address}`,
             ),
             '调用 pm_list_sessions',
           ],

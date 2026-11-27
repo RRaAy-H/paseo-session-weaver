@@ -53,7 +53,7 @@ type Overview = {
   undigested: number;
   refusals: number;
   pending: Pending[];
-  running: { address: string; machine: string; projects: string[]; turn: number | null; age_ms: number | null; user: string }[];
+  running: { address: string; title: string; machine: string; projects: string[]; turn: number | null; age_ms: number | null; user: string }[];
   changes: ChangeSummary[];
   last_event_id: number;
 };
@@ -98,6 +98,7 @@ export function readOverview(db: DatabaseSync, now: Date, reader: string, source
       const user = turn && openingMessage.get(s.key, turn.n);
       return {
         address: 's:' + s.short_id,
+        title: s.title,
         machine: s.machine,
         projects: (links.get(s.key) ?? []).map((p) => p.title),
         turn: turn ? Number(turn.n) : null,

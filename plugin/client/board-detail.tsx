@@ -8,6 +8,7 @@ import { boardItem, boardProject, boardSession, boardTurn, boardWorkspace, type 
 import { boardOperate } from '../shared/board-writes.ts';
 import { ItemEditor, ProjectEditor, QuestionActions, StageEditor, WriteButton } from './board-controls.tsx';
 import { useOpenSteward } from './steward.tsx';
+import { ProjectTimeline } from './project-timeline.tsx';
 import { Reference } from './board-reference.tsx';
 import { groupWorkSources, referenceLabel } from './work-sources.ts';
 import { LinkEditor } from './board-links.tsx';
@@ -117,6 +118,8 @@ function ProjectWork({ project, sessions }: {
 export function ProjectScreen({ params }: PluginScreenProps): ReactElement {
   const ask = useOpenSteward();
   const operate = useRpc(boardOperate);
+  const [allDecisions, showAllDecisions] = useState(false);
+  const [showCleared, setShowCleared] = useState(false);
   const sections = ['Work', 'Sessions', 'History', 'Manage'] as const;
   const [section, setSection] = useState<typeof sections[number]>('Work');
   const project = useBoardQuery(boardProject, { id: params.id });
@@ -124,6 +127,7 @@ export function ProjectScreen({ params }: PluginScreenProps): ReactElement {
     if (!p) return <Words>Project not found.</Words>;
     const names = entityNames([], p);
     const blockedSessions = p.active_sessions.filter(s => s.effective_status === 'blocked');
+    const decisions = allDecisions ? p.decisions : p.decisions.slice(0, 3);
     const clearedBlockers = p.blockers.filter(b => b.status !== 'open');
     const milestones = new Map(p.milestones.map(m => [m.id, m.title]));
     const sessions = new Map(p.contributions.flatMap(c => c.session ? [[c.session.short_id, c.session] as const] : []));
@@ -133,6 +137,7 @@ export function ProjectScreen({ params }: PluginScreenProps): ReactElement {
       </ProjectBrief>
       {section === 'Manage' && <><ProjectEditor project={p} /><StageEditor project={p} />{p.stage !== 'merged' && <MergeEditor project={p} />}</>}
       {section === 'Work' && <>
+        <ProjectTimeline project={p} />
         {(p.pending_questions.length > 0 || blockedSessions.length > 0) && <Words tone="heading">Needs your input</Words>}
         {blockedSessions.map(s => <View key={s.short_id} style={row}><Words tone="muted">Session waiting · {s.machine}</Words>
           <Reference address={'s:' + s.short_id} label={s.title || s.short_id} /></View>)}
@@ -146,11 +151,14 @@ export function ProjectScreen({ params }: PluginScreenProps): ReactElement {
           </LedgerEntry>)}</>}
         <ProjectWork project={p} sessions={sessions} />
         <Words tone="heading">Decisions · {p.decisions.length}</Words><ItemEditor project={p} kind="decision" />
-        {p.decisions.map(d => <LedgerEntry key={d.id} entry={d} title={d.text} evidence={[...d.evidence, ...(p.work_evidence?.['decisions:' + d.id] ?? [])]}>
+        {decisions.map(d => <LedgerEntry key={d.id} entry={d} title={d.text} evidence={[...d.evidence, ...(p.work_evidence?.['decisions:' + d.id] ?? [])]}>
           <ItemEditor project={p} kind="decision" item={d} /></LedgerEntry>)}
+        {p.decisions.length > 3 && <Action label={allDecisions ? 'Show latest 3 decisions' : 'Show all ' + p.decisions.length + ' decisions'}
+          onPress={() => showAllDecisions(!allDecisions)} />}
         {!p.open_blockers.length && <ItemEditor project={p} kind="blocker" />}
-        {!!clearedBlockers.length && <Words tone="heading">Cleared blockers · {clearedBlockers.length}</Words>}
-        {clearedBlockers.map(b => <LedgerEntry key={b.id} entry={b} title={b.text} status={b.status} evidence={p.work_evidence?.['blockers:' + b.id]}>
+        {!!clearedBlockers.length && <Action label={(showCleared ? 'Hide' : 'Show') + ' cleared blockers · ' + clearedBlockers.length}
+          onPress={() => setShowCleared(!showCleared)} />}
+        {showCleared && clearedBlockers.map(b => <LedgerEntry key={b.id} entry={b} title={b.text} status={b.status} evidence={p.work_evidence?.['blockers:' + b.id]}>
           <ItemEditor project={p} kind="blocker" item={b} /></LedgerEntry>)}
       </>}
       {section === 'Sessions' && <><Words tone="heading">Linked sessions · {p.contributions.length}</Words><LinkEditor project={p} />

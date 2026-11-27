@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-import type { ProjectDetail } from '../../src/domain/read.ts';
-import { mergeTarget } from '../../src/server/sessions-repo.ts';
-import { assignShortIds } from '../../src/shared/session-key.ts';
+import type { ProjectDetail } from './read.ts';
+import { mergeTarget } from '../server/sessions-repo.ts';
+import { assignShortIds } from '../shared/session-key.ts';
 
 /** Item IDs survive project merges. Match the primary record of each change against its current project. */
 export function readWorkEvidence(db: DatabaseSync, projectId: string, entity?: string): Record<string, string[]> {

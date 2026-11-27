@@ -191,7 +191,7 @@ test('pm_get_project returns the project Markdown and isError for an unknown id'
 
   const out = await call('pm_get_project', { project_id: p });
   expect(out.isError).toBeUndefined();
-  expect(out.text).toBe(renderProjectMarkdown(getProject(t.db, new Date(NOW), p)!));
+  expect(out.text).toBe(renderProjectMarkdown(getProject(t.db, new Date(NOW), p)!, { asOf: new Date(NOW) }));
   expect(out.text).toContain('写摘要员');
 
   const missing = await call('pm_get_project', { project_id: 'p_nope' });
@@ -205,13 +205,36 @@ test('pm_get_brief returns the rendered brief and isError for an unknown id', as
 
   const out = await call('pm_get_brief', { project_id: p });
   expect(out.isError).toBeUndefined();
-  expect(out.text).toBe(renderBrief(getProject(t.db, new Date(NOW), p)!));
+  expect(out.text).toBe(renderBrief(getProject(t.db, new Date(NOW), p)!, { asOf: new Date(NOW) }));
   expect(out.text).toContain('用 SQLite');
   // The brief is the short form: it has no event list.
   expect(out.text).not.toContain('最近事件');
 
   const missing = await call('pm_get_brief', { project_id: 'p_nope' });
   expect(missing.isError).toBe(true);
+});
+
+test('the brief summarizes current work while the full tool links each task to its own observations', async () => {
+  const p = t.user('create_project', { title: 'Import rollout' }).id;
+  const m = t.user('upsert_milestone', { project: p, title: 'Pilot', status: 'doing' }).id;
+  addSession('claude:live1111aaaa');
+  t.user('link_session', { session: 'claude:live1111aaaa', project: p, milestone_id: m });
+  const scoped = t.ai('upsert_todo', { project: p, title: 'Verify pilot', milestone_id: m, status: 'doing' },
+    { evidence: ['s:live1111#4'], reason: 'Requested during the import' });
+  t.user('upsert_todo', { project: p, title: 'Unrelated task' });
+  const brief = (await call('pm_get_brief', { project_id: p })).text;
+  expect(brief).toContain('任务状态：待做 1 · 进行中 1 · 已完成 0');
+  expect(brief).toContain(`里程碑状态：待做 0 · 进行中 1 · 已完成 0`);
+  expect(brief).toContain('s:live1111');
+  const full = (await call('pm_get_project', { project_id: p })).text;
+  expect(full).toContain(`${scoped.id} · Verify pilot · 进行中 · 里程碑 ${m} · 记录 ${NOW} · ai:curator\n  证据：s:live1111#4`);
+  expect(full).toMatch(/Unrelated task[^\n]*\n(?! {2}证据)/);
+  expect(full).toContain(`里程碑 ${m} · 关联记录 ${NOW} · user`);
+  expect(full).not.toContain('观测开始');
+  expect(full).not.toContain('观测结束');
+  const timeline = (await call('pm_timeline', { project_id: p })).text;
+  expect(timeline).toContain(`event:${scoped.event_id} · 发生 ${NOW}`);
+  expect(timeline).toContain('s:live1111');
 });
 
 test('pm_get_project and pm_get_brief treat a deleted project as unknown', async () => {

@@ -149,7 +149,8 @@ function relatedBriefs(db: DatabaseSync, now: Date, batch: BatchDigest[]): strin
     const project = getProject(db, now, id);
     if (project === null) continue;
     const tombstones = renderTombstones(project.tombstones);
-    briefs.push(tombstones === '' ? renderBrief(project) : `${renderBrief(project)}\n\n## ${TOMBSTONES_TITLE}\n${tombstones}`);
+    const brief = renderBrief(project, { includeQuestions: false });
+    briefs.push(tombstones === '' ? brief : `${brief}\n\n## ${TOMBSTONES_TITLE}\n${tombstones}`);
   }
   return briefs;
 }

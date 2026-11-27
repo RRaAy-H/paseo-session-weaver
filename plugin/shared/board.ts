@@ -26,18 +26,19 @@ const project = z.looseObject({
   pending_questions: question.array(),
 });
 const detail = project.extend({
+  timeline_event_limit: z.int().positive().optional(),
   work_evidence: z.record(string, strings).optional(),
   evidence_sessions: z.record(string, z.object({ short_id: string, title: string })).optional(),
   milestones: task.array(), todos: task.array(), blockers: blocker.array(),
   decisions: z.looseObject({ ...checked, id: string, text: string, evidence: strings, decided_at: string }).array(),
-  contributions: z.looseObject({ session_key: string, milestone_id: optionalText, id: string, summary: optionalText, actor: string, created_at: string, ts_end: optionalText, session: sessionTag.nullable() }).array(),
+  contributions: z.looseObject({ session_key: string, milestone_id: optionalText, id: string, summary: optionalText, actor: string, created_at: string, ts_start: optionalText.optional(), ts_end: optionalText, session: sessionTag.nullable() }).array(),
   events: z.looseObject({ reverted_by: number.nullable(), reverts: number.nullable(), id: number, occurred_at: string, actor: string, op: string, entity: optionalText, reason: optionalText, evidence: strings }).array(),
 });
 const overview = z.object({
   healthySources: number, undigested: number, refusals: number, last_event_id: number,
   sources: z.object({ id: string, state: string, last_sync: optionalText }).array(),
   pending: z.looseObject({ text: string, since: optionalText, ref: string, reminder_key: optionalText }).array(),
-  running: z.object({ address: string, machine: string, projects: strings, turn: number.nullable(), age_ms: number.nullable(), user: string }).array(),
+  running: z.object({ address: string, title: string.optional(), machine: string, projects: strings, turn: number.nullable(), age_ms: number.nullable(), user: string }).array(),
   changes: z.object({ project_title: string, project_id: string, stages: number, decisions: number, completed_todos: number, new_blockers: number, cleared_blockers: number }).array(),
 });
 const session = z.looseObject({

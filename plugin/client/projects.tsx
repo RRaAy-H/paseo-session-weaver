@@ -16,7 +16,11 @@ function ProjectTile({ project: p, lane, open }: {
   const caption = { color: colors.foregroundMuted, fontSize: 12 };
   const signal = cardSignal(p, lane.id);
   const progress = p.milestones_progress;
-  const milestones = progress.done + progress.doing + progress.todo;
+  const milestoneStates = [
+    { count: progress.done, name: 'done', color: colors.statusSuccess },
+    { count: progress.doing, name: 'in progress', color: colors.accent },
+    { count: progress.todo, name: 'to do', color: colors.foregroundMuted },
+  ].filter(state => state.count > 0);
   const running = p.active_sessions.filter(s => s.effective_status === 'working').length;
   return <Pressable accessibilityRole="button" accessibilityLabel={'Open project ' + p.title}
     onPress={open} style={({ pressed }) => ({ padding: 13, gap: 9, borderRadius: 10, borderWidth: 1,
@@ -31,10 +35,16 @@ function ProjectTile({ project: p, lane, open }: {
       <Text style={{ ...caption, fontWeight: '600' }}>{signal.label}</Text>
       <Text numberOfLines={3} style={{ color: colors.foreground, fontSize: 14, lineHeight: 19 }}>{signal.text}</Text>
     </View> : p.summary ? <Text numberOfLines={2} style={{ ...caption, lineHeight: 18, fontSize: 13 }}>{p.summary}</Text> : null}
-    {milestones > 0 && <View style={{ gap: 5 }}>
-      <Text style={caption}>Milestones · {progress.done}/{milestones}</Text>
-      <View style={{ height: 3, borderRadius: 3, backgroundColor: colors.surface2 }}>
-        <View style={{ height: 3, borderRadius: 3, width: `${100 * progress.done / milestones}%`, backgroundColor: colors.accent }} />
+    {!!milestoneStates.length && <View style={{ gap: 6 }}>
+      <Text style={caption}>Milestones</Text>
+      <View style={{ flexDirection: 'row', height: 5, gap: 2, borderRadius: 3, overflow: 'hidden' }}>
+        {milestoneStates.map(state => <View key={state.name} style={{ flex: state.count, backgroundColor: state.color }} />)}
+      </View>
+      <View style={{ ...row, columnGap: 9, rowGap: 3 }}>
+        {milestoneStates.map(state => <View key={state.name} style={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}>
+          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: state.color }} />
+          <Text style={caption}>{state.count} {state.name}</Text>
+        </View>)}
       </View>
     </View>}
     {(p.open_todos.length > 0 || running > 0) && <View style={{ ...row, gap: 12 }}>

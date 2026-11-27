@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { entityKey, readRow } from '../../src/domain/changes.ts';
 import { EVIDENCE_CHUNK_CHARS, getEvidence } from '../../src/domain/evidence.ts';
 import { getSession } from '../../src/server/sessions-repo.ts';
-import { readWorkEvidence } from './work-evidence.ts';
+import { readWorkEvidence } from '../../src/domain/work-evidence.ts';
 
 const workItems = {
   t: { table: 'todos', kind: 'task' },

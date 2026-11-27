@@ -1,4 +1,4 @@
-import { projectWorkSources } from './work-evidence.ts';
+import { projectWorkSources } from '../../src/domain/work-evidence.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
 import type { PluginServerContext } from '@getpaseo/plugin/server';
@@ -6,7 +6,7 @@ import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { ContextAddressError, parseAddress } from '../../src/context/address.ts';
 import { markOverviewRead, readOverview, readSession, readTurn } from '../../src/context/read.ts';
 import { explicitItem } from '../../src/context/upstream.ts';
-import { getProject, listProjects, listQuestions, sessionLinks } from '../../src/domain/read.ts';
+import { EVENTS_IN_DETAIL, getProject, listProjects, listQuestions, sessionLinks } from '../../src/domain/read.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
 import type { OverviewSources } from '../../src/mcp/context-tools.ts';
 import type { ChangeFeed } from '../../src/server/change-feed.ts';
@@ -73,7 +73,8 @@ export function registerBoard(server: Pick<PluginServerContext, 'handle'>, optio
   server.handle(boardProjects, () => read(({ db }, now) => listProjects(db, now, {})));
   server.handle(boardProject, ({ id }) => read(({ db }, now) => {
     const project = getProject(db, now, id);
-    return project && { ...project, ...projectWorkSources(db, project) };
+    return project && { ...project, ...projectWorkSources(db, project),
+      ...(project.events.length === EVENTS_IN_DETAIL ? { timeline_event_limit: EVENTS_IN_DETAIL } : {}) };
   }));
   server.handle(boardSearch, ({ query }) => read(({ db }) => searchContext(db, query, { scope: 'all', limit: 20 })));
   server.handle(boardSession, ({ address, before }) => read(({ db }, now) => {

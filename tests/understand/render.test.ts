@@ -76,16 +76,16 @@ test('brief shows stage in Chinese, open todos, open blockers and active session
   expect(b).toContain('当前里程碑：m_1 · 理解层上线（进行中）');
   expect(b).toContain('- t_1 · 写摘要员 · 待做 · P0');
   expect(b).toContain('- b_1 · 等订阅额度恢复 · 外部依赖');
-  expect(b).toContain('- live1111 · laptop · claude');
+  expect(b).toContain('- s:live1111 · laptop · claude');
 
   expect(b).not.toContain('已完成的 todo 标题');
   expect(b).not.toContain('已解决的阻塞');
   expect(b).not.toMatch(/决策/); // no decisions: the section is left out
 });
 
-test('brief of a bare project is only its title, id, stage and (missing) priority', () => {
+test('brief of a bare project gives its creation time without inventing work history', () => {
   const p = t.user('create_project', { title: '空项目' }).id;
-  expect(renderBrief(detail(p))).toBe(`# 空项目\nID：${p}\n阶段：idea · 优先级：未定`);
+  expect(renderBrief(detail(p))).toBe(`# 空项目\nID：${p}\n阶段：idea · 优先级：未定\n建档 ${NOW} · user`);
 });
 
 test('brief lists at most 10 open todos and the 5 most recent decisions, and says how many todos it left out', () => {
@@ -128,7 +128,7 @@ test('project markdown includes decisions with evidence and recent events', () =
   t.ai('record_decision', { project: p, text: '摘要用 Haiku，整理用 Sonnet' }, { reason: '用户在对话里定了', evidence: ['chunk:12', 'digest:3'] });
   const md = renderProjectMarkdown(detail(p));
 
-  expect(md).toMatch(/## 决策\n- d_1 · 2026-10-29 · 摘要用 Haiku，整理用 Sonnet\n {2}证据：chunk:12, digest:3/);
+  expect(md).toMatch(/## 决策\n- d_1 · 2026-10-29 · 摘要用 Haiku，整理用 Sonnet · 决定 [^\n]+ai:curator\n {2}证据：chunk:12, digest:3/);
   expect(md).toContain('## 最近事件');
   expect(md).toMatch(/- #\d+ · 2026-10-29 12:00 · ai:curator · record_decision · decisions:d_1 · 用户在对话里定了/);
   expect(md).toMatch(/- #\d+ · 2026-10-29 12:00 · user · create_project · projects:p_1/);
@@ -146,13 +146,13 @@ test('project markdown carries everything the brief does, plus all milestones, t
     expect(md).toContain(line);
   }
   expect(md).toContain('- b_1 · 等订阅额度恢复 · 外部依赖');
-  expect(md).toContain('- live1111 · laptop · claude');
+  expect(md).toContain('- s:live1111 · laptop · claude');
 
-  expect(md).toContain('## 里程碑\n- m_1 · 理解层上线 · 进行中\n- m_2 · 接入 MCP · 待做');
+  expect(md).toMatch(/## 里程碑\n- m_1 · 理解层上线 · 进行中 · 记录 [^\n]+\n- m_2 · 接入 MCP · 待做/);
   expect(md).toContain('- t_1 · 写摘要员 · 待做 · P0');
   expect(md).toContain('- t_2 · 已完成的 todo 标题 · 已完成'); // the brief leaves done todos out
-  expect(md).toMatch(/## 贡献记录\n- c_1 · live1111 · laptop · claude/);
-  expect(md).not.toContain('已解决的阻塞');
+  expect(md).toMatch(/## 贡献记录\n- c_1 · s:live1111 · laptop · claude/);
+  expect(md).toContain('## 已解除阻塞\n- b_2 · 已解决的阻塞');
   expect(md).not.toContain('## 决策'); // none recorded
 });
 

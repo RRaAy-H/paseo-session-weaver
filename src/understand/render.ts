@@ -8,6 +8,7 @@ import type {
   SessionTag,
   TodoRow,
 } from '../domain/read.ts';
+import type { projectWorkSources } from '../domain/work-evidence.ts';
 import { STAGE_LABEL } from '../domain/types.ts';
 
 /** Open todos the brief lists; the rest are counted. */
@@ -63,10 +64,26 @@ function section(title: string, lines: string[]): string[] {
 
 // ---- lines -------------------------------------------------------------------------------------------------------
 
+type ProjectSources = ReturnType<typeof projectWorkSources>;
+
+function recordDetails(item: { created_at: string; created_by: string; checked_at?: string | null }) {
+  return [`记录 ${item.created_at} · ${oneLine(item.created_by)}`, ...(item.checked_at ? [`核对时间 ${item.checked_at}`] : [])];
+}
+
+function evidenceLines(refs: readonly string[], sources?: ProjectSources): string[] {
+  if (!refs.length) return [];
+  const addresses = [...new Set(refs)].map(ref => {
+    const session = sources?.evidence_sessions[ref];
+    return session ? `${ref} (s:${session.short_id})` : ref;
+  });
+  return ['  证据：' + addresses.join(', ')];
+}
+
 function todoLine(todo: TodoRow): string {
   const parts = [todo.id, oneLine(todo.title), ITEM_STATUS_LABEL[todo.status]];
   if (todo.checked_ref) parts.push('已核对 '+todo.checked_ref);
   if (todo.priority !== null) parts.push(todo.priority);
+  if (todo.milestone_id) parts.push('里程碑 ' + todo.milestone_id);
   return `- ${parts.join(' · ')}`;
 }
 
@@ -74,23 +91,22 @@ function blockerLine(blocker: BlockerRow): string {
   return `- ${[blocker.id, oneLine(blocker.text), BLOCKER_KIND_LABEL[blocker.kind],...(blocker.checked_ref ? ['已核对 ' + blocker.checked_ref] : [])].join(' · ')}`;
 }
 
-function decisionLines(decision: DecisionRow, withEvidence: boolean): string[] {
-  const line = `- ${[decision.id, day(decision.decided_at), oneLine(decision.text),...(decision.checked_ref ? ['已核对 ' + decision.checked_ref] : [])].join(' · ')}`;
-  return withEvidence && decision.evidence.length > 0 ? [line, `  证据：${decision.evidence.join(', ')}`] : [line];
+function decisionLine(decision: DecisionRow): string {
+  return `- ${[decision.id, day(decision.decided_at), oneLine(decision.text),...(decision.checked_ref ? ['已核对 ' + decision.checked_ref] : [])].join(' · ')}`;
 }
 
 function sessionText(session: SessionTag): string {
-  return [session.short_id, session.machine, session.agent_kind].join(' · ');
+  return ['s:' + session.short_id, session.machine, session.agent_kind, session.effective_status, oneLine(session.title)].filter(Boolean).join(' · ');
 }
 
-function contributionLine(c: ProjectDetail['contributions'][number]): string {
-  const parts = [c.id, c.session ? sessionText(c.session) : c.session_key];
-  if (c.milestone_id !== null) parts.push(`里程碑 ${c.milestone_id}`);
-  if (c.ts_start !== null || c.ts_end !== null) {
-    parts.push(`${c.ts_start === null ? '' : minute(c.ts_start)} ~ ${c.ts_end === null ? '' : minute(c.ts_end)}`.trim());
-  }
+export function contributionText(c: ProjectDetail['contributions'][number]): string {
+  const parts = [c.id, c.session ? sessionText(c.session) : c.session_key, c.milestone_id ? '里程碑 ' + c.milestone_id : '整个项目'];
+  if (c.ts_start) parts.push('观测开始 ' + c.ts_start);
+  if (c.ts_end) parts.push('观测结束 ' + c.ts_end);
+  parts.push('关联记录 ' + c.created_at, oneLine(c.actor));
+  if (c.confidence !== null) parts.push('置信度 ' + c.confidence);
   if (present(c.summary)) parts.push(oneLine(c.summary));
-  return `- ${parts.join(' · ')}`;
+  return parts.join(' · ');
 }
 
 /** The heading over a project's tombstones, also used where they sit next to a brief. */
@@ -105,18 +121,26 @@ function eventLine(e: EventView): string {
   if (e.entity !== null) parts.push(e.entity);
   if (present(e.reason)) parts.push(oneLine(e.reason));
   const marks = (e.reverted_by !== null ? '（已被撤销）' : '') + (e.reverts !== null ? `（撤销 #${e.reverts}）` : '');
-  return `- ${parts.join(' · ')}${marks}`;
+  return `- ${parts.join(' · ')}${marks} · event:${e.id} · 发生 ${e.occurred_at}${e.recorded_at !== e.occurred_at ? ' · 记录 ' + e.recorded_at : ''}`;
 }
 
 /**
  * The project's own fields, then its current milestone. Empty text fields are left out; the priority is always shown,
  * `未定` when it has none, so a reader (and the review, which fills it) can see that it is missing.
  */
-function headLines(p: ProjectDetail): string[] {
+function headLines(p: ProjectDetail, asOf?: Date): string[] {
   const stage = [`阶段：${STAGE_LABEL[p.stage]}`, `优先级：${p.priority ?? '未定'}`];
   if (p.merged_into !== null) stage.push(`已合并到：${p.merged_into}`);
 
   const lines = [`# ${oneLine(p.title)}`, `ID：${p.id}`, stage.join(' · ')];
+  lines.push('建档 ' + p.created_at + ' · ' + oneLine(p.created_by) + (asOf ? ' · 读取 ' + asOf.toISOString() : ''));
+  const taskCounts = { todo: 0, doing: 0, done: 0 };
+  for (const t of p.todos) taskCounts[t.status]++;
+  if (p.todos.length) lines.push(`任务状态：待做 ${taskCounts.todo} · 进行中 ${taskCounts.doing} · 已完成 ${taskCounts.done}`);
+  if (p.milestones.length) {
+    const m = p.milestones_progress;
+    lines.push(`里程碑状态：待做 ${m.todo} · 进行中 ${m.doing} · 已完成 ${m.done}`);
+  }
   if (present(p.summary)) lines.push(`一句话：${indented(p.summary)}`);
   if (present(p.why)) lines.push(`为什么：${indented(p.why)}`);
   if (present(p.done_criteria)) lines.push(`完成标准：${indented(p.done_criteria)}`);
@@ -129,41 +153,54 @@ function headLines(p: ProjectDetail): string[] {
 
 // ---- renderers ---------------------------------------------------------------------------------------------------
 
-/**
- * What an agent needs to start work on a project: its fields, the current milestone, up to 10 open todos, unresolved
- * blockers, the 5 latest decisions and the sessions working on it. A part with nothing in it is left out.
- */
-export function renderBrief(p: ProjectDetail): string {
-  const todos = p.open_todos.slice(0, BRIEF_TODOS).map(todoLine);
-  if (p.open_todos.length > BRIEF_TODOS) todos.push(`- …另有 ${p.open_todos.length - BRIEF_TODOS} 条未列出`);
+function limited<T>(rows: readonly T[], limit: number, render: (row: T) => string) {
+  const lines = rows.slice(0, limit).map(render);
+  if (rows.length > limit) lines.push(`- …另有 ${rows.length - limit} 条未列出`);
+  return lines;
+}
 
+function questionLine(q: ProjectDetail['pending_questions'][number]) {
+  return `- question:${q.id} · ${oneLine(q.prompt)}${q.about_blocker ? ' · 阻塞 ' + q.about_blocker : ''}`;
+}
+
+/** A bounded briefing; callers that already list portfolio-wide questions can omit them here. */
+export function renderBrief(p: ProjectDetail, { asOf, includeQuestions = true }: { asOf?: Date; includeQuestions?: boolean } = {}): string {
   return [
-    ...headLines(p),
-    ...section('未完成 todo', todos),
-    ...section('未解决阻塞', p.open_blockers.map(blockerLine)),
-    ...section('最近决策', p.decisions.slice(0, BRIEF_DECISIONS).flatMap((d) => decisionLines(d, false))),
-    ...section('活跃 session', p.active_sessions.map((s) => `- ${sessionText(s)}`)),
+    ...headLines(p, asOf),
+    ...section('未完成 todo', limited(p.open_todos, BRIEF_TODOS, todoLine)),
+    ...section('未解决阻塞', limited(p.open_blockers, 10, blockerLine)),
+    ...section('待回答问题', includeQuestions ? limited(p.pending_questions, 3, questionLine) : []),
+    ...section('最近决策', limited(p.decisions, BRIEF_DECISIONS, decisionLine)),
+    ...section('活跃 session', limited(p.active_sessions, 10, (s) => '- ' + sessionText(s))),
   ].join('\n');
 }
 
-/**
- * The whole project as Markdown: what the brief says, with every milestone, todo (done ones too) and decision (with its
- * evidence) in place of the brief's short lists, then the links to sessions, what the user deleted, and the 20 latest events.
- */
-export function renderProjectMarkdown(p: ProjectDetail): string {
+/** The complete current work breakdown, with its archived sources read on demand by pm_get_project. */
+export function renderProjectMarkdown(p: ProjectDetail, context: { sources?: ProjectSources; asOf?: Date } = {}): string {
+  const { sources, asOf } = context;
+  function workRecord(table: string, item: TodoRow | BlockerRow | DecisionRow | ProjectDetail['milestones'][number], line: string) {
+    const refs = [...('evidence' in item ? item.evidence : []), ...(sources?.work_evidence[table + ':' + item.id] ?? [])];
+    if (item.checked_ref && sources?.evidence_sessions[item.checked_ref]) refs.push(item.checked_ref);
+    return [line + ' · ' + recordDetails(item).join(' · '), ...evidenceLines(refs, sources)];
+  }
   return [
-    ...headLines(p),
-    ...section(
-      '里程碑',
-      p.milestones.map((m) => `- ${[m.id, oneLine(m.title), ITEM_STATUS_LABEL[m.status],...(m.checked_ref ? ['已核对 ' + m.checked_ref] : [])].join(' · ')}`),
-    ),
-    ...section('todo', p.todos.map(todoLine)),
-    ...section('未解决阻塞', p.open_blockers.map(blockerLine)),
-    ...section('决策', p.decisions.flatMap((d) => decisionLines(d, true))),
-    ...section('活跃 session', p.active_sessions.map((s) => `- ${sessionText(s)}`)),
-    ...section('贡献记录', p.contributions.map(contributionLine)),
+    ...headLines(p, asOf),
+    ...section('里程碑', p.milestones.flatMap(m => workRecord('milestones', m,
+      `- ${[m.id, oneLine(m.title), ITEM_STATUS_LABEL[m.status], ...(m.checked_ref ? ['已核对 ' + m.checked_ref] : [])].join(' · ')}`))),
+    ...section('todo', p.todos.flatMap(t => workRecord('todos', t, todoLine(t)))),
+    ...section('未解决阻塞', p.open_blockers.flatMap(b => workRecord('blockers', b, blockerLine(b)))),
+    ...section('已解除阻塞', p.blockers.filter(b => b.status === 'cleared').flatMap(b =>
+      workRecord('blockers', b, blockerLine(b) + (b.cleared_at ? ' · 解除 ' + b.cleared_at : '')))),
+    ...section('待回答问题', p.pending_questions.flatMap(q => [
+      questionLine(q) + ' · ' + recordDetails(q).join(' · '),
+      ...(q.context ? ['  背景：' + oneLine(q.context)] : []), ...evidenceLines(q.evidence, sources),
+    ])),
+    ...section('决策', p.decisions.flatMap(d => workRecord('decisions', d, decisionLine(d) + ' · 决定 ' + d.decided_at))),
+    ...section('活跃 session', p.active_sessions.map(s => '- ' + sessionText(s))),
+    ...section('贡献记录', p.contributions.map(c => '- ' + contributionText(c))),
     ...section(TOMBSTONES_TITLE, tombstoneLines(p.tombstones)),
     ...section('最近事件', p.events.slice(0, MARKDOWN_EVENTS).map(eventLine)),
+    ...(p.events.length > MARKDOWN_EVENTS ? [`仅列出最新入账的 ${MARKDOWN_EVENTS} 条事件；pm_timeline 可按发生时间查询。`] : []),
   ].join('\n');
 }
 
