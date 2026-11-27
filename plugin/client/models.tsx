@@ -113,7 +113,7 @@ function Provider({ provider, catalog, saving, save }: { provider: ProviderState
     <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 16, borderBottomWidth: open ? 0 : 1, borderColor: colors.border, backgroundColor: open ? colors.surface0 : undefined }}>
       <Pressable accessibilityRole="button" accessibilityLabel={name} aria-expanded={open} onPress={() => setOpen(!open)}
         style={{ flex: 1, minWidth: 0, flexDirection: compact ? 'column' : 'row', alignItems: compact ? 'flex-start' : 'center', gap: compact ? 2 : 10, paddingVertical: 12, paddingRight: 8 }}>
-        <Text numberOfLines={1} style={{ ...font(), fontWeight: '500', color: colors.foreground }}>{name}</Text>
+        <Text numberOfLines={1} style={{ ...font(), fontWeight: '500', color: colors.foreground, flexShrink: 0 }}>{name}</Text>
         <Text numberOfLines={compact ? 2 : 1} style={{ ...font(-1), flexShrink: 1, color: colors.foregroundMuted }}>{summary}</Text>
       </Pressable>
       <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={colors.foregroundMuted} />
