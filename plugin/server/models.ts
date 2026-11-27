@@ -58,9 +58,9 @@ export async function listCatalog(center: RunningCenter, { refresh }: RpcInput<t
 
 /** A model to test `provider` with: the one given, else one a role already uses on it, else the first it offers. */
 export async function probeModel(center: RunningCenter, provider: ModelProvider, model?: string): Promise<CatalogModel | undefined> {
-  if (model) return { id: model, label: model };
-  const inUse = Object.values(center.settings.selections()).find((selection) => selection.provider === provider);
-  return inUse ? { id: inUse.model, label: inUse.model } : (await center.catalog.list(provider)).models[0];
+  const models = (await center.catalog.list(provider)).models;
+  const id = model ?? Object.values(center.settings.selections()).find((selection) => selection.provider === provider)?.model ?? models[0]?.id;
+  return id ? { id, label: models.find((entry) => entry.id === id)?.label ?? id } : undefined;
 }
 
 export type Probe = RpcOutput<typeof workerCheck>;
