@@ -8,7 +8,7 @@ import { startCenter, type RunningCenter } from '../../src/server/center.ts';
 import type { PaseoSource } from '../../src/server/ingest-repo.ts';
 import { ToolStorage } from '../../src/server/tool-storage.ts';
 import { askSteward, modelSettings } from '../shared/models.ts';
-import { centerStatus, importProgress, storageState, settings, type Preferences } from '../shared/settings.ts';
+import { catalogOverview, centerStatus, importProgress, storageState, settings, type Preferences } from '../shared/settings.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
 import { registerBoardWrites } from './board-writes.ts';
 import { registerBoard } from './board.ts';
@@ -30,6 +30,7 @@ import { selectSource } from './sources.ts';
 import { upstreamReader } from './upstream.ts';
 import { RemoteWorkspaces, type UnknownFileCount } from './workspaces.ts';
 
+declare const PLUGIN_BUILD_DIRECTORY: string;
 declare const CHECKOUT_WEB_DIR: string;
 
 export default function contribute(server: Pick<PluginServerContext, 'registerSettings' | 'handle' | 'addHook'>) {
@@ -37,6 +38,19 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   server.handle(latestRelease, () => readLatestRelease());
   const cfg = pluginPaths();
   const local = createPaseoClient({ url: cfg.daemonUrl, clientId: 'paseo-task-manager-' + randomUUID(), connectTimeoutMs: 5000 });
+  // Paseo supplies the Overview for registry installations. Local installations
+  // only get the host's Details section, so they need the bundled overview.
+  server.handle(catalogOverview, async () => {
+    const { DaemonClient } = await import('@getpaseo/client/internal/daemon-client');
+    const client = new DaemonClient({ url: cfg.daemonUrl, clientId: randomUUID(), clientType: 'cli',
+      connectTimeoutMs: 3000, reconnect: { enabled: false } });
+    try {
+      await client.connect();
+      const entry = (await client.listPlugins()).find(p => p.path === PLUGIN_BUILD_DIRECTORY);
+      const identity = entry?.installation?.identity;
+      return !!identity && identity.kind !== 'directory' && !!identity.registry?.id;
+    } finally { await client.close(); }
+  });
   const writers = new Map<string, string>();
   const workers = new Map<string, PaseoCollector>();
   const ledgers = new Map<string, HistoryImport>();

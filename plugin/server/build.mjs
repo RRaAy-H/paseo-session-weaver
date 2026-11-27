@@ -34,7 +34,7 @@ const optionalCheckout = {
     }));
   },
 };
-await build({ entryPoints: ['server/plugin.ts'], bundle: true, format: 'esm', platform: 'node', target: 'node26', external, define: { CHECKOUT_WEB_DIR: JSON.stringify(resolve('../dist/web')) }, plugins: [checkout, optionalCheckout],
+await build({ entryPoints: ['server/plugin.ts'], bundle: true, format: 'esm', platform: 'node', target: 'node26', external, define: { PLUGIN_BUILD_DIRECTORY: JSON.stringify(resolve('.')), CHECKOUT_WEB_DIR: JSON.stringify(resolve('../dist/web')) }, plugins: [checkout, optionalCheckout],
   outfile: 'server/bundle.mjs' });
 // Source archives can be built without a Git checkout.
 const revision = spawnSync('git', ['describe', '--always', '--dirty', '--abbrev=10', '--exclude', '*'], { encoding: 'utf8' });

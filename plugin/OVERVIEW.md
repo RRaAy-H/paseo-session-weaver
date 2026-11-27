@@ -1,14 +1,16 @@
 # task-manager
 
-Open **Task Manager** in the sidebar to see every project. The board groups projects into Needs attention, In progress, Planned, and On hold & closed. Cards show the decision, blocker, or next milestone behind their placement. Select a card to answer a question, resolve a blocker, or open a linked session. Wide windows keep the board alongside the brief. Narrow windows show one grouped list with a return path from the brief. Use the expand button in supported browsers to enter full screen. **Ask Steward** opens a conversation beside your work on wide screens. On narrow screens, use Back to return to the same project or board. Read replies and ask follow-up questions there, or open the conversation in Paseo to review a permission request.
+Open **Task Manager** in the sidebar to track projects across your Paseo hosts.
 
-Use the Back button at the top of project, session and turn details to return to the panel you opened them from.
+- **Projects** groups work into Needs attention, In progress, Planned, and On hold & closed. Select a card to see its next milestone, answer a question, resolve a blocker, or open a linked session.
+- **Inbox** lists questions and reminders in priority order. Expand a row to answer, snooze or open its source. The queue also shows recent project changes.
+- **Ask Steward** opens a conversation about one project or the whole board. Read replies and ask follow-up questions in place. Open the conversation in Paseo to review permission requests.
 
-**Inbox** keeps questions and reminders in priority order. Expand a row to answer, snooze or open its source. Recent project changes appear alongside the queue on wide screens and fold into the list on narrow screens.
+Wide screens show the board and brief side by side and support full screen in compatible browsers. On narrow screens the board becomes a grouped list. Use Back in project, session and turn details to return to the previous panel.
 
 ![Project board with example project data](assets/project-board.png)
 
-Open the settings gear and choose **Sources** to review host status and digest coverage, sync now, or manage collection hosts. **Models** contains model and account preferences. **System** contains database recovery and storage limits. **Version** opens in place with release notes and the expanded overview. The footer under every settings tab shows the package version, source revision and requirements. Read the installed build notes offline, or use **Check for updates** to compare with the latest public GitHub release. The plugin runs the center, web board and MCP endpoint in its own process and continues collecting when the app is closed.
+Open the settings gear and choose **Sources** to review host status and digest coverage, sync now, or manage collection hosts. **Models** contains model and account preferences. **System** contains database recovery and storage limits. **Version** opens in place with release notes. Overview and Details are shared across all four tabs, with the overview initially expanded and the build information beneath it. Read the installed build notes offline, or use **Check for updates** to compare with the latest public GitHub release. The plugin runs the center, web board and MCP endpoint in its own process and continues collecting when the app is closed.
 
 The collector reads sessions on the local daemon and hosts registered with that daemon. It stores session metadata, conversations and bounded tool details in the local center. That center may use its own model provider to summarize the conversations. Each source resumes from the last position acknowledged by the center.
 

@@ -38,3 +38,7 @@ export const storageState = defineRpc({
   output: z.object({ used: z.number(), limit: z.number(), oldest: z.string().nullable(), blocked: z.boolean(),
     preview: z.object({ used: z.number(), clearBytes: z.number(), oldest: z.string().nullable() }).optional() }).nullable(),
 });
+
+export const catalogOverview = defineRpc({
+  name: 'settings.catalog-overview', input: z.object({}), output: z.boolean(),
+});
