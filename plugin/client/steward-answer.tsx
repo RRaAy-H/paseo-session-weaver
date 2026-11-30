@@ -1,3 +1,4 @@
+import { Icon } from '@getpaseo/plugin/client/ui';
 import { useRpc, type PluginClientContext } from '@getpaseo/plugin/client';
 import { useQueries } from '@tanstack/react-query';
 import { Fragment, useMemo, useState } from 'react';
@@ -5,8 +6,9 @@ import { Platform, Pressable, Text, View, type TextStyle } from 'react-native';
 
 import { boardCitationLabels } from '../shared/board.ts';
 import { Action, Card, useBoard } from './board-ui.tsx';
-import { parseStewardAnswer, rawCitation, type AnswerBlock, type Inline } from './steward-answer-model.ts';
+import { answerSections, parseStewardAnswer, rawCitation, type AnswerBlock, type Inline } from './steward-answer-model.ts';
 import type { Citation } from './steward-citations.ts';
+import { StewardTable } from './steward-table.tsx';
 import { StewardSources } from './steward-sources.tsx';
 
 type OpenScreen = PluginClientContext['openScreen'];
@@ -16,6 +18,9 @@ export function StewardAnswer({ text, openScreen }: { text: string; openScreen: 
   const { host, theme: { colors } } = useBoard();
   const [original, setOriginal] = useState(false);
   const model = useMemo(() => parseStewardAnswer(text), [text]);
+  const document = useMemo(() => answerSections(model.blocks), [model]);
+  const [selected, select] = useState(0);
+  const [wide, setWide] = useState(false);
   const read = useRpc(boardCitationLabels);
   const titles = useQueries({ queries: model.batches.map(refs => ({
     queryKey: ['task-board', host.id, boardCitationLabels.name.slice('board.'.length), { refs }],
@@ -27,14 +32,16 @@ export function StewardAnswer({ text, openScreen }: { text: string; openScreen: 
   const body: TextStyle = { color: colors.foreground, fontSize: 15, lineHeight: 22 };
   const caption: TextStyle = { color: colors.foregroundMuted, fontSize: 12, lineHeight: 18, fontWeight: '500' };
   const sourceLabel = (citation: Citation) => rawCitation(citation) ? labels[citation.address] || citation.text : citation.text;
-  const rich = (parts: Inline, style?: TextStyle, header = false) =>
-    <Text accessibilityRole={header ? 'header' : undefined} style={[body, style]}>{parts.map((part, i) => {
+  const rich = (parts: Inline, style?: TextStyle, header = false, lines?: number) =>
+    <Text numberOfLines={lines} accessibilityRole={header ? 'header' : undefined} style={[body, style]}>{parts.map((part, i) => {
       const font: TextStyle | undefined = part.style === 'strong' ? { fontWeight: '700' } : part.style === 'code' ? { fontFamily: mono } : undefined;
       if (!part.citation) return font ? <Text key={i} style={font}>{part.text}</Text> : part.text;
       const citation = part.citation;
       const label = sourceLabel(citation);
+      // Old answers often repeat an entire task description inside a parenthetical citation.
+      const display = rawCitation(citation) && label.length > 54 ? [...label].slice(0, 51).join('').trimEnd() + '…' : label;
       return <Text key={i} accessibilityRole="link" accessibilityLabel={label} accessibilityHint={citation.address}
-        style={[font, { color: colors.accent, textDecorationLine: 'underline' }]} onPress={() => openScreen(citation.route)}>{label}</Text>;
+        style={[font, { color: colors.accent, textDecorationLine: 'underline' }]} onPress={() => openScreen(citation.route)}>{display}</Text>;
     })}</Text>;
 
   function blockView(block: AnswerBlock) {
@@ -49,20 +56,23 @@ export function StewardAnswer({ text, openScreen }: { text: string; openScreen: 
         {!!block.language && <Text style={caption}>{block.language}</Text>}
         <Text selectable style={[body, { fontFamily: mono, fontSize: 13 }]}>{block.text}</Text>
       </View>;
-      case 'table': return <View style={{ gap: 8 }}>{(block.rows.length ? block.rows : [[]]).map((cells, i) =>
-        <Card key={i}>{Array.from({ length: Math.max(cells.length, block.headers.length) }, (_, col) =>
-          <View key={col} style={{ gap: 2 }}>
-            {block.headers[col]?.length > 0 && rich(block.headers[col], caption)}
-            {cells[col]?.length > 0 && rich(cells[col], col === 0 ? { fontWeight: '600' } : undefined)}
-          </View>)}</Card>)}</View>;
-      case 'flow': return <View style={{ alignItems: 'flex-start', gap: 3 }}>{block.steps.map((step, i) =>
-        <Fragment key={i}>{i > 0 && <Text accessibilityElementsHidden importantForAccessibility="no" style={[caption, { paddingLeft: 15 }]}>↓</Text>}
-          <Pressable accessibilityRole="link" accessibilityLabel={sourceLabel(step)} accessibilityHint={step.address}
-            onPress={() => openScreen(step.route)} style={({ pressed }) => ({ maxWidth: '100%', paddingHorizontal: 13, paddingVertical: 9,
-              borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
-            <Text style={[body, { color: colors.accent, fontWeight: '600' }]}>{sourceLabel(step)}</Text>
-          </Pressable>
-        </Fragment>)}</View>;
+      case 'table': return <StewardTable table={block} wide={wide} rich={rich} sourceLabel={sourceLabel} open={c => openScreen(c.route)} />;
+      case 'flow': {
+        const horizontal = wide && block.steps.length <= 4;
+        return <View style={{ flexDirection: horizontal ? 'row' : 'column', alignItems: horizontal ? 'center' : 'stretch', gap: 4 }}>
+          {block.steps.map((step, i) => <Fragment key={i}>
+            {i > 0 && <View style={{ alignSelf: 'center' }}><Icon name={horizontal ? 'ArrowRight' : 'ArrowDown'} size={16} color={colors.foregroundMuted} /></View>}
+            <Pressable accessibilityRole="link" accessibilityLabel={sourceLabel(step)} accessibilityHint={step.address}
+              onPress={() => openScreen(step.route)} style={({ pressed }) => ({ flex: horizontal ? 1 : undefined, minWidth: 0, flexDirection: 'row',
+                alignItems: 'center', gap: 10, paddingHorizontal: 14, minHeight: 48, paddingVertical: 8, borderRadius: 9,
+                borderWidth: 1, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+              <Icon name="GitBranch" size={16} color={colors.accent} />
+              <Text style={[body, { flex: 1, color: colors.foreground, fontWeight: '600' }]}>{sourceLabel(step)}</Text>
+              <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
+            </Pressable>
+          </Fragment>)}
+        </View>;
+      }
       case 'chart': {
         const largest = block.bars.reduce((max, bar) => Math.max(max, bar.count), 1);
         return <Card>{block.bars.map(({ source, count }, i) =>
@@ -81,12 +91,29 @@ export function StewardAnswer({ text, openScreen }: { text: string; openScreen: 
   }
 
   const formatted = model.references.length > 0 || model.blocks.some(block => block.kind !== 'paragraph' || block.text.some(span => span.style));
-  return <View style={{ gap: 10, minWidth: 0 }}>
+  const sources = <StewardSources references={model.references} labels={labels} openScreen={openScreen} />;
+  const renderBlocks = (blocks: AnswerBlock[]) => blocks.map((block, i) => <Fragment key={i}>{blockView(block)}</Fragment>);
+  const current = document && Math.min(selected, document.sections.length - 1);
+  return <View onLayout={e => setWide(e.nativeEvent.layout.width >= 760)} style={{ gap: 12, minWidth: 0, width: '100%', maxWidth: 1120 }}>
     {original ? <Text selectable style={[body, { fontFamily: mono, fontSize: 13 }]}>{text}</Text>
-      : model.blocks.map((block, i) => {
-        const sources = i === 0 && <StewardSources references={model.references} labels={labels} openScreen={openScreen} />;
-        return <Fragment key={i}>{block.kind !== 'paragraph' && sources}{blockView(block)}{block.kind === 'paragraph' && sources}</Fragment>;
-      })}
+      : document && current !== undefined ? <>
+        {document.intro.length > 0 && <View style={{ borderLeftWidth: 3, borderLeftColor: colors.accent,
+          paddingLeft: 14, paddingVertical: 3, gap: 8 }}>{renderBlocks(document.intro)}</View>}
+        {sources}
+        <View accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 3,
+          alignSelf: 'flex-start', maxWidth: '100%', padding: 3, borderRadius: 9, backgroundColor: colors.surface2 }}>
+          {document.sections.map((section, i) => <Pressable key={i} accessibilityRole="tab" accessibilityLabel={section.title}
+            accessibilityState={{ selected: i === current }} onPress={() => select(i)}
+            style={({ pressed }) => ({ maxWidth: '100%', minHeight: 36, paddingHorizontal: wide ? 13 : 9, paddingVertical: 6,
+              justifyContent: 'center', borderRadius: 6, backgroundColor: i === current || pressed ? colors.surface1 : colors.surface2 })}>
+            <Text style={{ fontSize: wide ? 14 : 13, fontWeight: i === current ? '600' : '400',
+              color: i === current ? colors.foreground : colors.foregroundMuted }}>{section.title}</Text>
+          </Pressable>)}
+        </View>
+        <View key={current} style={{ gap: 10 }}>{renderBlocks(document.sections[current].blocks)}</View>
+      </> : model.blocks.map((block, i) => <Fragment key={i}>
+        {i === 0 && block.kind !== 'paragraph' && sources}{blockView(block)}{i === 0 && block.kind === 'paragraph' && sources}
+      </Fragment>)}
     {formatted && <Action label={original ? 'Show formatted answer' : 'Show original text'} onPress={() => setOriginal(!original)} />}
   </View>;
 }

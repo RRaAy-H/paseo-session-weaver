@@ -170,3 +170,21 @@ export function parseStewardAnswer(message: string) {
   for (let i = 0; i < addresses.length; i += 80) batches.push(addresses.slice(i, i + 80));
   return { blocks, batches, references: [...refs], namedLabels };
 }
+
+// Offer navigation only for sibling sections with plain headings. Linked headings stay in the document.
+export function answerSections(blocks: AnswerBlock[]) {
+  const headings = blocks.flatMap((block, index) => block.kind === 'heading' ? [{ ...block, index }] : []);
+  if (!headings.length) return;
+  const titled = headings[0].index === 0 && headings[0].depth === 1 && headings.slice(1).every(h => h.depth > 1);
+  const candidates = titled ? headings.slice(1) : headings;
+  const depth = Math.min(...candidates.map(heading => heading.depth));
+  const top = candidates.filter(heading => heading.depth === depth);
+  if (top.length < 2 || top.length > 5 || top.some(h => h.text.some(span => span.citation))) return;
+  return {
+    intro: blocks.slice(0, top[0].index),
+    sections: top.map((heading, i) => ({
+      title: heading.text.map(span => span.text).join(''),
+      blocks: blocks.slice(heading.index + 1, top[i + 1]?.index),
+    })),
+  };
+}

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 
-import { parseStewardAnswer } from '../client/steward-answer-model.ts';
+import { answerSections, parseStewardAnswer } from '../client/steward-answer-model.ts';
 
 test('Historical workstream tables keep their source events, code, bullets and every row and column', () => {
   const result = parseStewardAnswer([
@@ -60,4 +60,13 @@ test('Historical raw references are unique and sorted into bounded requests; des
   const { batches } = parseStewardAnswer('[Named source](p_named) ' + [...refs, ...refs].join(' '));
   expect(batches.map(batch => batch.length)).toEqual([80, 80, 5]);
   expect(batches.flat()).toEqual(refs.sort());
+});
+
+test('Section navigation preserves the report title, preamble and nested content', () => {
+  const { blocks } = parseStewardAnswer('# Brief\nSummary\n## Progress\nOne line\n### Detail\nMore\n## Decisions\n- Approve');
+  const result = answerSections(blocks);
+  expect(result?.sections.map(s => s.title)).toEqual(['Progress', 'Decisions']);
+  expect(result?.intro).toEqual(blocks.slice(0, 2));
+  expect(result?.sections[0].blocks).toEqual(blocks.slice(3, 6));
+  expect(answerSections(parseStewardAnswer('## [Linked](p_one)\nA\n## Other\nB').blocks)).toBeUndefined();
 });
