@@ -88,7 +88,7 @@ function todoLine(todo: TodoRow): string {
 }
 
 function blockerLine(blocker: BlockerRow): string {
-  return `- ${[blocker.id, oneLine(blocker.text), BLOCKER_KIND_LABEL[blocker.kind],...(blocker.checked_ref ? ['已核对 ' + blocker.checked_ref] : [])].join(' · ')}`;
+  return `- ${[blocker.id, oneLine(blocker.text), BLOCKER_KIND_LABEL[blocker.kind],...(blocker.likely_handled_at ? ['可能已处理'] : []),...(blocker.checked_ref ? ['已核对 ' + blocker.checked_ref] : [])].join(' · ')}`;
 }
 
 function decisionLine(decision: DecisionRow): string {

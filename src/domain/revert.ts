@@ -114,6 +114,11 @@ function revertEvent(ctx: OpContext, args: OpArgs<'revert_event'>): void {
         if (locked.length > 0) patch.locks = addLocks(row, locked);
         const deletedAt = Object.hasOwn(patch, 'deleted_at') ? patch.deleted_at : row.deleted_at;
         if (typeof deletedAt === 'string') patch.vetoed = 1;
+        // Undoing an AI's retirement of a blocker (cleared, or judged likely handled) is the user saying it still
+        // blocks: it returns to the queue, and what was known until now may not retire it again.
+        if (table === 'blockers' && (patch.status === 'open' || patch.likely_handled_at === null)) {
+          Object.assign(patch, { likely_handled_at: null, likely_handled_reason: null, likely_handled_evidence: null, still_blocking_at: now });
+        }
       }
     }
     ctx.changes.update(table, id, patch);

@@ -26,6 +26,15 @@ test('an idle agent does not turn a planned project into work in progress', () =
   expect(projectLane(card({ stage: 'idea', active_sessions: [{ ...session, effective_status: 'working' }] }))).toBe('underway');
 });
 
+test('a blocker judged likely handled no longer asks for attention', () => {
+  const blocker = { id: 'b', text: 'Approve rollout', kind: 'user', status: 'open', created_by: 'ai:curator', created_at: 'today' };
+  expect(projectLane(card({ open_blockers: [blocker] }))).toBe('attention');
+  const handled = card({ open_blockers: [{ ...blocker, likely_handled_at: 'today', likely_handled_reason: 'The user moved on', likely_handled_evidence: ['digest:7'] }] });
+  expect(needsInput(handled)).toBe(false);
+  expect(projectLane(handled)).toBe('underway');
+  expect(cardSignal(handled, 'attention')).toBeNull();
+});
+
 test('terminal stages stay together even when historical blockers remain', () => {
   const blocker = { id: 'b', text: 'Review rollout', kind: 'external', status: 'open', created_by: 'user', created_at: 'today' };
   expect(projectLane(card({ open_blockers: [blocker] }))).toBe('attention');

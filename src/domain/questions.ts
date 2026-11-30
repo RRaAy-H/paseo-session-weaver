@@ -335,7 +335,7 @@ export function shapeAiQuestion(ask: AskUserInput): { ok: true; ask: AskUserInpu
   if (ask.why_user !== 'user_authority') {
     return {
       ok: false,
-      message: '只有看板本身的事（项目归并、阶段、你锁定的内容、关联）才问用户。session 里的工作问题（指示冲突、风险、缺少信息、等用户回复）用 set_blocker kind=user 记下，会作为提醒显示给用户。',
+      message: '只有看板本身的事（项目归并、阶段、你锁定的内容、关联）才问用户。session 里的工作问题（指示冲突、风险、缺少信息、等用户回复）不要问：agent 确实停下来等用户的，用 set_blocker kind=user 记下，会作为提醒显示给用户；session 接着往下做了的，记成 todo。',
     };
   }
   if (ask.kind === 'choice') {

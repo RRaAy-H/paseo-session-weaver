@@ -45,6 +45,8 @@ export function describeOption(option: BoardQuestion['options'][number], names: 
       break;
     }
     case 'clear_blocker': effect = 'Clear ' + name('blockers', args.id, 'the blocker') + ' in ' + project; break;
+    case 'demote_blocker': effect = 'Mark ' + name('blockers', args.id, 'the blocker') + ' as likely handled in ' + project; break;
+    case 'restore_blocker': effect = 'Return ' + name('blockers', args.id, 'the blocker') + ' to the open blockers of ' + project; break;
     case 'unlock_field': effect = 'Unlock ' + (fields[String(args.field)] ?? 'the field') + ' on ' + name(String(args.table), args.id, 'this item'); break;
     case 'link_session': effect = 'Link ' + session + ' to ' + project + (changes(args) ? ' and set ' + changes(args) : ''); break;
     case 'unlink_session': effect = 'Unlink ' + session + ' from ' + project; break;

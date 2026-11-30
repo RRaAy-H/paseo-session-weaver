@@ -640,6 +640,13 @@ CREATE TRIGGER index_turn_items_insert AFTER INSERT ON turn_items BEGIN INSERT I
     UPDATE tool_detail_usage SET used=used-OLD.detail_bytes;
   END;`,
   `ALTER TABLE ingest_sources ADD COLUMN retired_at TEXT;`,
+  // "Likely handled" is columns, not a `status`, so every reader of open blockers keeps working: when it left the
+  // user's queue, why in one sentence, and the evidence (a JSON array of refs). `still_blocking_at` is when the user
+  // last said it still blocks; nothing older than that may retire it again.
+  `ALTER TABLE blockers ADD COLUMN likely_handled_at TEXT;
+   ALTER TABLE blockers ADD COLUMN likely_handled_reason TEXT;
+   ALTER TABLE blockers ADD COLUMN likely_handled_evidence TEXT;
+   ALTER TABLE blockers ADD COLUMN still_blocking_at TEXT;`,
 ];
 
 /** Opens (creating if needed) the central database in WAL mode and applies pending migrations. */

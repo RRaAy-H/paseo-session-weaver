@@ -18,6 +18,8 @@ const MINIMAL: Record<OpName, unknown> = {
   delete_decision: { project: 'p_1', id: 'd_1' },
   delete_blocker: { project: 'p_1', id: 'b_1' },
   clear_blocker: { project: 'p_1', id: 'b_1' },
+  demote_blocker: { project: 'p_1', id: 'b_1', why: 'the user moved on' },
+  restore_blocker: { project: 'p_1', id: 'b_1' },
   link_session: { session: 'claude:abc', project: 'p_1' },
   unlink_session: { session: 'claude:abc', project: 'p_1' },
   ignore_session: { session: 'claude:abc' },

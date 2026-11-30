@@ -27,7 +27,7 @@ const preview = z.looseObject({
     chunks_read: z.int(), chunks_total: z.int(), truncated_chunks: z.int(), excerpted_chunks: z.int() }).array() }).nullable(),
 });
 
-export const boardOperate = defineRpc({ name: 'board.operate', input: z.strictObject({ op: z.object(OP_SCHEMAS).omit({ mark_checked: true, apply_merge: true }).keyof(), args: z.record(z.string(), z.unknown()) }), output: operation });
+export const boardOperate = defineRpc({ name: 'board.operate', input: z.strictObject({ op: z.object(OP_SCHEMAS).omit({ mark_checked: true, apply_merge: true, demote_blocker: true }).keyof(), args: z.record(z.string(), z.unknown()) }), output: operation });
 export const boardAnswer = defineRpc({ name: 'board.answer', input: identified.extend({ answer: QuestionAnswer }), output: operation });
 export const boardDismiss = defineRpc({ name: 'board.dismiss', input: identified, output: operation });
 export const boardSnooze = defineRpc({ name: 'board.snooze', input: ReminderSnooze, output: z.union([z.object({ ok: z.literal(true) }), refusal]) });

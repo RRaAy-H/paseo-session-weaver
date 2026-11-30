@@ -7,7 +7,7 @@ import { boardProjects, boardSearch, type BoardProjectCard } from '../shared/boa
 import { ProjectForm } from './board-controls.tsx';
 import { Action, BoardTime, Card, openAddress, Read, row, useBoard, useBoardQuery, Words } from './board-ui.tsx';
 import { stageLabels } from './labels.ts';
-import { cardSignal, lanes, needsInput, projectLane, type Focus, type Lane } from './project-board-model.ts';
+import { blockingNow, cardSignal, lanes, needsInput, projectLane, type Focus, type Lane } from './project-board-model.ts';
 
 function ProjectTile({ project: p, lane, open }: {
   project: BoardProjectCard; lane: Lane; open(): void;
@@ -83,7 +83,7 @@ export function ProjectList() {
   const sections = lanes.map(lane => ({ lane, key: lane.id, data: [] as BoardProjectCard[] }));
   for (const p of cards) {
     if (stage !== 'all' && p.stage !== stage) continue;
-    if ((focus === 'Blocked' && !p.open_blockers.length) || (focus === 'Needs input' && !needsInput(p))) continue;
+    if ((focus === 'Blocked' && !blockingNow(p).length) || (focus === 'Needs input' && !needsInput(p))) continue;
     if (keyword && ![p.title, p.summary, p.current_milestone?.title, ...p.open_blockers.map(b => b.text),
       ...p.pending_questions.map(q => q.prompt), ...p.open_todos.map(t => t.title)].some(s => s?.toLowerCase().includes(keyword))) continue;
     const lane = projectLane(p);

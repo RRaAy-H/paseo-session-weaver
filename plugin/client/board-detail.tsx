@@ -6,7 +6,8 @@ import { entityNames } from '../../src/shared/operation-labels.ts';
 import { actorLabel, entityLabel, opLabel, stageLabels } from './labels.ts';
 import { boardItem, boardProject, boardSession, boardTurn, boardWorkspace, type BoardDetail, type BoardProjectCard } from '../shared/board.ts';
 import { boardOperate } from '../shared/board-writes.ts';
-import { ItemEditor, ProjectEditor, QuestionActions, StageEditor, WriteButton } from './board-controls.tsx';
+import { Disclosure, ItemEditor, ProjectEditor, QuestionActions, StageEditor, WriteButton } from './board-controls.tsx';
+import { blockingNow } from './project-board-model.ts';
 import { useOpenSteward } from './steward.tsx';
 import { ProjectTimeline } from './project-timeline.tsx';
 import { Reference } from './board-reference.tsx';
@@ -129,6 +130,8 @@ export function ProjectScreen({ params }: PluginScreenProps): ReactElement {
     const blockedSessions = p.active_sessions.filter(s => s.effective_status === 'blocked');
     const decisions = allDecisions ? p.decisions : p.decisions.slice(0, 3);
     const clearedBlockers = p.blockers.filter(b => b.status !== 'open');
+    const openBlockers = blockingNow(p);
+    const likelyHandled = p.open_blockers.filter(b => b.likely_handled_at);
     const milestones = new Map(p.milestones.map(m => [m.id, m.title]));
     const sessions = new Map(p.contributions.flatMap(c => c.session ? [[c.session.short_id, c.session] as const] : []));
     return <>
@@ -143,19 +146,25 @@ export function ProjectScreen({ params }: PluginScreenProps): ReactElement {
           <Reference address={'s:' + s.short_id} label={s.title || s.short_id} /></View>)}
         {p.pending_questions.map(q => <Card key={q.id}><Words>{q.prompt}</Words>{q.context && <Words>{q.context}</Words>}
           <Provenance actor={q.created_by} at={q.created_at} />{q.evidence.map(ref => <Reference key={ref} address={ref} />)}<QuestionActions question={q} project={p} /></Card>)}
-        {!!p.open_blockers.length && <><Words tone="heading">Open blockers · {p.open_blockers.length}</Words><ItemEditor project={p} kind="blocker" />
-          {p.open_blockers.map(b => <LedgerEntry key={b.id} entry={b} title={b.text} evidence={p.work_evidence?.['blockers:' + b.id]}>
+        {!!openBlockers.length && <><Words tone="heading">Open blockers · {openBlockers.length}</Words><ItemEditor project={p} kind="blocker" />
+          {openBlockers.map(b => <LedgerEntry key={b.id} entry={b} title={b.text} evidence={p.work_evidence?.['blockers:' + b.id]}>
             <Words tone="muted">{{ user: 'Waiting for you', external: 'External dependency', technical: 'Technical blocker' }[b.kind] ?? b.kind}</Words>
             <View style={row}><WriteButton label="Resolve blocker" run={() => operate({ op: 'clear_blocker', args: { project: p.id, id: b.id } })} />
               <ItemEditor project={p} kind="blocker" item={b} /></View>
           </LedgerEntry>)}</>}
+        {!!likelyHandled.length && <Disclosure label={'Likely handled · ' + likelyHandled.length}>{() => likelyHandled.map(b =>
+          <LedgerEntry key={b.id} entry={b} title={b.text} evidence={b.likely_handled_evidence}>
+            <Words tone="muted">{b.likely_handled_reason}</Words>
+            <View style={row}><WriteButton label="Resolve" run={() => operate({ op: 'clear_blocker', args: { project: p.id, id: b.id } })} />
+              <WriteButton label="Still blocking" run={() => operate({ op: 'restore_blocker', args: { project: p.id, id: b.id } })} /></View>
+          </LedgerEntry>)}</Disclosure>}
         <ProjectWork project={p} sessions={sessions} />
         <Words tone="heading">Decisions · {p.decisions.length}</Words><ItemEditor project={p} kind="decision" />
         {decisions.map(d => <LedgerEntry key={d.id} entry={d} title={d.text} evidence={[...d.evidence, ...(p.work_evidence?.['decisions:' + d.id] ?? [])]}>
           <ItemEditor project={p} kind="decision" item={d} /></LedgerEntry>)}
         {p.decisions.length > 3 && <Action label={allDecisions ? 'Show latest 3 decisions' : 'Show all ' + p.decisions.length + ' decisions'}
           onPress={() => showAllDecisions(!allDecisions)} />}
-        {!p.open_blockers.length && <ItemEditor project={p} kind="blocker" />}
+        {!openBlockers.length && <ItemEditor project={p} kind="blocker" />}
         {!!clearedBlockers.length && <Action label={(showCleared ? 'Hide' : 'Show') + ' cleared blockers · ' + clearedBlockers.length}
           onPress={() => setShowCleared(!showCleared)} />}
         {showCleared && clearedBlockers.map(b => <LedgerEntry key={b.id} entry={b} title={b.text} status={b.status} evidence={p.work_evidence?.['blockers:' + b.id]}>
@@ -248,6 +257,6 @@ export function WorkspacePanel({ workspaceId, host }: PluginWorkspacePanelProps)
     {p.current_milestone && <Words>Current milestone · {p.current_milestone.title}</Words>}
     <Action label="Open project" onPress={() => openScreen({ screenId: 'project', params: { id: p.id } })} />
     <Words tone="heading">Open tasks · {p.open_todos.length}</Words>{p.open_todos.map(t => <LedgerEntry key={t.id} entry={t} title={t.title} status={t.status} />)}
-    <Words tone="heading">Blockers · {p.open_blockers.length}</Words>{p.open_blockers.map(b => <LedgerEntry key={b.id} entry={b} title={b.text} />)}
+    <Words tone="heading">Blockers · {blockingNow(p).length}</Words>{blockingNow(p).map(b => <LedgerEntry key={b.id} entry={b} title={b.text} />)}
   </View>) : <Words>No projects are linked to this workspace yet.</Words>}</Read></Page>;
 }

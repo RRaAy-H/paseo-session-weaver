@@ -11,7 +11,7 @@ import { pickProjectReview, reviewDigestDependency, reviewFailure, runProjectRev
 import type { ProjectReview } from './project-review.ts';
 import { markStageReviewed, pickRestageBatch, runRestage } from './restage.ts';
 import { llmDecider, pickTriage, runTriage } from './decider.ts';
-import { pickBlockerReview, requestBlockerReviews, runBlockerReview } from './blocker-review.ts';
+import { pickBlockerReview, requestBlockerReviews, retireBlockers, runBlockerReview } from './blocker-review.ts';
 import type { Decider } from './decider.ts';
 import type { SchedulerStatus } from './status.ts';
 
@@ -36,6 +36,8 @@ export const CURATE_BATCH = 8;
 /** First pause after a pausing failure (and first curate-only wait after a curate failure); doubles each time. */
 export const BACKOFF_START_MS = 60000;
 export const BACKOFF_MAX_MS = 1800000;
+/** Blockers go stale over days, and finding them reads digests: once an hour is often enough, every tick too much. */
+export const RETIRE_EVERY_MS = 3600000;
 /** Consecutive failures after which a session cools down, or a curate batch is given up. */
 export const MAX_SESSION_FAILURES = 3;
 export const SESSION_COOLDOWN_MS = 3600000;
@@ -131,6 +133,8 @@ export class Scheduler {
   /** After a failed blocker review, none is tried before this. */
   private blockerWaitUntil: number | null = null;
   private restageWaitUntil: number | null = null;
+  /** No blocker is retired by age before this; see `RETIRE_EVERY_MS`. */
+  private retireWaitUntil = 0;
   /** The session the last backfill window came from; the next one starts after it. */
   private backfillCursor: string | null = null;
   /** See `STATUS_CACHE_MS`. */
@@ -299,6 +303,11 @@ export class Scheduler {
 
   private async step(): Promise<TickResult> {
     const now = this.deps.now().getTime();
+    // Before the pause check: retiring by age calls no model, so a paused model must not stop it.
+    if (now >= this.retireWaitUntil) {
+      this.retireWaitUntil = now + RETIRE_EVERY_MS;
+      retireBlockers(this.db, this.deps);
+    }
     if (this.pausedUntil !== null) {
       if (now < this.pausedUntil) return 'paused';
       this.pausedUntil = null;

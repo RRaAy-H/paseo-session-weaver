@@ -83,6 +83,18 @@ test('Tasks retain exact source sessions beyond the recent history window and ex
   expect(restored.work_evidence['todos:t_old']).toEqual([address + '#1', ref]);
 });
 
+test('A blocker judged likely handled leaves the queue and reaches the project page with its reason and evidence.', async () => {
+  const deps = { now: () => center.now, newId: (prefix: string) => prefix + '_fixture' };
+  const curator = { actor: 'ai:curator' as const, reason: 'review', evidence: ['digest:7'] };
+  execute(center.db, deps, { op: 'set_blocker', args: { project: 'p_fixture', text: 'Approve scope', kind: 'user' }, ...curator });
+  const pending = async () => (await call('overview')).value.overview.pending.map((entry: { reminder_key: string | null }) => entry.reminder_key);
+  expect(await pending()).toContain('blocker:b_fixture');
+  execute(center.db, deps, { op: 'demote_blocker', args: { project: 'p_fixture', id: 'b_fixture', why: 'The user moved on' }, ...curator });
+  expect(await pending()).not.toContain('blocker:b_fixture');
+  expect((await call('project', { id: 'p_fixture' })).value.open_blockers).toMatchObject([
+    { id: 'b_fixture', status: 'open', likely_handled_at: center.now.toISOString(), likely_handled_reason: 'The user moved on', likely_handled_evidence: ['digest:7'] },
+  ]);
+});
 test('Searching returns the domain search addresses.', async () => {
   expect((await call('search', { query: 'Demo' })).value).toEqual(searchContext(center.db, 'Demo', { scope: 'all', limit: 20 }));
 });

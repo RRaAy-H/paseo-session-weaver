@@ -219,6 +219,31 @@ function clearBlocker(ctx: OpContext, args: OpArgs<'clear_blocker'>): void {
   ctx.changes.update('blockers', args.id, { status: 'cleared', cleared_at: now(ctx) });
 }
 
+/** A blocker already demoted keeps its first date: that is when its time in "likely handled" started. */
+function demoteBlocker(ctx: OpContext, args: OpArgs<'demote_blocker'>): void {
+  loadProject(ctx, args.project);
+  const row = loadItem(ctx, 'blockers', args.project, args.id);
+  if (row.status === 'cleared' || row.likely_handled_at !== null) return;
+  ctx.changes.update('blockers', args.id, {
+    likely_handled_at: now(ctx),
+    likely_handled_reason: args.why,
+    likely_handled_evidence: JSON.stringify(ctx.evidence),
+  });
+}
+
+function restoreBlocker(ctx: OpContext, args: OpArgs<'restore_blocker'>): void {
+  loadProject(ctx, args.project);
+  const row = loadItem(ctx, 'blockers', args.project, args.id);
+  if (row.likely_handled_at === null) return;
+  ctx.changes.update('blockers', args.id, {
+    likely_handled_at: null,
+    likely_handled_reason: null,
+    likely_handled_evidence: null,
+    // Only the user's "it still blocks" outlasts the evidence so far; an AI putting it back says nothing about that.
+    ...(ctx.ai ? {} : { still_blocking_at: now(ctx) }),
+  });
+}
+
 // ---- deleting ----------------------------------------------------------------------------------------------------
 
 /**
@@ -289,5 +314,7 @@ export const ITEM_HANDLERS: Partial<Record<OpName, Handler>> = {
   delete_decision: (ctx, args: OpArgs<'delete_decision'>) => deleteItem(ctx, 'decisions', args),
   set_blocker: setBlocker,
   clear_blocker: clearBlocker,
+  demote_blocker: demoteBlocker,
+  restore_blocker: restoreBlocker,
   delete_blocker: (ctx, args: OpArgs<'delete_blocker'>) => deleteItem(ctx, 'blockers', args),
 };

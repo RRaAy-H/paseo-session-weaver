@@ -7,7 +7,8 @@ import { listProjects, sessionLinks } from './read.ts';
 // Reminders: what in the user's work is waiting on them or has stalled, derived each time from what the sessions,
 // projects and repositories show now. agent-pm only reads the agents' work, so these are not questions to answer
 // here (an answer in agent-pm reaches no agent); they point the user back to where the work is, and they go away by
-// themselves when the work moves on: a blocker the review finds resolved, a session no longer waiting, a pushed branch.
+// themselves when the work moves on: a blocker the review finds resolved or likely handled, a session no longer waiting,
+// a pushed branch.
 //
 // The user can only put one off: until a time ("later"), or until it changes ("not again", by its fingerprint).
 
@@ -52,7 +53,8 @@ export function listReminders(db: DatabaseSync, now: Date, sources?: ReminderSou
 
   for (const c of cards) {
     for (const b of c.open_blockers) {
-      if (b.kind === 'technical') continue; // the agents' to solve
+      // Technical ones are the agents' to solve; one judged likely handled waits on the project page, not in the queue.
+      if (b.kind === 'technical' || b.likely_handled_at !== null) continue;
       out.push({
         key: `blocker:${b.id}`,
         category: b.kind === 'user' ? 'waiting_you' : 'waiting_external',

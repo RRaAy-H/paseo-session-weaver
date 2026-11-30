@@ -638,6 +638,46 @@ test('clearing an already cleared blocker changes nothing and writes no event', 
   expect(row(t.db, 'blockers', b).cleared_at).toBe(clearedAt);
 });
 
+test('demote_blocker leaves the blocker open and records when, why and on what evidence; a second demotion keeps the first', () => {
+  const p = userProject();
+  const b = t.user('set_blocker', { project: p, text: 'x', kind: 'user' }).id;
+  t.setNow('2026-10-30T09:00:00.000Z');
+  expect(t.ai('demote_blocker', { project: p, id: b, why: '用户已经接着往下做' }, { evidence: ['digest:7'] })).toMatchObject({ status: 'applied' });
+  const demoted = { status: 'open', likely_handled_at: '2026-10-30T09:00:00.000Z', likely_handled_reason: '用户已经接着往下做', likely_handled_evidence: '["digest:7"]' };
+  expect(row(t.db, 'blockers', b)).toMatchObject(demoted);
+  expect(lastEvent(t.db)).toMatchObject({ op: 'demote_blocker', project_id: p, actor: 'ai:curator' });
+  t.setNow('2026-11-01T00:00:00.000Z');
+  expect(t.ai('demote_blocker', { project: p, id: b, why: '又一次' }, { evidence: ['digest:8'] })).toMatchObject({ status: 'applied', event_id: null });
+  expect(row(t.db, 'blockers', b)).toMatchObject(demoted);
+});
+
+test('restore_blocker puts a demoted blocker back; only the user’s restore records that it still blocks', () => {
+  const p = userProject();
+  const b = t.user('set_blocker', { project: p, text: 'x', kind: 'user' }).id;
+  const open = { status: 'open', likely_handled_at: null, likely_handled_reason: null, likely_handled_evidence: null };
+  expect(t.user('restore_blocker', { project: p, id: b })).toMatchObject({ status: 'applied', event_id: null });
+  t.ai('demote_blocker', { project: p, id: b, why: 'r' });
+  t.ai('restore_blocker', { project: p, id: b });
+  expect(row(t.db, 'blockers', b)).toMatchObject({ ...open, still_blocking_at: null });
+  t.ai('demote_blocker', { project: p, id: b, why: 'r' });
+  t.setNow('2026-10-30T09:00:00.000Z');
+  expect(t.user('restore_blocker', { project: p, id: b })).toMatchObject({ status: 'applied' });
+  expect(row(t.db, 'blockers', b)).toMatchObject({ ...open, still_blocking_at: '2026-10-30T09:00:00.000Z' });
+});
+
+test('reverting an AI’s demotion puts the blocker back and counts as the user saying it still blocks; a restore can be reverted too', () => {
+  const p = userProject();
+  const b = t.user('set_blocker', { project: p, text: 'x', kind: 'user' }).id;
+  const demotion = t.ai('demote_blocker', { project: p, id: b, why: 'r' }).event_id;
+  expect(t.user('revert_event', { event_id: demotion })).toMatchObject({ status: 'applied' });
+  expect(row(t.db, 'blockers', b)).toMatchObject({ status: 'open', likely_handled_at: null, likely_handled_reason: null, still_blocking_at: NOW });
+  t.ai('demote_blocker', { project: p, id: b, why: 'again' });
+  t.setNow('2026-10-30T09:00:00.000Z');
+  const restore = t.user('restore_blocker', { project: p, id: b }).event_id;
+  expect(t.user('revert_event', { event_id: restore })).toMatchObject({ status: 'applied' });
+  expect(row(t.db, 'blockers', b)).toMatchObject({ likely_handled_at: NOW, likely_handled_reason: 'again', still_blocking_at: NOW });
+});
+
 test('a deleted blocker cannot be cleared; user delete of a blocker is a veto', () => {
   const p = userProject();
   const b = t.ai('set_blocker', { project: p, text: 'x' }).id;

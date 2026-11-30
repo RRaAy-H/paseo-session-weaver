@@ -174,7 +174,7 @@ const WRITE_OPS = [
   },
   {
     op: 'set_blocker',
-    description: '新增阻塞（text、kind: user/external/technical），或带 id 修改已有阻塞。阻塞只记真正卡住项目推进、且对话结束时仍未解决的事；进度说明、待验证事项、要修的 bug 记成 todo。kind=user 用于 session 在等用户回复、拍板或动手的事（会作为提醒显示给用户），text 写清等的是什么。先看项目已有的阻塞，不重复记录。',
+    description: '新增阻塞（text、kind: user/external/technical），或带 id 修改已有阻塞。阻塞只记真正卡住项目推进、且对话结束时仍未解决的事；进度说明、待验证事项、要修的 bug 记成 todo。kind=user 只用于 agent 确实停了下来、在等一个只有用户能给的具体回复、批准或操作（会作为提醒显示给用户），text 写清等的是什么；session 之后接着往下做了的，是待定问题或 todo，不是阻塞。先看项目已有的阻塞（标着"可能已处理"的也算），不重复记录。',
   },
   {
     op: 'clear_blocker',
@@ -274,7 +274,7 @@ const ASK_INPUT = {
 
 const ASK_DESCRIPTION = [
   '就看板本身的事向用户提一个必须由用户拍板的问题（why_user=user_authority），例如两个项目是否其实是同一个、项目阶段、用户锁定的内容。',
-  'agent-pm 只读 agent 的工作，在这里的回答到不了 agent：session 里的工作问题（指示冲突、风险、缺少信息、等用户回复或动手）不要问，用 set_blocker kind=user 记下，它会作为提醒显示给用户，并随进展自动消失。',
+  'agent-pm 只读 agent 的工作，在这里的回答到不了 agent：session 里的工作问题（指示冲突、风险、缺少信息、等用户回复或动手）不要问：agent 确实停下来等用户的，用 set_blocker kind=user 记下，它会作为提醒显示给用户，并随进展自动消失；session 接着往下做了的，记成 todo。',
   'session 属于哪个项目、要不要新建项目由你自己决定，不要问（这类问题会被拒绝）。',
   'context 用一两句说清发生了什么；prompt 只写问题本身，一句话。能问是/否就用 kind=confirm（给一个 option，系统自动加"拒绝"）；',
   '多选用 kind=choice，最多 4 个 options，每个写 detail 说明选它会怎样；只有缺事实时才用 kind=text（要 text_arg，用户的输入填进去）。',

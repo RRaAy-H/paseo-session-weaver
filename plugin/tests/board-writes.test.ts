@@ -128,6 +128,19 @@ test.each([
   expect(await plugin.rpc('operate', { op, args })).toEqual({ status: 'rejected', code: expected.error, message: expected.message });
   expect(plugin.records()).toEqual(before);
 });
+test('The page can confirm a likely handled blocker or say it still blocks; demoting one is not the user’s to do.', async () => {
+  const { db, deps, rpc } = plugin;
+  const state = () => db.prepare('SELECT status, likely_handled_at, still_blocking_at FROM blockers WHERE id = ?').get('b_1');
+  const demote = () => execute(db, deps, { actor: 'ai:curator', op: 'demote_blocker', args: { project, id: 'b_1', why: 'The user moved on' }, reason: 'review', evidence: ['digest:7'] });
+  const now = deps.now().toISOString();
+  demote();
+  expect(await rpc('operate', { op: 'restore_blocker', args: { project, id: 'b_1' } })).toMatchObject({ status: 'applied' });
+  expect(state()).toEqual({ status: 'open', likely_handled_at: null, still_blocking_at: now });
+  demote();
+  expect(await rpc('operate', { op: 'clear_blocker', args: { project, id: 'b_1' } })).toMatchObject({ status: 'applied', id: 'b_1' });
+  expect(state()).toMatchObject({ status: 'cleared' });
+  await expect(rpc('operate', { op: 'demote_blocker', args: { project, id: 'b_1', why: 'x' } })).rejects.toThrow();
+});
 test('The MCP change summary names the project before its callable ID.', async () => {
   execute(plugin.db, plugin.deps, { actor: 'user', op: 'update_project', args: { project, fields: { title: 'Current title' } } });
   const overview = contextTools(plugin.db, plugin.deps, 'fixture').find(tool => tool.name === 'pm_overview')!;

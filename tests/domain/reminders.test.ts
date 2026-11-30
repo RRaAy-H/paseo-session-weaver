@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import { readOverview } from '../../src/context/read.ts';
+import { getProject } from '../../src/domain/read.ts';
 import { listReminders, snoozeReminder } from '../../src/domain/reminders.ts';
 import { setup } from './helpers.ts';
 import type { Setup } from './helpers.ts';
@@ -31,6 +33,18 @@ test('blockers waiting on the user or the world are reminders; technical ones ar
   // Resolved by the review (or the user): gone.
   t.ai('clear_blocker', { project: p, id: you });
   expect(keys()).toEqual([['waiting_external', `blocker:${ext}`]]);
+});
+
+test('a blocker judged likely handled leaves the reminders but stays on its project, and returns when it is put back', () => {
+  const b = t.ai('set_blocker', { project: p, text: '等你试听成片', kind: 'user' }).id;
+  t.ai('demote_blocker', { project: p, id: b, why: '用户已经接着做后面的剪辑' }, { evidence: ['digest:7'] });
+  expect(keys()).toEqual([]);
+  expect(readOverview(t.db, t.deps.now(), 'reader').pending).toEqual([]);
+  expect(getProject(t.db, t.deps.now(), p)!.open_blockers).toMatchObject([
+    { id: b, status: 'open', likely_handled_at: NOW, likely_handled_reason: '用户已经接着做后面的剪辑', likely_handled_evidence: ['digest:7'] },
+  ]);
+  t.user('restore_blocker', { project: p, id: b });
+  expect(keys()).toEqual([['waiting_you', `blocker:${b}`]]);
 });
 
 test('an agent waiting for the user is a reminder only while it waits', () => {

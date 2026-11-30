@@ -88,6 +88,10 @@ export const OP_SCHEMAS = {
   delete_decision: ProjectItem,
   delete_blocker: ProjectItem,
   clear_blocker: ProjectItem,
+  /** Takes an open blocker out of the user's queue as "likely handled", without clearing it; `why` is one sentence. */
+  demote_blocker: z.object({ project: Id, id: Id, why: text(400) }).strict(),
+  /** Puts a "likely handled" blocker back in the queue; from the user it also means "it still blocks". */
+  restore_blocker: ProjectItem,
   link_session: z
     .object({
       session: Id,

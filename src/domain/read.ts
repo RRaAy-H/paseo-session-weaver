@@ -63,6 +63,12 @@ export type BlockerRow = CheckedItem & {
   kind: 'user' | 'external' | 'technical';
   status: 'open' | 'cleared';
   cleared_at: string | null;
+  /** Set while it is "likely handled": still open, but out of the user's queue (see understand/blocker-review.ts). */
+  likely_handled_at: string | null;
+  likely_handled_reason: string | null;
+  likely_handled_evidence: string[];
+  /** When the user last said it still blocks. */
+  still_blocking_at: string | null;
   created_by: string;
   created_at: string;
 };
@@ -294,11 +300,15 @@ function loadDecisions(db: DatabaseSync, projectId: string): DecisionRow[] {
 function loadBlockers(db: DatabaseSync, projectId: string): BlockerRow[] {
   const rows = db
     .prepare(
-      `SELECT id, project_id, text, kind, status, cleared_at, created_by, created_at, checked_at, checked_ref
+      `SELECT id, project_id, text, kind, status, cleared_at, likely_handled_at, likely_handled_reason, likely_handled_evidence,
+              still_blocking_at, created_by, created_at, checked_at, checked_ref
        FROM blockers WHERE project_id = ? AND deleted_at IS NULL ORDER BY created_at, rowid`,
     )
     .all(projectId);
-  return asRows<BlockerRow>(rows).map((r) => ({ ...r }));
+  return asRows<Omit<BlockerRow, 'likely_handled_evidence'> & { likely_handled_evidence: string | null }>(rows).map((r) => ({
+    ...r,
+    likely_handled_evidence: jsonArray<string>(r.likely_handled_evidence),
+  }));
 }
 
 /** Live links, most recently worked on first, those without an end time last. */

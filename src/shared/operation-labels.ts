@@ -18,6 +18,8 @@ export const OP_LABEL: Record<string, string> = {
   delete_decision: '删除决策',
   delete_blocker: '删除阻塞',
   clear_blocker: '解除阻塞',
+  demote_blocker: '标为可能已处理',
+  restore_blocker: '改回仍在阻塞',
   link_session: '关联 session',
   unlink_session: '取消关联',
   ignore_session: '不追踪 session',
@@ -142,6 +144,8 @@ export function describeOption(o: QuestionOptionView, names: ReadonlyMap<string,
     case 'delete_milestone': case 'delete_todo': case 'delete_blocker': case 'delete_decision':
       sentence = scope + '删除' + name({ delete_milestone: 'milestones', delete_todo: 'todos', delete_blocker: 'blockers', delete_decision: 'decisions' }[o.op], a.id); break;
     case 'clear_blocker': sentence = a.id ? '解除阻塞：' + name('blockers', a.id) : '解除阻塞'; break;
+    case 'demote_blocker': sentence = '把' + name('blockers', a.id) + '标为可能已处理'; break;
+    case 'restore_blocker': sentence = '把' + name('blockers', a.id) + '改回仍在阻塞'; break;
     case 'unlock_field': sentence = '解锁' + name(String(a.table), a.id) + '的' + labelFor(fields, a.field, '字段'); break;
     case 'link_session': {
       sentence = '把' + name('sessions', a.session) + '关联到' + project + (a.milestone_id ? '的里程碑' + name('milestones', a.milestone_id) : '');

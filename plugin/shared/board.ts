@@ -13,7 +13,8 @@ const address = z.object({ address: string.min(1) });
 const agent = z.object({ agentId: string, serverId: string });
 const checked = { created_at: string, created_by: string, checked_at: optionalText.optional(), checked_ref: optionalText.optional() };
 const task = z.looseObject({ locks: strings, position: number.optional(), priority: optionalText.optional(), ...checked, id: string, title: string, status: string, milestone_id: optionalText.optional() });
-const blocker = z.looseObject({ ...checked, id: string, text: string, status: string, kind: string });
+const blocker = z.looseObject({ ...checked, id: string, text: string, status: string, kind: string,
+  likely_handled_at: optionalText.optional(), likely_handled_reason: optionalText.optional(), likely_handled_evidence: strings.optional() });
 const sessionTag = z.looseObject({ short_id: string, title: string, machine: string, effective_status: string });
 const question = z.looseObject({ kind: z.enum(['text', 'confirm', 'choice']), recommended: number.nullable(), recommend_reason: optionalText,
   options: z.looseObject({ label: string, has_op: z.boolean(), text_arg: string.optional(), op: z.object(OP_SCHEMAS).keyof().nullable(), args: z.record(string, z.unknown()).nullable(), detail: string.optional() }).array(), id: string, prompt: string, context: optionalText, created_at: string, created_by: string, evidence: strings });
