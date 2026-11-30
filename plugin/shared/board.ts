@@ -59,6 +59,7 @@ export const boardOverview = read('overview', z.object({ markRead: z.boolean().o
   at: string, machines: z.object({ id: string, machine: string, state: string, last_sync: optionalText }).array(),
   excluded: number, usage: z.object({ used: number, limit: number, oldest: optionalText, blocked: z.boolean() }).nullable(),
 }));
+export const boardCitationLabels = read('citation.labels', z.object({ refs: z.array(string).max(80) }), z.record(string, string));
 export const boardProjects = read('projects', empty, project.array());
 export const boardProject = read('project', z.object({ id: string.min(1) }), detail.nullable());
 export const boardSearch = read('search', z.object({ query: string }), z.looseObject({ ref: string, source_ref: string.optional(), kind: string, project_id: optionalText, ts: optionalText, snippet: string }).array());

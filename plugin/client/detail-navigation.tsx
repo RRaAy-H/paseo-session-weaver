@@ -20,8 +20,8 @@ type Route = { screenId: keyof typeof details; params: PluginScreenProps['params
 
 // Keep the entry surface and each preceding detail mounted so Back returns to
 // the same filters, conversation, expanded inbox item and scroll position.
-export function DetailNavigation({ children, origin, returnTo, stewardRequest, projectId, projectTitle }: {
-  children: ReactNode; origin: string; returnTo?: 'board' | 'catalog'; stewardRequest?: string; projectId?: string; projectTitle?: string;
+export function DetailNavigation({ children, origin, returnTo, returnAgent, stewardRequest, projectId, projectTitle }: {
+  children: ReactNode; origin: string; returnTo?: 'board' | 'catalog'; returnAgent?: string; stewardRequest?: string; projectId?: string; projectTitle?: string;
 }) {
   const surface = useBoard();
   const { colors } = surface.theme;
@@ -40,6 +40,7 @@ export function DetailNavigation({ children, origin, returnTo, stewardRequest, p
   };
   const back = () => {
     if (stack.length) setStack(prior => prior.slice(0, -1));
+    else if (returnAgent && surface.navigation) surface.navigation.openAgent({ agentId: returnAgent, serverId: surface.host.id });
     else if (returnTo === 'catalog') surface.openSettings('collection');
     else surface.openScreen({ screenId: 'board' });
   };
@@ -55,7 +56,7 @@ export function DetailNavigation({ children, origin, returnTo, stewardRequest, p
   return <StewardThreads><BoardNavigationProvider openScreen={navigate}>
     <View style={{ flex: 1, minHeight: 0, minWidth: 0, display: stack.length ? 'none' : 'flex' }}>
       <StewardHost active={!stack.length} openSource={openSource} request={stewardRequest} projectId={projectId} projectTitle={projectTitle}>
-        {returnTo && backBar(returnTo === 'catalog' ? 'Plugin details' : 'Task Manager')}
+        {returnTo && backBar(returnAgent && surface.navigation ? 'Steward conversation' : returnTo === 'catalog' ? 'Plugin details' : 'Task Manager')}
         {children}
       </StewardHost>
     </View>

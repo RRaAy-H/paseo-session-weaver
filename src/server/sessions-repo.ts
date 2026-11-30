@@ -211,7 +211,7 @@ export function applySnapshot(db: DatabaseSync, push: SnapshotPush, now: Date): 
 }
 
 /** How many `merged_into` links `mergeTarget` follows. */
-const MAX_MERGE_HOPS = 5;
+export const MAX_MERGE_HOPS = 5;
 
 /**
  * The key a session is known by now: follows `merged_into` (a pending key whose session got its native id) at most 5

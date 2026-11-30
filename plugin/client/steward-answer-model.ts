@@ -1,0 +1,172 @@
+import { boardAddressRoute } from './board-address.ts';
+import { stewardCitations, type Citation } from './steward-citations.ts';
+
+type Span = { text: string; citation?: Citation; style?: 'strong' | 'code' };
+export type Inline = Span[];
+export type AnswerBlock =
+  | { kind: 'heading'; depth: number; text: Inline }
+  | { kind: 'paragraph'; text: Inline }
+  | { kind: 'list'; marker: string; indent: number; text: Inline }
+  | { kind: 'code'; text: string; language: string }
+  | { kind: 'divider' }
+  | { kind: 'table'; headers: Inline[]; rows: Inline[][] }
+  | { kind: 'flow'; steps: Citation[] }
+  | { kind: 'chart'; bars: { source: Citation; count: number }[] };
+
+export function rawCitation(part: Citation): boolean {
+  return part.text === part.address || (part.text.startsWith('#') && part.address === 'event:' + part.text.slice(1));
+}
+
+function inline(text: string, record: (citation: Citation) => void): Inline {
+  const spans: Inline = [];
+  const append = (source: string, style?: Span['style']) => {
+    for (const part of stewardCitations(source)) {
+      if (typeof part === 'string') spans.push({ text: part, style });
+      else {
+        record(part);
+        spans.push({ text: part.text, citation: part, style });
+      }
+    }
+  };
+  // Keep link destinations and external URLs whole even when their labels or paths contain markup.
+  const emphasis = /!?\[[^\]\n]*\]\([^()\s]+\)|https?:\/\/[^\s<>)]+|`([^`\n]+)`|\*\*([^\n]+?)\*\*/g;
+  let end = 0;
+  for (const match of text.matchAll(emphasis)) {
+    append(text.slice(end, match.index));
+    if (match[1] !== undefined) {
+      const part = stewardCitations(match[0])[0];
+      if (typeof part === 'object') {
+        record(part);
+        spans.push({ text: part.text, citation: part });
+      } else spans.push({ text: match[1], style: 'code' });
+    } else append(match[2] ?? match[0], match[2] === undefined ? undefined : 'strong');
+    end = match.index + match[0].length;
+  }
+  append(text.slice(end));
+  return spans;
+}
+
+function linkedStep(text: string): Citation | undefined {
+  const match = /^\[([^\]\n]+)\]\(([^()\s]+)\)$/.exec(text.trim());
+  const route = match && boardAddressRoute(match[2]);
+  if (match && route) return { text: match[1], address: match[2], route };
+}
+
+function visual(line: string): Extract<AnswerBlock, { kind: 'flow' | 'chart' }> | undefined {
+  const flow = /^\s*(?:Flow|流程)\s*[:：]\s*(.+)$/i.exec(line);
+  if (flow) {
+    const steps: Citation[] = [];
+    for (const text of flow[1].split('→')) {
+      const step = linkedStep(text);
+      if (!step) return;
+      steps.push(step);
+    }
+    if (steps.length >= 2) return { kind: 'flow', steps };
+  }
+  const chart = /^\s*(?:Chart|图表)\s*[:：]\s*(.+)$/i.exec(line);
+  if (chart) {
+    const bars: { source: Citation; count: number }[] = [];
+    for (const entry of chart[1].split('|')) {
+      const pair = /^(.+?)\s*=\s*(0|[1-9]\d*)\s*$/.exec(entry);
+      const source = pair && linkedStep(pair[1]);
+      if (!source || !Number.isSafeInteger(Number(pair[2]))) return;
+      bars.push({ source, count: Number(pair[2]) });
+    }
+    if (bars.length >= 2) return { kind: 'chart', bars };
+  }
+}
+
+// Embedded and escaped pipes are cell contents. Keep surplus cells as well as short rows.
+function tableCells(line: string): string[] | undefined {
+  if (!line.includes('|')) return;
+  const content = line.trim();
+  const cells: string[] = [];
+  let cell = '';
+  let code = '';
+  for (const match of content.matchAll(/\\.|`+|\||[^\\`|]+|\\/g)) {
+    const token = match[0];
+    if (token === '|' && !code) {
+      cells.push(cell.trim());
+      cell = '';
+    } else {
+      if (token.startsWith('`')) code = code === token ? '' : code || token;
+      cell += token === '\\|' ? '|' : token;
+    }
+  }
+  if (!cells.length) return;
+  cells.push(cell.trim());
+  if (content.startsWith('|')) cells.shift();
+  if (!cells.at(-1) && content.endsWith('|')) cells.pop();
+  return cells;
+}
+
+export function parseStewardAnswer(message: string) {
+  const refs = new Set<string>();
+  const raw = new Set<string>();
+  const namedLabels: Record<string, string> = {};
+  const record = (citation: Citation) => {
+    refs.add(citation.address);
+    if (rawCitation(citation)) raw.add(citation.address);
+    else namedLabels[citation.address] ??= citation.text;
+  };
+  const blocks: AnswerBlock[] = [];
+  const lines = message.split(/\r\n?|\n/);
+  let paragraph: string[] = [];
+  const flush = () => {
+    if (paragraph.length) blocks.push({ kind: 'paragraph', text: inline(paragraph.join('\n'), record) });
+    paragraph = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) { flush(); continue; }
+    const fence = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      flush();
+      const body: string[] = [];
+      const close = new RegExp('^\\s{0,3}' + fence[1][0] + '{' + fence[1].length + ',}\\s*$');
+      while (++i < lines.length && !close.test(lines[i])) body.push(lines[i]);
+      blocks.push({ kind: 'code', language: fence[2].trim(), text: body.join('\n') });
+      continue;
+    }
+    const figure = visual(line);
+    if (figure) {
+      flush();
+      if (figure.kind === 'flow') figure.steps.forEach(record);
+      else figure.bars.forEach(bar => record(bar.source));
+      blocks.push(figure);
+      continue;
+    }
+
+    const headers = tableCells(line);
+    const separator = headers && tableCells(lines[i + 1] ?? '');
+    if (headers?.length && separator?.length === headers.length && separator.every(cell => /^:?-+:?$/.test(cell))) {
+      flush();
+      i++;
+      const formatCell = (cell: string) => inline(cell.replace(/<br\s*\/?\s*>/gi, '\n'), record);
+      const table: Extract<AnswerBlock, { kind: 'table' }> = { kind: 'table', headers: headers.map(formatCell), rows: [] };
+      for (let cells; (cells = tableCells(lines[i + 1] ?? '')) && !visual(lines[i + 1]); i++) {
+        table.rows.push(cells.map(formatCell));
+      }
+      blocks.push(table);
+      continue;
+    }
+    const heading = /^\s{0,3}(#{1,6})\s+(.+)$/.exec(line);
+    if (heading) {
+      flush(); blocks.push({ kind: 'heading', depth: heading[1].length, text: inline(heading[2], record) });
+      continue;
+    }
+    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { flush(); blocks.push({ kind: 'divider' }); continue; }
+    const item = /^(\s*)([-*+]|\d+[.)])\s+(.+)$/.exec(line);
+    if (item) {
+      flush();
+      blocks.push({ kind: 'list', indent: item[1].length, marker: item[2].length === 1 ? '•' : item[2], text: inline(item[3], record) });
+      continue;
+    }
+    paragraph.push(line);
+  }
+  flush();
+  const addresses = [...raw].sort();
+  const batches: string[][] = [];
+  for (let i = 0; i < addresses.length; i += 80) batches.push(addresses.slice(i, i + 80));
+  return { blocks, batches, references: [...refs], namedLabels };
+}

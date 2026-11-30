@@ -4,11 +4,13 @@ import { DetailNavigation } from './detail-navigation.tsx';
 import { SourceScreen } from './board-source.tsx';
 import { BoardScreen, BoardSidebar, openBoard } from './board.tsx';
 import { ProjectScreen, SessionScreen, TurnScreen, WorkspacePanel } from './board-detail.tsx';
+import { stewardTimeline } from './steward-timeline.tsx';
 import { BoardSurface } from './board-ui.tsx';
 
 export default function contribute(client: PluginClientContext) {
   const links = { openScreen: client.openScreen, openSettings: client.openSettings };
   const registrations = [
+    ...stewardTimeline(client),
     client.addSettingsScreen({ id: 'collection', title: 'Task Manager', icon: 'ListTodo', Component: props =>
       <SettingsScreen {...props} embedded /> }),
     client.addSidebarHeaderItem({ id: 'board', title: 'Task Manager', Component: props =>
@@ -18,7 +20,7 @@ export default function contribute(client: PluginClientContext) {
     ...([{ id: 'project', title: 'Project', Screen: ProjectScreen }, { id: 'session', title: 'Session', Screen: SessionScreen },
       { id: 'turn', title: 'Turn', Screen: TurnScreen }, { id: 'source', title: 'Source', Screen: SourceScreen }, { id: 'settings', title: 'Settings', Screen: SettingsScreen }] as const).map(({ id, title, Screen }) =>
       client.addScreen({ id, title, Component: props => <BoardSurface surface={{ ...props, ...links }}>
-        <DetailNavigation key={JSON.stringify(props.params)} origin={title} returnTo={id === 'settings' && props.params.from === 'catalog' ? 'catalog' : 'board'}><Screen {...props} /></DetailNavigation></BoardSurface> })),
+        <DetailNavigation key={JSON.stringify(props.params)} origin={title} returnAgent={props.params.stewardAgentId} returnTo={id === 'settings' && props.params.from === 'catalog' ? 'catalog' : 'board'}><Screen {...props} /></DetailNavigation></BoardSurface> })),
     client.addScreen({ id: 'ask-steward', title: 'Ask Steward', Component: props =>
       <BoardSurface surface={{ ...props, ...links }}><BoardScreen stewardRequest="open" projectId={props.params.projectId}
         projectTitle={props.params.projectTitle} /></BoardSurface> }),

@@ -14,10 +14,11 @@ import { configuredSources } from '../../src/server/coverage.ts';
 import { searchContext } from '../../src/server/search.ts';
 import { listSessions } from '../../src/server/sessions-repo.ts';
 import {
-  boardChanges, boardDirectory, boardQuestions, boardEvidence, boardItem, boardOverview, boardProject, boardProjects, boardSearch,
+  boardChanges, boardCitationLabels, boardDirectory, boardQuestions, boardEvidence, boardItem, boardOverview, boardProject, boardProjects, boardSearch,
   boardSession, boardTurn, boardWorkspace,
 } from '../shared/board.ts';
 
+import { citationLabels } from './citation-labels.ts';
 import { readBoardSource } from './board-source.ts';
 
 type Available = { db: DatabaseSync; feed: ChangeFeed; sources: OverviewSources };
@@ -70,6 +71,7 @@ export function registerBoard(server: Pick<PluginServerContext, 'handle'>, optio
   }));
   server.handle(boardQuestions, () => read(({ db }, now) => listQuestions(db, { ...defaultDeps(), now: () => now }, { status: 'pending' })));
   server.handle(boardDirectory, () => read(({ db }, now) => listSessions(db, {}, now).map(({ key, short_id, title, machine, ignored }) => ({ key, short_id, title, machine, ignored: !!ignored }))));
+  server.handle(boardCitationLabels, ({ refs }) => read(({ db }) => citationLabels(db, refs)));
   server.handle(boardProjects, () => read(({ db }, now) => listProjects(db, now, {})));
   server.handle(boardProject, ({ id }) => read(({ db }, now) => {
     const project = getProject(db, now, id);

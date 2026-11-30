@@ -218,3 +218,40 @@ test('A digest citation retains older text points and the exact turns behind new
     kind: 'digest', digest, session: { short_id: 'abcd1234' },
   });
 });
+
+test('Citation labels resolve the exact records across mixed kinds and leave missing targets unnamed.', async () => {
+  const { db } = center;
+  db.prepare('UPDATE sessions SET title=? WHERE key=?').run('Review imports', 'claude:abcd1234');
+  const deps = { now: () => center.now, newId: (prefix: string) => prefix + '_named' };
+  execute(db, deps, { op: 'upsert_todo', args: { project: 'p_fixture', title: 'Ship the collector' }, actor: 'user' });
+  execute(db, deps, { op: 'upsert_milestone', args: { project: 'p_fixture', title: 'First release' }, actor: 'user' });
+  execute(db, deps, { op: 'set_blocker', args: { project: 'p_fixture', text: 'Waiting for approval', kind: 'user' }, actor: 'user' });
+  execute(db, deps, { op: 'record_decision', args: { project: 'p_fixture', text: 'Use SQLite' }, actor: 'user' });
+  db.prepare("INSERT INTO questions (id,prompt) VALUES ('q_named','Ready to publish?')").run();
+  const event = db.prepare("SELECT id FROM events WHERE op='upsert_todo'").get()!;
+  const chunk = db.prepare('SELECT id FROM chunks LIMIT 1').get()!;
+  const digest = db.prepare("INSERT INTO digests (session_key, json) VALUES ('claude:abcd1234','{}')").run().lastInsertRowid;
+  const expected = {
+    p_fixture: 'Demo project', t_named: 'Ship the collector', m_named: 'First release', b_named: 'Waiting for approval',
+    d_named: 'Use SQLite', q_named: 'Ready to publish?', 'question:q_named': 'Ready to publish?',
+    ['event:' + event.id]: 'Save task · Demo project', ['chunk:' + chunk.id + '#L1']: 'Review imports · Excerpt ' + chunk.id + ' · L1',
+    ['digest:' + digest]: 'Review imports · Digest ' + digest, [address]: 'Review imports',
+    [address + '#1']: 'Review imports · Turn 1', [address + '#1.1']: 'Review imports · Turn 1 · Item 1',
+  };
+  expect((await call('citation.labels', { refs: [...Object.keys(expected), address + '#2', address + '#1.2', address + '#bad',
+    't_missing', 'chunk:987654321', '__proto__', 'p_fixture'] })).value).toEqual(expected);
+  db.prepare("UPDATE projects SET deleted_at=? WHERE id='p_fixture'").run(center.now.toISOString());
+  expect((await call('citation.labels', { refs: ['p_fixture', 't_named', 'm_named', 'd_named', 'b_named'] })).value).toEqual({});
+  await expect(call('citation.labels', { refs: Array(81).fill(address) })).rejects.toThrow();
+});
+
+test('Citation names follow merged session keys and omit ambiguous prefixes.', async () => {
+  const { db } = center;
+  db.prepare('UPDATE sessions SET title=? WHERE key=?').run('After migration', 'claude:abcd1234');
+  db.prepare("INSERT INTO sessions(key,title,merged_into) VALUES ('pending:mac:old-alias','Old title','claude:abcd1234')").run();
+  db.prepare("INSERT INTO sessions(key,title) VALUES ('codex:abcd1234-other','Other session')").run();
+  const digest = db.prepare("INSERT INTO digests (session_key,json) VALUES ('pending:mac:old-alias','{}')").run().lastInsertRowid;
+  expect((await call('citation.labels', { refs: [address, address + '#1', 's:old-alias#1.1', 'digest:' + digest] })).value).toEqual({
+    's:old-alias#1.1': 'After migration · Turn 1 · Item 1', ['digest:' + digest]: 'After migration · Digest ' + digest,
+  });
+});

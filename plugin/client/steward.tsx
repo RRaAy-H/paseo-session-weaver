@@ -7,7 +7,7 @@ import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, Tex
 
 import { askSteward } from '../shared/models.ts';
 import { Action, BoardNavigationProvider, row, useBoard, Words } from './board-ui.tsx';
-import { stewardCitations } from './steward-citations.ts';
+import { StewardAnswer } from './steward-answer.tsx';
 
 type Scope = { projectId?: string; projectTitle?: string };
 type Agent = RpcOutput<typeof askSteward>;
@@ -49,19 +49,10 @@ export function StewardHost({ children, request, projectId, projectTitle, active
   </OpenSteward.Provider>;
 }
 
-function StewardAnswer({ text }: { text: string }) {
-  const { openScreen, theme: { colors } } = useBoard();
-  return <Words>{stewardCitations(text).map((part, index) => typeof part === 'string' ? part :
-    <Text key={index} accessibilityRole="link" accessibilityLabel={part.text} accessibilityHint={part.address}
-      style={{ color: colors.accent, textDecorationLine: 'underline' }} onPress={() => openScreen(part.route)}>
-      {part.text}
-    </Text>)}</Words>;
-}
-
 function StewardPane({ active, scope, split, conversation, update, close }: {
   active: boolean; scope: Scope; split: boolean; conversation: Conversation; update(patch: Partial<Conversation>): void; close(): void;
 }) {
-  const { theme: { colors }, navigation } = useBoard();
+  const { theme: { colors }, navigation, openScreen } = useBoard();
   const api = usePaseo();
   const create = useRpc(askSteward);
   const cache = useQueryClient();
@@ -175,7 +166,7 @@ function StewardPane({ active, scope, split, conversation, update, close }: {
           {timeline.data?.older && <Words tone="muted">Showing recent messages.</Words>}
           {timeline.data?.messages.map(message => <View key={message.seq} style={{ gap: 4 }}>
             <Words tone={message.role === 'Error' ? 'warning' : 'muted'}>{message.role}</Words>
-            {message.role === 'Steward' ? <StewardAnswer text={message.text} /> : <Words>{message.text}</Words>}
+            {message.role === 'Steward' ? <StewardAnswer text={message.text} openScreen={openScreen} /> : <Words>{message.text}</Words>}
           </View>)}
           {timeline.isError ? <><Words tone="warning">{timeline.error.message}</Words><Action label="Retry" onPress={() => void timeline.refetch()} /></>
             : timeline.data?.permissions ? <Words tone="warning">Open the conversation to review the permission request.</Words>

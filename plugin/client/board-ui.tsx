@@ -13,6 +13,8 @@ import { boardAddressRoute } from './board-address.ts';
 type BoardNavigation = Pick<PluginClientContext, 'openScreen' | 'openSettings'>;
 type Surface = PluginHostProps & BoardNavigation & Pick<PluginSurfaceProps, 'navigation'>;
 const BoardContext = createContext<Surface | null>(null);
+// Native timeline rows share the host query cache and do not each need a board-wide subscription.
+export const BoardProvider = BoardContext.Provider;
 export const useBoard = (): Surface => useContext(BoardContext)!;
 
 export function BoardNavigationProvider({ openScreen, children }: Pick<BoardNavigation, 'openScreen'> & { children: ReactNode }) {
@@ -22,10 +24,10 @@ export function BoardNavigationProvider({ openScreen, children }: Pick<BoardNavi
 }
 
 const affected: Record<Exclude<SubscriptionEvent<typeof boardChanges>, 'ready'>, readonly string[]> = {
-  events: ['evidence', 'overview', 'projects', 'project', 'workspace', 'search', 'session', 'questions', 'merge.read'],
-  sessions: ['overview', 'projects', 'project', 'workspace', 'session', 'turn', 'item', 'search', 'evidence', 'merge.read', 'directory'],
-  questions: ['evidence', 'overview', 'projects', 'project', 'workspace', 'questions'],
-  status: ['merge.read', 'overview', 'session', 'turn', 'item', 'search', 'evidence'],
+  events: ['citation.labels', 'evidence', 'overview', 'projects', 'project', 'workspace', 'search', 'session', 'questions', 'merge.read'],
+  sessions: ['citation.labels', 'overview', 'projects', 'project', 'workspace', 'session', 'turn', 'item', 'search', 'evidence', 'merge.read', 'directory'],
+  questions: ['citation.labels', 'evidence', 'overview', 'projects', 'project', 'workspace', 'questions'],
+  status: ['citation.labels', 'merge.read', 'overview', 'session', 'turn', 'item', 'search', 'evidence'],
 };
 export function BoardSurface({ surface, children }: { surface: Surface; children: ReactNode }): ReactElement {
   const cache = useQueryClient();

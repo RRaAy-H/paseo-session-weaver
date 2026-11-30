@@ -63,6 +63,8 @@ test('Only the first opening consumes the steward cursor and appends a dated sna
   const next = await openSteward({ ...request, reason: 'resume' }, board);
   expect(next?.appendSystemPrompt?.join('\n')).not.toContain('Portfolio snapshot at');
   expect(next?.appendSystemPrompt?.join('\n')).toContain('[a descriptive label](address)');
+  expect(next?.appendSystemPrompt?.join('\n')).toContain('Flow: [step label](address)');
+  expect(next?.appendSystemPrompt?.join('\n')).toContain('Chart: [label](address) = 3');
   expect(center.db.prepare("SELECT * FROM reader_cursors WHERE reader='steward'").get()).toEqual(before);
 });
 test.each(['create', 'resume', 'refresh'] as const)('A %s opening attaches exactly the ten board tools.', async reason => {
