@@ -1,0 +1,29 @@
+import { ContextAddressError, parseAddress, parseChapterAddress } from '../../../src/context/address.ts';
+
+/** The base's screens. The old board keeps `board`, `project`, `session`, `turn` and `source` until it is retired. */
+export const SCREENS = { home: 'base-home', review: 'base-review', project: 'base-project', record: 'base-record' } as const;
+
+type Route<Screen extends keyof typeof SCREENS> = { screenId: (typeof SCREENS)[Screen]; params: Record<string, string> };
+
+/** A project's page; `null` is the page of the sessions linked to no project, which has only the Sessions card. */
+export function projectRoute(id: string | null): Route<'project'> {
+  return { screenId: SCREENS.project, params: id === null ? {} : { id } };
+}
+
+/**
+ * Where an evidence address opens: the record viewer, for everything `base.record` reads (a turn, one item of a turn,
+ * a chapter, `chunk:`, `digest:`, `event:`, `question:`). `undefined` for anything else, a bare session address
+ * included: a session is opened in Paseo or as its map, not as a record.
+ */
+export function recordRoute(address: string): Route<'record'> | undefined {
+  const route = { screenId: SCREENS.record, params: { address } };
+  if (parseChapterAddress(address) !== null || /^(?:event|question|chunk|digest):\S/.test(address)) return route;
+  if (!address.startsWith('s:')) return undefined;
+  try {
+    return parseAddress(address).kind === 'session' ? undefined : route;
+  } catch (error) {
+    // A model may cite an address that was never valid; it is shown as text, not as a link.
+    if (error instanceof ContextAddressError) return undefined;
+    throw error;
+  }
+}

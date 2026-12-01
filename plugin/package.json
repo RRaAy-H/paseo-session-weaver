@@ -11,7 +11,9 @@
     "build": "node server/build.mjs",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json",
     "test": "vitest run",
-    "test:compat": "vitest run --config tests/compat.config.ts"
+    "test:compat": "vitest run --config tests/compat.config.ts",
+    "preview": "vite --config preview/vite.config.ts",
+    "preview:shoot": "node preview/shoot.ts"
   },
   "dependencies": {
     "@getpaseo/client": "0.17.3",
@@ -24,9 +26,14 @@
     "@tanstack/react-query": "^5.108.4",
     "@types/node": "26.6.6",
     "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
     "@types/semver": "^7.8.0",
+    "lucide-react": "1.85.0",
+    "playwright": "1.65.1",
     "react": "19.3.1",
+    "react-dom": "19.3.1",
     "react-native": "0.81.5",
+    "react-native-web": "0.21.4",
     "typescript": "7.0.2",
     "vitest": "5.0.5",
     "zod": "4.6.7"

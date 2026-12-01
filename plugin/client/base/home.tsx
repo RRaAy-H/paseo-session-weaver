@@ -1,0 +1,220 @@
+import type { RpcOutput } from '@getpaseo/plugin';
+import type { PluginSidebarItemProps } from '@getpaseo/plugin/client';
+import { SidebarRow } from '@getpaseo/plugin/client/ui';
+import { useState, type ReactElement, type ReactNode } from 'react';
+import { Pressable, Text, TextInput, View } from 'react-native';
+
+import { TEMPLATE_IDS, TEMPLATES, type TemplateId } from '../../../src/domain/modules/templates.ts';
+import { PRIORITIES, type Priority } from '../../../src/shared/vocab.ts';
+import { baseAreas, baseHome } from '../../shared/base.ts';
+import { useOpenSteward } from '../steward.tsx';
+
+import { projectRoute, SCREENS } from './address.ts';
+import { useBase, useBaseQuery, useBoardOperate, useNow } from './data.ts';
+import { ago } from './layout.ts';
+import {
+  AlignedRow, Box, BoxRow, Button, CountChip, HEALTH_LABELS, HealthBar, Loaded, Screen, SectionHeader, Segments, SESSION_STATE_LABELS, SESSION_STATES, SessionMark, SessionMarks,
+  Spacer, TemplateLabel, Txt, useLayout, type Column, type SessionState,
+} from './ui.tsx';
+
+type Home = Extract<RpcOutput<typeof baseHome>, { value: unknown }>['value'];
+type Line = Home['lines'][number];
+
+// Positions are interface text, so they follow the interface; what they quote stays in the project's own language.
+const LANGUAGE = 'en';
+// Health, project, position, one sentence, next step, sessions, updated.
+const FOCUS_COLUMNS: Column[] = [4, 190, 230, { flex: 1.15 }, { flex: 1 }, 124, 52];
+// Health, project, template, position, sessions, updated.
+const LATER_COLUMNS: Column[] = [4, 190, 100, { flex: 1 }, 124, 52];
+const ALL_AREAS = '';
+
+const waitingOf = (line: Line): number => line.sessions.needs_input + line.sessions.failed + line.sessions.review;
+
+/** The sidebar's row: how many sessions of Focus projects need the user. */
+export function HomeSidebarRow({ openScreen, currentScreen, theme }: PluginSidebarItemProps): ReactElement {
+  const home = useBaseQuery(baseHome, { language: LANGUAGE });
+  const lines = home.data && 'value' in home.data ? home.data.value.lines : [];
+  const waiting = lines.filter((line) => line.tier === 'focus').reduce((sum, line) => sum + waitingOf(line), 0);
+  return <SidebarRow label="Task Manager" icon="ListTodo" active={!!currentScreen} onPress={() => openScreen({ screenId: SCREENS.home })}
+    trailing={waiting > 0 ? <Text style={{ color: theme.colors.foregroundMuted }}>{waiting}</Text> : undefined} />;
+}
+
+function Bar({ home, onCreate }: { home: Home | undefined; onCreate(): void }): ReactElement {
+  const { openScreen, openSettings } = useBase();
+  const openSteward = useOpenSteward();
+  const isNarrow = useLayout() !== 'desktop';
+  const groups = home ? [...home.lines, ...(home.no_project ? [home.no_project] : [])] : [];
+  const totals = Object.fromEntries(SESSION_STATES.map((state) => [state, groups.reduce((sum, group) => sum + group.sessions[state], 0)])) as Record<SessionState, number>;
+  const status = home && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+    <SessionMarks counts={totals} /><Txt size="small" tone="muted">· {home.lines.length} projects</Txt>
+  </View>;
+  const review = <Button label="Weekly review" kind="line" onPress={() => openScreen({ screenId: SCREENS.review })} />;
+  const steward = <Button label="Ask Steward" kind="primary" onPress={() => openSteward()} />;
+  const create = <Button label={isNarrow ? '+ New' : '+ New project'} accessibilityLabel="New project" onPress={onCreate} />;
+  const settings = <Button label="Settings" kind="line" onPress={() => openSettings('collection')} />;
+  if (isNarrow) return <>
+    <Txt size="title" isBold>Task Manager</Txt><Spacer />{steward}{create}
+    <View style={{ flexBasis: '100%' }}>{status}</View>
+    {review}{settings}
+  </>;
+  return <><View><Txt size="title" isBold>Task Manager</Txt>{status}</View><Spacer />{review}{steward}{create}{settings}</>;
+}
+
+function NewProject({ onClose }: { onClose(): void }): ReactElement {
+  const { openScreen, theme: { colors } } = useBase();
+  const { run, isRunning, error } = useBoardOperate();
+  const [title, setTitle] = useState('');
+  const [priority, setPriority] = useState<Priority | null>(null);
+  async function create(): Promise<void> {
+    const created = await run({ op: 'create_project', args: { title: title.trim(), priority } });
+    if (created) openScreen(projectRoute(created.id!));
+  }
+  return <View style={{ marginBottom: 14 }}><Box>
+    <View style={{ gap: 8, padding: 10 }}>
+      <Txt isBold>New project</Txt>
+      <TextInput autoFocus accessibilityLabel="Project title" placeholder="What is it called?" placeholderTextColor={colors.foregroundMuted} value={title} onChangeText={setTitle}
+        onSubmitEditing={() => void create()} style={{
+          paddingVertical: 5, paddingHorizontal: 10, borderWidth: 1, borderRadius: 6, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: 13,
+        }} />
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <Txt size="small" tone="muted">Priority</Txt>
+        {PRIORITIES.map((choice) => <Button key={choice} label={choice} size="small" kind={priority === choice ? 'primary' : 'line'}
+          onPress={() => setPriority(priority === choice ? null : choice)} />)}
+        <Txt size="small" tone="muted">The model picks the template from the project’s first sessions.</Txt>
+      </View>
+      {error !== '' && <Txt size="small" tone="warning">{error}</Txt>}
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <Button label={isRunning ? 'Creating…' : 'Create'} kind="primary" isDisabled={isRunning || title.trim() === ''} onPress={() => void create()} />
+        <Button label="Cancel" kind="line" onPress={onClose} />
+      </View>
+    </View>
+  </Box></View>;
+}
+
+/** One project of a tier. Focus rows show all six things; Later rows only where the project stands. */
+function ProjectRow({ line, filter, onFilter }: { line: Line; filter: TemplateId | undefined; onFilter(template: TemplateId): void }): ReactElement {
+  const { openScreen } = useBase();
+  const now = useNow();
+  const isNarrow = useLayout() !== 'desktop';
+  const isFocus = line.tier === 'focus';
+  // The server's `quiet` and the greyed row are one clock: a week with nothing said in the project's sessions. A greyed
+  // row is all in the muted colour, not faded, so that it stays readable in the light theme.
+  const tone = line.health === 'quiet' ? 'muted' : 'normal';
+  const hasSessions = SESSION_STATES.some((state) => line.sessions[state] > 0);
+  const title = <Txt size={isFocus ? 'body' : 'row'} tone={tone} isBold={isFocus} lines={1} style={{ flexShrink: 1 }}>{line.title}</Txt>;
+  const template = line.template && <TemplateLabel template={line.template} isSelected={filter === line.template} onPress={() => onFilter(line.template!)} />;
+  const updated = <Txt size="small" tone="muted" style={{ textAlign: 'right' }}>{ago(line.updated_at, now)}</Txt>;
+  const cell = (text: string | null, lines: number, isMuted = false): ReactNode => <Txt size="row" tone={text === null || isMuted ? 'muted' : tone} lines={lines}>{text ?? '—'}</Txt>;
+
+  let body: ReactNode;
+  if (isNarrow) {
+    body = <View style={{ paddingVertical: 9, paddingHorizontal: 10 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <HealthBar health={line.health} />{title}{template}<Spacer />{!isFocus && hasSessions && <SessionMarks counts={line.sessions} />}{updated}
+      </View>
+      <View style={{ marginLeft: 12, marginTop: 3, gap: 3 }}>
+        {cell(line.position, 2, true)}
+        {isFocus && cell(line.sentence, 1)}
+        {isFocus && line.next_step !== null && <Txt size="row" tone={tone} lines={1}><Txt size="row" tone="muted">Next </Txt>{line.next_step}</Txt>}
+        {isFocus && hasSessions && <View style={{ marginTop: 2 }}><SessionMarks counts={line.sessions} /></View>}
+      </View>
+    </View>;
+  } else if (isFocus) {
+    body = <AlignedRow columns={FOCUS_COLUMNS} style={{ paddingVertical: 8, paddingHorizontal: 12 }}>
+      <View style={{ marginTop: 2 }}><HealthBar health={line.health} /></View>
+      <View style={{ gap: 3, alignItems: 'flex-start' }}>{title}{template}</View>
+      {cell(line.position, 2)}{cell(line.sentence, 1)}{cell(line.next_step, 1)}
+      <SessionMarks counts={line.sessions} />{updated}
+    </AlignedRow>;
+  } else {
+    body = <AlignedRow columns={LATER_COLUMNS} align="center" style={{ paddingVertical: 5, paddingHorizontal: 12 }}>
+      <HealthBar health={line.health} />{title}<View style={{ alignItems: 'flex-start' }}>{template}</View>{cell(line.position, 1, true)}<SessionMarks counts={line.sessions} />{updated}
+    </AlignedRow>;
+  }
+  return <Pressable accessibilityRole="link" accessibilityLabel={line.title + ', ' + HEALTH_LABELS[line.health]} onPress={() => openScreen(projectRoute(line.project_id))}
+    style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}>{body}</Pressable>;
+}
+
+/** The rows of one tier in a box; on a desktop the Focus table names its columns. */
+function Tier({ lines, empty, filter, onFilter }: { lines: Line[]; empty: string; filter: TemplateId | undefined; onFilter(template: TemplateId): void }): ReactElement {
+  const hasHead = useLayout() === 'desktop' && lines.some((line) => line.tier === 'focus');
+  const label = (text: string, isLast = false): ReactNode => <Txt size="label" tone="muted" style={{ textAlign: isLast ? 'right' : 'left' }}>{text}</Txt>;
+  return <Box>
+    {hasHead && <AlignedRow columns={FOCUS_COLUMNS} style={{ paddingVertical: 5, paddingHorizontal: 12 }}>
+      <View />{label('Project')}{label('Position')}{label('In one sentence')}{label('Next step')}{label('Sessions')}{label('Updated', true)}
+    </AlignedRow>}
+    {lines.map((line) => <ProjectRow key={line.project_id} line={line} filter={filter} onFilter={onFilter} />)}
+    {lines.length === 0 && <BoxRow><Txt size="row" tone="muted">{empty}</Txt></BoxRow>}
+  </Box>;
+}
+
+function NoProjectRow({ sessions }: { sessions: NonNullable<Home['no_project']> }): ReactElement {
+  const { openScreen } = useBase();
+  const now = useNow();
+  const isNarrow = useLayout() !== 'desktop';
+  const active = SESSION_STATES.reduce((sum, state) => sum + sessions.sessions[state], 0);
+  const note = <Txt size="row" tone="muted" lines={1}>{active} active {active === 1 ? 'session' : 'sessions'} linked to no project</Txt>;
+  const updated = <Txt size="small" tone="muted" style={{ textAlign: 'right' }}>{sessions.last_activity_at === null ? '—' : ago(sessions.last_activity_at, now)}</Txt>;
+  return <Pressable accessibilityRole="link" accessibilityLabel="Sessions linked to no project" onPress={() => openScreen(projectRoute(null))}>
+    {isNarrow ? <View style={{ paddingVertical: 9, paddingHorizontal: 10 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <HealthBar health={sessions.health} /><Txt isBold>No project</Txt><Spacer /><SessionMarks counts={sessions.sessions} />{updated}
+      </View>
+      <View style={{ marginLeft: 12, marginTop: 3 }}>{note}</View>
+    </View> : <AlignedRow columns={LATER_COLUMNS} align="center" style={{ paddingVertical: 5, paddingHorizontal: 12 }}>
+      <HealthBar health={sessions.health} /><Txt isBold>No project</Txt><View />{note}<SessionMarks counts={sessions.sessions} />{updated}
+    </AlignedRow>}
+  </Pressable>;
+}
+
+function Legend(): ReactElement {
+  const entry = (mark: ReactNode, label: string): ReactNode => <View key={label} style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>{mark}<Txt size="label" tone="muted">{label}</Txt></View>;
+  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 4, marginTop: 10 }}>
+    {(['needs_you', 'moving', 'quiet'] as const).map((health) => entry(<HealthBar health={health} />, HEALTH_LABELS[health].toLowerCase()))}
+    {SESSION_STATES.map((state) => entry(<SessionMark state={state} />, SESSION_STATE_LABELS[state].toLowerCase()))}
+    <Txt size="label" tone="muted">greyed: quiet for a week</Txt>
+  </View>;
+}
+
+/** The home page: every open project on one line, Focus before Later, with what waits for the user counted by session state. */
+export function Home(): ReactElement {
+  const [area, setArea] = useState(ALL_AREAS);
+  const [template, setTemplate] = useState<TemplateId>();
+  const [isCreating, setCreating] = useState(false);
+  const areas = useBaseQuery(baseAreas, {});
+  // The lines of every area are read once and narrowed here, so switching area redraws nothing but the rows. Only the
+  // count of closed projects in one area has to be asked for.
+  const everything = useBaseQuery(baseHome, { language: LANGUAGE });
+  const ofArea = useBaseQuery(baseHome, { area, language: LANGUAGE }, area !== ALL_AREAS);
+  const areaNames = areas.data && 'value' in areas.data ? areas.data.value : [];
+  const toggleTemplate = (chosen: TemplateId): void => setTemplate(template === chosen ? undefined : chosen);
+
+  return <Screen bar={<Bar home={everything.data && 'value' in everything.data ? everything.data.value : undefined} onCreate={() => setCreating(true)} />}>
+    {isCreating && <NewProject onClose={() => setCreating(false)} />}
+    <Loaded query={everything}>{(home) => {
+      const inArea = home.lines.filter((line) => area === ALL_AREAS || line.area === area);
+      const lines = inArea.filter((line) => template === undefined || line.template === template);
+      const closed = area === ALL_AREAS ? home.closed : ofArea.data && 'value' in ofArea.data ? ofArea.data.value.closed : undefined;
+      return <>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 16, rowGap: 12, marginBottom: 14 }}>
+          <Segments value={area} onChange={setArea} options={[
+            { value: ALL_AREAS, label: 'All', count: home.lines.length },
+            ...areaNames.map((name) => ({ value: name, label: name, count: home.lines.filter((line) => line.area === name).length })),
+          ]} />
+          <View style={{ flexGrow: 1 }} />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, flexShrink: 1 }}>
+            {TEMPLATE_IDS.map((id) => <CountChip key={id} label={TEMPLATES[id].label} count={inArea.filter((line) => line.template === id).length}
+              isSelected={template === id} onPress={() => toggleTemplate(id)} />)}
+          </View>
+        </View>
+        <SectionHeader isFirst title="Focus" count={lines.filter((line) => line.tier === 'focus').length} note="P0 and P1" />
+        <Tier lines={lines.filter((line) => line.tier === 'focus')} empty="No Focus project here." filter={template} onFilter={toggleTemplate} />
+        {home.no_project && area === ALL_AREAS && template === undefined && <View style={{ marginTop: 10 }}><Box><NoProjectRow sessions={home.no_project} /></Box></View>}
+        <SectionHeader title="Later" count={lines.filter((line) => line.tier === 'later').length} note="P2, P3 and parked" />
+        <Tier lines={lines.filter((line) => line.tier === 'later')} empty="No Later project here." filter={template} onFilter={toggleTemplate} />
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 20 }}><Txt>Closed</Txt><Txt tone="muted">{closed}</Txt></View>
+        <Legend />
+      </>;
+    }}</Loaded>
+  </Screen>;
+}

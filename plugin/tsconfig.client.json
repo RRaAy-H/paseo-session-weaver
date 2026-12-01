@@ -1,4 +1,4 @@
 {
   "extends": "./tsconfig.json",
-  "include": ["index.client.tsx", "client", "shared"]
+  "include": ["index.client.tsx", "client", "shared", "preview"]
 }

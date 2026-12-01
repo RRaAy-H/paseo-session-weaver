@@ -1,0 +1,351 @@
+import type { UseQueryResult } from '@tanstack/react-query';
+import { Children, createContext, useContext, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Modal, Pressable, ScrollView, Text, View, type TextStyle, type ViewStyle } from 'react-native';
+
+import { TEMPLATES, type TemplateId } from '../../../src/domain/modules/templates.ts';
+import type { Priority } from '../../../src/shared/vocab.ts';
+
+import { recordRoute } from './address.ts';
+import { useBase } from './data.ts';
+import { layoutFor, type Layout } from './layout.ts';
+
+// What the approved mockups repeat, drawn once. Colours come only from the host's theme; shapes are plain views, since
+// a plugin surface has no SVG.
+
+const LayoutContext = createContext<Layout>('desktop');
+export const useLayout = (): Layout => useContext(LayoutContext);
+
+type Tone = 'normal' | 'muted' | 'warning' | 'danger' | 'success' | 'accent' | 'onAccent';
+function useToneColor(tone: Tone): string {
+  const { colors } = useBase().theme;
+  return {
+    normal: colors.foreground, muted: colors.foregroundMuted, warning: colors.statusWarning, danger: colors.statusDanger,
+    success: colors.statusSuccess, accent: colors.accent, onAccent: colors.accentForeground,
+  }[tone];
+}
+
+// Font size and line height, as the mockups set them.
+const TEXT_SIZES = { title: [17, 22], lead: [15, 20], body: [13, 18], row: [12.5, 17], small: [11.5, 16], label: [11, 15], tiny: [10.5, 15] } as const;
+type TextSize = keyof typeof TEXT_SIZES;
+
+/** All text of the base screens. `lines` truncates with an ellipsis; numbers are tabular so columns of them align. */
+export function Txt({ children, size = 'body', tone = 'normal', isBold = false, isStruck = false, lines, style }: {
+  children: ReactNode; size?: TextSize; tone?: Tone; isBold?: boolean; isStruck?: boolean; lines?: number; style?: TextStyle;
+}): ReactElement {
+  const [fontSize, lineHeight] = TEXT_SIZES[size];
+  return <Text numberOfLines={lines} style={[{
+    color: useToneColor(tone), fontSize, lineHeight, fontWeight: isBold ? '600' : '400', fontVariant: ['tabular-nums'],
+    textDecorationLine: isStruck ? 'line-through' : 'none',
+  }, style]}>{children}</Text>;
+}
+
+/**
+ * The frame of a screen: the bar on top, the scrolling body under it. It measures itself and gives its layout to
+ * everything inside (`useLayout`); nothing is drawn before the first measurement, so no screen flashes the wrong one.
+ */
+export function Screen({ bar, children }: { bar: ReactNode; children: ReactNode }): ReactElement {
+  const { theme: { colors }, layout: host } = useBase();
+  const [width, setWidth] = useState<number>();
+  const layout = width === undefined ? undefined : layoutFor(width, host.compact);
+  const isNarrow = layout !== 'desktop';
+  return <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
+    {layout && <LayoutContext.Provider value={layout}>
+      <View style={{
+        flexDirection: 'row', alignItems: 'center', flexWrap: isNarrow ? 'wrap' : 'nowrap', gap: isNarrow ? 8 : 10, paddingVertical: 10,
+        paddingHorizontal: isNarrow ? 12 : 20, backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border,
+      }}>{bar}</View>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isNarrow ? 12 : 16, paddingHorizontal: isNarrow ? 12 : 20, paddingBottom: isNarrow ? 20 : 24 }}>
+        {children}
+      </ScrollView>
+    </LayoutContext.Provider>}
+  </View>;
+}
+
+/** Pushes what follows it to the far end of a row. */
+export function Spacer(): ReactElement {
+  return <View style={{ flex: 1 }} />;
+}
+
+/** A read's value, or why there is none: still loading, the call failed, or the center is not running. */
+export function Loaded<Value>({ query, children }: { query: UseQueryResult<{ value: Value } | { reason: string }>; children(value: Value): ReactNode }): ReactElement {
+  const { openSettings } = useBase();
+  if (query.isError) return <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+    <Txt tone="warning">{query.error.message}</Txt><LinkButton label="Retry" onPress={() => void query.refetch()} />
+  </View>;
+  if (!query.data) return <Txt tone="muted">Loading…</Txt>;
+  if ('reason' in query.data) return <View style={{ gap: 6, alignItems: 'flex-start' }}>
+    <Txt isBold>Center unavailable</Txt><Txt tone="muted">{query.data.reason}</Txt>
+    <Button label="Open settings" kind="line" onPress={() => openSettings('collection')} />
+  </View>;
+  return <>{children(query.data.value)}</>;
+}
+
+export function Button({ label, onPress, kind = 'plain', size = 'medium', isDisabled = false, accessibilityLabel }: {
+  label: string; onPress(): void; kind?: 'plain' | 'primary' | 'line'; size?: 'small' | 'medium' | 'large'; isDisabled?: boolean; accessibilityLabel?: string;
+}): ReactElement {
+  const { colors } = useBase().theme;
+  const [paddingVertical, paddingHorizontal, text] = ({ small: [2, 7, 'small'], medium: [5, 10, 'row'], large: [7, 16, 'body'] } as const)[size];
+  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled: isDisabled }} disabled={isDisabled} onPress={onPress}
+    style={({ pressed }) => ({
+      flexShrink: 0, borderRadius: 6, borderWidth: 1, paddingVertical: paddingVertical - 1, paddingHorizontal: paddingHorizontal - 1, opacity: isDisabled ? 0.45 : pressed ? 0.75 : 1,
+      borderColor: kind === 'line' ? colors.border : kind === 'primary' ? colors.accent : colors.surface2,
+      backgroundColor: kind === 'line' ? 'transparent' : kind === 'primary' ? colors.accent : colors.surface2,
+    })}>
+    <Txt size={text} tone={kind === 'primary' ? 'onAccent' : 'normal'} lines={1}>{label}</Txt>
+  </Pressable>;
+}
+
+/** An action inside a line of text: Undo, Clear, Open project. */
+export function LinkButton({ label, onPress, isDisabled = false, isUnderlined = true }: { label: string; onPress(): void; isDisabled?: boolean; isUnderlined?: boolean }): ReactElement {
+  const [isHovered, setHovered] = useState(false);
+  return <Pressable accessibilityRole="button" accessibilityState={{ disabled: isDisabled }} disabled={isDisabled} hitSlop={6} onPress={onPress}
+    onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)} style={{ flexShrink: 0, opacity: isDisabled ? 0.45 : 1 }}>
+    <Txt size="small" tone={isHovered ? 'normal' : 'muted'} style={{ textDecorationLine: isUnderlined ? 'underline' : 'none' }}>{label}</Txt>
+  </Pressable>;
+}
+
+/** The title of a section or tier, with how many it holds and a word on what they are: "Focus 10 P0 and P1". */
+export function SectionHeader({ title, count, note, trailing, isFirst = false }: { title: string; count?: number; note?: string; trailing?: ReactNode; isFirst?: boolean }): ReactElement {
+  return <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 8, marginTop: isFirst ? 0 : 20, marginBottom: 8 }}>
+    <Txt isBold>{title}</Txt>
+    {count !== undefined && <Txt tone="muted">{count}</Txt>}
+    {note !== undefined && <Txt size="small" tone="muted">{note}</Txt>}
+    {trailing !== undefined && <><Spacer />{trailing}</>}
+  </View>;
+}
+
+/** A bordered list: each child is one row, with a line between rows. */
+export function Box({ children }: { children: ReactNode }): ReactElement {
+  const { colors } = useBase().theme;
+  return <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 8, backgroundColor: colors.surface1, overflow: 'hidden' }}>
+    {Children.toArray(children).map((row, index) => <View key={index} style={{ borderTopWidth: index === 0 ? 0 : 1, borderColor: colors.border }}>{row}</View>)}
+  </View>;
+}
+
+/** The plain row of a `Box`: its children on one line. */
+export function BoxRow({ children }: { children: ReactNode }): ReactElement {
+  return <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, paddingHorizontal: 10, minHeight: 30 }}>{children}</View>;
+}
+
+/** A column of `AlignedRow`: a fixed width in points, or a share of what the fixed ones leave. */
+export type Column = number | { flex: number };
+
+/**
+ * One row of a table: the nth child sits in the nth column, so rows given the same columns line up without a grid.
+ * `align` is how cells sit across the row: text rows start at the top, one-line rows are centred.
+ */
+export function AlignedRow({ columns, children, gap = 14, align = 'flex-start', style }: {
+  columns: readonly Column[]; children: ReactNode; gap?: number; align?: 'flex-start' | 'center' | 'baseline'; style?: ViewStyle;
+}): ReactElement {
+  return <View style={[{ flexDirection: 'row', alignItems: align, columnGap: gap }, style]}>
+    {Children.map(children, (cell, index) => {
+      const column = columns[index];
+      return <View style={typeof column === 'number' ? { width: column, flexShrink: 0 } : { flex: column.flex, minWidth: 0 }}>{cell}</View>;
+    })}
+  </View>;
+}
+
+export type Health = 'needs_you' | 'moving' | 'quiet';
+export const HEALTH_LABELS: Record<Health, string> = { needs_you: 'Needs you', moving: 'Moving', quiet: 'Quiet' };
+
+/** The health of a project as a bar; the server computes which of the three it is. */
+export function HealthBar({ health }: { health: Health }): ReactElement {
+  const { colors } = useBase().theme;
+  return <View accessibilityLabel={HEALTH_LABELS[health]} style={{
+    width: 4, height: 14, borderRadius: 2, flexShrink: 0, backgroundColor: { needs_you: colors.statusWarning, moving: colors.accent, quiet: colors.border }[health],
+  }} />;
+}
+
+/** The states of a session that are worth a mark, in Paseo's own order. A finished, seen session has none. */
+export const SESSION_STATES = ['needs_input', 'failed', 'review', 'running'] as const;
+export type SessionState = (typeof SESSION_STATES)[number];
+export const SESSION_STATE_LABELS: Record<SessionState, string> = { needs_input: 'Needs input', failed: 'Failed', review: 'To review', running: 'Running' };
+
+/** A session state in the host's status-mark language: hollow amber ring, red dot, green dot, open blue ring. */
+export function SessionMark({ state, count }: { state: SessionState; count?: number }): ReactElement {
+  const { colors } = useBase().theme;
+  const mark: ViewStyle = {
+    needs_input: { borderWidth: 2, borderColor: colors.statusWarning },
+    failed: { backgroundColor: colors.statusDanger },
+    review: { backgroundColor: colors.statusSuccess },
+    running: { borderWidth: 2, borderColor: colors.accent, borderRightColor: colors.surface2 },
+  }[state];
+  return <View accessibilityLabel={(count === undefined ? '' : count + ' ') + SESSION_STATE_LABELS[state].toLowerCase()} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+    <View style={[{ width: 9, height: 9, borderRadius: 4.5 }, mark]} />
+    {count !== undefined && <Txt size="small">{count}</Txt>}
+  </View>;
+}
+
+/** Session counts by state; a state with none is not drawn, and a dash stands for no session at all. */
+export function SessionMarks({ counts }: { counts: Record<SessionState, number> }): ReactElement {
+  const present = SESSION_STATES.filter((state) => counts[state] > 0);
+  if (present.length === 0) return <Txt size="small" tone="muted">—</Txt>;
+  return <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+    {present.map((state) => <SessionMark key={state} state={state} count={counts[state]} />)}
+  </View>;
+}
+
+/** The kind of a project. With `onPress` it filters by that kind, and `isSelected` marks the filter as on. */
+export function TemplateLabel({ template, isSelected = false, onPress }: { template: TemplateId; isSelected?: boolean; onPress?(): void }): ReactElement {
+  const { colors } = useBase().theme;
+  const [isHovered, setHovered] = useState(false);
+  const isLit = isSelected || isHovered;
+  const label = <Txt size="tiny" tone={isLit ? 'normal' : 'muted'} lines={1}>{TEMPLATES[template].label}</Txt>;
+  const box: ViewStyle = { flexShrink: 0, paddingHorizontal: 5, borderRadius: 4, borderWidth: 1, borderColor: isLit ? colors.foregroundMuted : colors.border };
+  if (!onPress) return <View style={box}>{label}</View>;
+  return <Pressable accessibilityRole="button" accessibilityLabel={'Filter by ' + TEMPLATES[template].label} accessibilityState={{ selected: isSelected }} hitSlop={4}
+    onPress={onPress} onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)} style={box}>{label}</Pressable>;
+}
+
+export function PriorityTag({ priority }: { priority: Priority }): ReactElement {
+  const { colors } = useBase().theme;
+  return <View style={{ flexShrink: 0, paddingHorizontal: 5, borderRadius: 4, backgroundColor: colors.surface2 }}>
+    <Txt size="label" tone={priority === 'P0' ? 'danger' : 'muted'} isBold>{priority}</Txt>
+  </View>;
+}
+
+/** A status word in a small outlined chip: pass, fail, undecided, active. */
+export function ToneChip({ label, tone = 'muted' }: { label: string; tone?: 'muted' | 'success' | 'danger' | 'warning' | 'accent' }): ReactElement {
+  const { colors } = useBase().theme;
+  const color = useToneColor(tone);
+  return <View style={{ flexShrink: 0, paddingHorizontal: 5, borderRadius: 4, borderWidth: 1, borderColor: tone === 'muted' ? colors.border : color }}>
+    <Txt size="tiny" tone={tone} lines={1}>{label}</Txt>
+  </View>;
+}
+
+/** A filter that says how many it would leave: "Build 9". */
+export function CountChip({ label, count, isSelected, onPress }: { label: string; count: number; isSelected: boolean; onPress(): void }): ReactElement {
+  const { colors } = useBase().theme;
+  return <Pressable accessibilityRole="button" accessibilityState={{ selected: isSelected }} onPress={onPress} style={{
+    flexDirection: 'row', gap: 5, paddingVertical: 3, paddingHorizontal: 9, borderRadius: 6, borderWidth: 1,
+    borderColor: isSelected ? colors.foregroundMuted : colors.border, backgroundColor: isSelected ? colors.surface2 : 'transparent',
+  }}>
+    <Txt size="row" tone={isSelected ? 'normal' : 'muted'} style={{ fontSize: 12, lineHeight: 16 }}>{label}</Txt>
+    <Txt size="row" tone={isSelected ? 'normal' : 'muted'} style={{ fontSize: 12, lineHeight: 16 }}>{count}</Txt>
+  </Pressable>;
+}
+
+/** One choice out of a few, each with its count: the area switch. */
+export function Segments<Value extends string>({ options, value, onChange }: {
+  options: ReadonlyArray<{ value: Value; label: string; count: number }>; value: Value; onChange(value: Value): void;
+}): ReactElement {
+  const { colors } = useBase().theme;
+  return <View accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 2, padding: 2, borderRadius: 7, backgroundColor: colors.surface2, maxWidth: '100%' }}>
+    {options.map((option) => {
+      const isSelected = option.value === value;
+      return <Pressable key={option.value} accessibilityRole="tab" accessibilityState={{ selected: isSelected }} onPress={() => onChange(option.value)}
+        style={{ flexDirection: 'row', gap: 5, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 5, backgroundColor: isSelected ? colors.surface0 : 'transparent' }}>
+        <Txt size="row" tone={isSelected ? 'normal' : 'muted'} isBold={isSelected} lines={1} style={{ lineHeight: 16 }}>{option.label}</Txt>
+        <Txt size="row" tone="muted" style={{ lineHeight: 16 }}>{option.count}</Txt>
+      </Pressable>;
+    })}
+  </View>;
+}
+
+/** The user edited this field, so the model will not overwrite it. */
+export function LockMark(): ReactElement {
+  const { colors } = useBase().theme;
+  return <View accessibilityLabel="Edited by you. The model will not overwrite it." style={{ width: 9, height: 11, flexShrink: 0 }}>
+    <View style={{ position: 'absolute', left: 1.5, top: 0, width: 6, height: 6, borderWidth: 1.5, borderBottomWidth: 0, borderColor: colors.foregroundMuted, borderTopLeftRadius: 3, borderTopRightRadius: 3 }} />
+    <View style={{ position: 'absolute', left: 0, top: 5, width: 9, height: 6, borderRadius: 1.5, backgroundColor: colors.foregroundMuted }} />
+  </View>;
+}
+
+/** How many sources an item rests on. Pressing it opens the list (`SourceList`) under the item. */
+export function SourceChip({ count, isOpen, onPress }: { count: number; isOpen: boolean; onPress(): void }): ReactElement {
+  const { colors } = useBase().theme;
+  const [isHovered, setHovered] = useState(false);
+  const isLit = isOpen || isHovered;
+  return <Pressable accessibilityRole="button" accessibilityLabel={count === 1 ? '1 source' : count + ' sources'} accessibilityState={{ expanded: isOpen }} hitSlop={6}
+    onPress={onPress} onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+    style={{ flexShrink: 0, minWidth: 18, alignItems: 'center', paddingHorizontal: 5, borderRadius: 4, borderWidth: 1, borderColor: isLit ? colors.foregroundMuted : colors.border }}>
+    <Txt size="tiny" tone={isLit ? 'normal' : 'muted'}>{count}</Txt>
+  </Pressable>;
+}
+
+/**
+ * Every source of an item, one per line; each opens in the record viewer. `label` is what to call an address; without
+ * one the address itself is shown, as is an address that opens nowhere.
+ */
+export function SourceList({ addresses, label = (address) => address }: { addresses: readonly string[]; label?(address: string): string }): ReactElement {
+  const { openScreen, theme: { colors } } = useBase();
+  return <View style={{ alignItems: 'flex-start', marginBottom: 6, paddingVertical: 5, paddingHorizontal: 10, borderLeftWidth: 2, borderColor: colors.border }}>
+    {addresses.map((address) => {
+      const route = recordRoute(address);
+      return route ? <LinkButton key={address} label={label(address)} onPress={() => openScreen(route)} /> : <Txt key={address} size="small" tone="muted">{label(address)}</Txt>;
+    })}
+  </View>;
+}
+
+/** The fold line of a list: how many items sit below it, and what can be done to them. */
+export function Fold({ count, isOpen, onToggle, trailing }: { count: number; isOpen: boolean; onToggle(): void; trailing?: ReactNode }): ReactElement {
+  const { colors } = useBase().theme;
+  return <View style={{ marginTop: 6 }}>
+    <View style={{ height: 0, borderTopWidth: 1, borderStyle: 'dashed', borderColor: colors.border }} />
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 6 }}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }} hitSlop={6} onPress={onToggle}>
+        <Txt size="small" tone="muted">{isOpen ? '▾' : '▸'} {count} more</Txt>
+      </Pressable>
+      <Spacer />
+      {trailing}
+    </View>
+  </View>;
+}
+
+/** What just happened, where it happened, with the way back. */
+export function UndoNotice({ text, onUndo, isDisabled = false }: { text: string; onUndo(): void; isDisabled?: boolean }): ReactElement {
+  return <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingVertical: 4 }}>
+    <Txt size="small" tone="muted">{text}</Txt>
+    <LinkButton label="Undo" onPress={onUndo} isDisabled={isDisabled} />
+  </View>;
+}
+
+export type MenuItem = { label: string; onPress(): void; isDestructive?: boolean };
+const MENU_WIDTH = 180;
+
+/**
+ * A list of actions over the page. `at` is the window point its top right corner goes to (`undefined`: closed); on a
+ * phone it is a sheet at the bottom whatever the point, since a long press has no corner to hang from.
+ */
+export function Menu({ at, items, onClose }: { at: { x: number; y: number } | undefined; items: readonly MenuItem[]; onClose(): void }): ReactElement {
+  const { colors } = useBase().theme;
+  const isSheet = useLayout() === 'phone';
+  return <Modal transparent visible={at !== undefined} animationType={isSheet ? 'slide' : 'none'} onRequestClose={onClose}>
+    <Pressable accessibilityLabel="Close menu" onPress={onClose} style={{ flex: 1 }}>
+      {isSheet && <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.surface0, opacity: 0.6 }} />}
+      {at && <View accessibilityRole="menu" style={[
+        { position: 'absolute', padding: 4, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 },
+        isSheet ? { left: 0, right: 0, bottom: 0, borderTopLeftRadius: 12, borderTopRightRadius: 12, paddingBottom: 20 } : { top: at.y, left: Math.max(4, at.x - MENU_WIDTH), width: MENU_WIDTH, borderRadius: 8 },
+      ]}>
+        {items.map((item) => <Pressable key={item.label} accessibilityRole="menuitem" onPress={() => { onClose(); item.onPress(); }}
+          style={({ pressed }) => ({ paddingVertical: isSheet ? 12 : 6, paddingHorizontal: 10, borderRadius: 5, backgroundColor: pressed ? colors.surface2 : 'transparent' })}>
+          <Txt tone={item.isDestructive ? 'danger' : 'normal'}>{item.label}</Txt>
+        </Pressable>)}
+      </View>}
+    </Pressable>
+  </Modal>;
+}
+
+/** A button that opens a `Menu` under itself. */
+export function MenuButton({ label, accessibilityLabel, items }: { label: string; accessibilityLabel?: string; items: readonly MenuItem[] }): ReactElement {
+  const trigger = useRef<View>(null);
+  const [at, setAt] = useState<{ x: number; y: number }>();
+  return <View ref={trigger} collapsable={false}>
+    <Button label={label} accessibilityLabel={accessibilityLabel} onPress={() => trigger.current!.measureInWindow((x, y, width, height) => setAt({ x: x + width, y: y + height + 4 }))} />
+    <Menu at={at} items={items} onClose={() => setAt(undefined)} />
+  </View>;
+}
+
+/**
+ * A row whose secondary actions stay out of sight until it is pointed at: `children` is told whether it is. Where
+ * there is no pointer, give `onLongPress` and open a `Menu` with the same actions.
+ */
+export function HoverRow({ children, onPress, onLongPress, style }: {
+  children(isHovered: boolean): ReactNode; onPress?(): void; onLongPress?(point: { x: number; y: number }): void; style?: ViewStyle;
+}): ReactElement {
+  const [isHovered, setHovered] = useState(false);
+  return <Pressable onPress={onPress} onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+    onLongPress={onLongPress && ((event) => onLongPress({ x: event.nativeEvent.pageX, y: event.nativeEvent.pageY }))} style={style}>
+    {children(isHovered)}
+  </Pressable>;
+}

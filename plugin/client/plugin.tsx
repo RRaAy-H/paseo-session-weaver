@@ -6,11 +6,13 @@ import { BoardScreen, BoardSidebar, openBoard } from './board.tsx';
 import { ProjectScreen, SessionScreen, TurnScreen, WorkspacePanel } from './board-detail.tsx';
 import { stewardTimeline } from './steward-timeline.tsx';
 import { BoardSurface } from './board-ui.tsx';
+import { registerBaseScreens } from './base/index.tsx';
 
 export default function contribute(client: PluginClientContext) {
   const links = { openScreen: client.openScreen, openSettings: client.openSettings };
   const registrations = [
     ...stewardTimeline(client),
+    ...registerBaseScreens(client),
     client.addSettingsScreen({ id: 'collection', title: 'Task Manager', icon: 'ListTodo', Component: props =>
       <SettingsScreen {...props} embedded /> }),
     client.addSidebarHeaderItem({ id: 'board', title: 'Task Manager', Component: props =>
