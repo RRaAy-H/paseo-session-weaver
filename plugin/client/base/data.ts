@@ -15,7 +15,7 @@ type Applied = Extract<RpcOutput<typeof baseOperate>, { status: 'applied' }>;
 const BASE_KEY = 'task-base';
 // Health, greying and the briefing's waiting times change as time passes, with no event to announce it.
 const CLOCK_MS = 60_000;
-const CLOCKED_READS = ['home', 'briefing'];
+const CLOCKED_READS = ['home', 'briefing', 'project'];
 
 const BaseContext = createContext<Surface | null>(null);
 export const useBase = (): Surface => useContext(BaseContext)!;

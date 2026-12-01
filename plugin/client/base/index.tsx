@@ -8,6 +8,7 @@ import { StewardHost, StewardThreads } from '../steward.tsx';
 import { SCREENS } from './address.ts';
 import { BaseSurface } from './data.ts';
 import { Home } from './home.tsx';
+import { Project } from './project.tsx';
 import { Review } from './review.tsx';
 
 /**
@@ -27,6 +28,7 @@ export function registerBaseScreens(client: Pick<PluginClientContext, 'addScreen
   return [
     screen(SCREENS.home, 'Task Manager', Home),
     screen(SCREENS.review, 'Weekly review', Review),
+    screen(SCREENS.project, 'Project', Project),
     client.addCommandCenterItem({
       id: 'open-base', title: 'Open Task Manager (new)', context: 'global', icon: 'Columns3', onSelect: ({ openScreen }) => openScreen({ screenId: SCREENS.home }),
     }),
