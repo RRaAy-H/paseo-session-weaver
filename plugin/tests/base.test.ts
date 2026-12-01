@@ -7,6 +7,7 @@ import { briefing, homeLines } from '../../src/domain/modules/home.ts';
 import { getModuleItems, getProjectBoard } from '../../src/domain/modules/read.ts';
 import type { OpName } from '../../src/domain/ops.ts';
 import { ChangeFeed } from '../../src/server/change-feed.ts';
+import { collectionHealth } from '../../src/server/coverage.ts';
 import { disabledStatus } from '../../src/understand/status.ts';
 import { agent, config, event, OTHER_SOURCE, OTHER_TOKEN, PaseoWriter, startCenter, type Center } from '../../tests/helpers/center.ts';
 import { registerBase } from '../server/base.ts';
@@ -71,7 +72,7 @@ beforeEach(async () => {
   user('set_template', { project, template: 'build' });
   handle.mockClear();
   registerBase({ handle }, {
-    center: async () => isRunning ? { db: center.db, feed, sources: {} } : { reason: 'The center is not ready yet.' },
+    center: async () => isRunning ? { db: center.db, feed, sources: { config, startedAt: center.now } } : { reason: 'The center is not ready yet.' },
     writer: async () => ({ db: center.db, deps }),
     now: () => center.now, whenReady: () => () => {},
   });
@@ -83,16 +84,36 @@ test('The home page returns the domain lines in the asked language and area.', a
   user('set_area', { project, area: 'company' });
   curator('add_module_item', { project, module: 'path', slot: 'outcomes', content: { title: 'Sheet import works', done_when: 'A sheet imports.', status: 'done' } });
   const home = (await call('home', { language: 'zh' })).value;
-  expect(home).toEqual(homeLines(center.db, center.now, {}, 'zh'));
+  expect(home).toEqual({ ...homeLines(center.db, center.now, {}, 'zh'), sources: collectionHealth(center.db, config, center.now) });
   expect(home.lines).toMatchObject([{ project_id: project, area: 'company', template: 'build', position: expect.stringContaining('1') }]);
-  expect((await call('home', { language: 'en', area: 'personal' })).value).toEqual({ lines: [], no_project: null, closed: 0 });
+  expect((await call('home', { language: 'en', area: 'personal' })).value).toMatchObject({ lines: [], no_project: null, closed: [] });
+});
+
+test('The home page says how many configured sources are not ok and the worst of them.', async () => {
+  // Four sources are configured and only the remote Paseo collector has ever reported.
+  expect((await call('home', { language: 'en' })).value.sources).toEqual({ total: 4, not_ok: 3, worst: 'never_reported' });
+});
+
+test('The home page lists the closed projects, the latest to end first, with how and when each ended.', async () => {
+  const shipped = user('create_project', { title: 'Old importer', priority: 'P2' }).id!;
+  user('transition_stage', { project: shipped, stage: 'done' });
+  center.advance(60_000);
+  const dropped = user('create_project', { title: 'Sheet exporter' }).id!;
+  user('set_template', { project: dropped, template: 'research' });
+  user('transition_stage', { project: dropped, stage: 'abandoned' });
+  center.advance(60_000);
+  user('add_module_item', { project: shipped, module: 'now_next', slot: 'now', content: { text: 'Written after it ended' } });
+  expect((await call('home', { language: 'en' })).value.closed).toEqual([
+    { project_id: dropped, title: 'Sheet exporter', template: 'research', area: null, stage: 'abandoned', ended_at: new Date(center.now.getTime() - 60_000).toISOString() },
+    { project_id: shipped, title: 'Old importer', template: null, area: null, stage: 'done', ended_at: new Date(center.now.getTime() - 120_000).toISOString() },
+  ]);
 });
 
 test('The project page returns the board: shown items with their locks and source counts, and counts of the rest.', async () => {
   user('add_module_item', { project, module: 'now_next', slot: 'now', content: { text: 'Check the import' } });
   for (const text of ['One', 'Two', 'Three', 'Four', 'Five', 'Six']) curator('add_module_item', { project, module: 'now_next', slot: 'next', content: { text } });
   const board = (await call('project', { id: project, language: 'en' })).value;
-  expect(board).toEqual(getProjectBoard(center.db, center.now, project, 'en'));
+  expect(board).toMatchObject(getProjectBoard(center.db, center.now, project, 'en')!);
   const nowNext = board.modules.find((module: { id: string }) => module.id === 'now_next');
   expect(nowNext.slots[0].shown).toMatchObject([{ content: { text: 'Check the import' }, locks: ['text'], source_count: 0, created_by: 'user' }]);
   expect(nowNext.slots[1]).toMatchObject({ cap: 5, below_line: 1, done: 0 });
@@ -116,16 +137,107 @@ test('A module read returns every list with what is below the line, done and del
   curator('complete_module_item', { project, id: finished });
   user('delete_module_item', { project, id: dropped });
   const lists = (await call('module', { project, module: 'now_next' })).value;
-  expect(lists).toEqual(getModuleItems(center.db, project, 'now_next'));
+  expect(lists).toMatchObject(getModuleItems(center.db, project, 'now_next'));
   expect(lists[0]).toMatchObject({ id: 'now', active: [{ id: kept, sources: [address + '#c1'] }], done: [{ id: finished }], deleted: [{ id: dropped }] });
   expect((await call('module', { project: 'p_missing', module: 'now_next' })).value).toBeNull();
 });
 
 test('The session map is read by the session address and refuses any other address.', async () => {
   const map = (await call('session-map', { session: address })).value;
-  expect(map).toEqual(getSessionMap(center.db, center.now, KEY));
+  expect(map).toEqual({
+    ...getSessionMap(center.db, center.now, KEY), projects: [{ id: project, title: 'Importer' }], agent: { agentId: 'agent-remote', serverId: remote },
+  });
   expect(map.chapters).toMatchObject([{ title: 'First import', asked: { sources: [address + '#1'] } }]);
   await expect(call('session-map', { session: address + '#1' })).rejects.toThrow('Expected a session address');
+});
+
+test('The session map is also read by the agent Paseo runs the session in; an unknown agent or session has none.', async () => {
+  expect((await call('session-map', { agentId: 'agent-remote', serverId: remote })).value).toEqual((await call('session-map', { session: address })).value);
+  expect((await call('session-map', { agentId: 'agent-remote', serverId: 'srv_elsewhere' })).value).toBeNull();
+  expect((await call('session-map', { agentId: 'agent-gone', serverId: remote })).value).toBeNull();
+  expect((await call('session-map', { session: 's:nosuchsession' })).value).toBeNull();
+  user('unlink_session', { project, session: KEY });
+  expect((await call('session-map', { agentId: 'agent-remote', serverId: remote })).value.projects).toEqual([]);
+});
+
+test('Each item of a project page and a module read names its sources: a chapter, a turn, a stored record, or the address itself.', async () => {
+  const chunk = center.db.prepare('SELECT id FROM chunks LIMIT 1').get()!;
+  const sources = [address + '#c1', address + '#1', 'chunk:' + chunk.id, 's:nosuchsession#c1'];
+  const added = curator('add_module_item', { project, module: 'now_next', slot: 'now', content: { text: 'Check the totals' } }, sources);
+  // The turns were said on 6 November.
+  const source_labels = {
+    [address + '#c1']: 'Importer work › First import · 6 Nov', [address + '#1']: 'Importer work · Turn 1', ['chunk:' + chunk.id]: 'Importer work · Excerpt · 6 Nov',
+    's:nosuchsession#c1': 's:nosuchsession#c1',
+  };
+  const board = (await call('project', { id: project, language: 'en' })).value;
+  expect(board.modules.find((module: { id: string }) => module.id === 'now_next').slots[0].shown).toEqual([expect.objectContaining({ id: added.id, sources, source_labels })]);
+  expect((await call('module', { project, module: 'now_next' })).value[0].active).toEqual([expect.objectContaining({ id: added.id, sources, source_labels })]);
+});
+
+test('The week of the model’s changes lists each of its events newest first, with the list and the item as the change left it.', async () => {
+  curator('add_module_item', { project, module: 'now_next', slot: 'now', content: { text: 'Older than a week' } });
+  center.advance(8 * 86_400_000);
+  const notes = curator('add_module_item', { project, module: 'now_next', slot: 'next', content: { text: 'Draft the notes' } }).id!;
+  curator('edit_module_item', { project, id: notes, content: { text: 'Draft the release notes' } });
+  const tag = curator('add_module_item', { project, module: 'now_next', slot: 'next', content: { text: 'Tag the release' } }).id!;
+  curator('rank_module_items', { project, module: 'now_next', slot: 'next', ids: [tag] });
+  curator('complete_module_item', { project, id: notes });
+  curator('supersede_module_item', { project, id: tag });
+  user('add_module_item', { project, module: 'decisions', slot: 'decisions', content: { decision: 'Ship weekly.', reason: 'Smaller releases.', decided_on: '2026-11-14' } });
+  const week = (await call('project-changes', { project })).value;
+  expect(week.since).toBe(new Date(center.now.getTime() - 7 * 86_400_000).toISOString());
+  expect(week.changes.map(({ event_id, at, ...change }: { event_id: number; at: string }) => change)).toEqual([
+    { op: 'supersede_module_item', module: 'now_next', list: 'Now / Next · Next', text: 'Tag the release', reverted_by: null },
+    { op: 'complete_module_item', module: 'now_next', list: 'Now / Next · Next', text: 'Draft the release notes', reverted_by: null },
+    { op: 'rank_module_items', module: 'now_next', list: 'Now / Next · Next', text: 'Tag the release', reverted_by: null },
+    { op: 'add_module_item', module: 'now_next', list: 'Now / Next · Next', text: 'Tag the release', reverted_by: null },
+    { op: 'edit_module_item', module: 'now_next', list: 'Now / Next · Next', text: 'Draft the release notes', reverted_by: null },
+    { op: 'add_module_item', module: 'now_next', list: 'Now / Next · Next', text: 'Draft the notes', reverted_by: null },
+  ]);
+  expect(week.changes[0]).toMatchObject({ event_id: expect.any(Number), at: center.now.toISOString() });
+  expect((await call('project-changes', { project: 'p_missing' })).value.changes).toEqual([]);
+});
+
+test('A choice among options is named by the option it picked.', async () => {
+  user('set_template', { project, template: 'decision' });
+  const option = curator('add_module_item', { project, module: 'options', slot: 'options', content: { title: 'Keep the sheet', pros: [], cons: [] } }).id!;
+  curator('add_module_item', { project, module: 'options', slot: 'choice', content: { chosen: option, reason: 'It is enough.' } });
+  expect((await call('project-changes', { project })).value.changes[0]).toMatchObject({ op: 'add_module_item', module: 'options', list: 'Options · Decided', text: 'Keep the sheet' });
+});
+
+test('An undone change names the revert in effect; redone it holds again, and undone once more it names the newest revert.', async () => {
+  const added = curator('add_module_item', { project, module: 'now_next', slot: 'now', content: { text: 'Not wanted' } });
+  const revertedBy = async () => (await call('project-changes', { project })).value.changes.map((change: { reverted_by: number | null }) => change.reverted_by);
+  const undo = await call('operate', { op: 'revert_event', args: { event_id: added.event_id } });
+  expect(await revertedBy()).toEqual([undo.event_id]);
+  const redo = await call('operate', { op: 'revert_event', args: { event_id: undo.event_id } });
+  expect(await revertedBy()).toEqual([null]);
+  const again = await call('operate', { op: 'revert_event', args: { event_id: redo.event_id } });
+  expect(await revertedBy()).toEqual([again.event_id]);
+});
+
+test('The search lists matching projects, then module items, then what was said, each with what opens it; an area narrows all three.', async () => {
+  await call('areas.write', { areas: ['company', 'personal'] });
+  user('set_area', { project, area: 'company' });
+  const item = curator('add_module_item', { project, module: 'now_next', slot: 'now', content: { text: 'Check the Importer totals' } }).id!;
+  const said = { kind: 'message', address: address + '#1', session_title: 'Importer work', project_id: project, project_title: 'Importer', at: expect.any(String) };
+  const hits = [
+    { kind: 'project', project_id: project, title: 'Importer', snippet: 'Importer' },
+    { kind: 'module_item', project_id: project, project_title: 'Importer', module: 'now_next', list: 'Now / Next · Now', item_id: item, state: 'active', snippet: 'Check the Importer totals' },
+    { ...said, snippet: 'Imported it' }, { ...said, snippet: 'Import the old sheet' },
+  ];
+  expect((await call('search', { query: 'import' })).value).toEqual(hits);
+  expect((await call('search', { query: 'import', area: 'company' })).value).toEqual(hits);
+  expect((await call('search', { query: 'import', area: 'personal' })).value).toEqual([]);
+  await expect(call('search', { query: '  ' })).rejects.toThrow();
+});
+
+test('The session-map queue says how many maps are due, how many of them stopped, and how many sessions have none.', async () => {
+  expect((await call('map-queue')).value).toEqual({ due: 0, stopped: 0, unmapped: 0 });
+  center.db.prepare("INSERT INTO sessions(key, lifecycle) VALUES ('codex:other0001', 'ended')").run();
+  center.db.prepare("INSERT INTO turns(session_key, n, first_key, last_key, tool_calls, tool_failures, has_user) VALUES ('codex:other0001', 1, 'msg:1', 'msg:1', 0, 0, 1)").run();
+  center.db.prepare('UPDATE session_maps SET due_since=?, failures=3 WHERE session_key=?').run(center.now.toISOString(), KEY);
+  expect((await call('map-queue')).value).toEqual({ due: 1, stopped: 1, unmapped: 1 });
 });
 
 test('The briefing counts from the user’s last visit, which only base.seen moves.', async () => {
@@ -236,11 +348,34 @@ test('The user undoes a model’s change to a module and a change of a project s
   expect(await call('operate', { op: 'revert_event', args: { event_id: 987654 } })).toMatchObject({ status: 'rejected', code: 'not_found' });
 });
 
-test('base.operate undoes nothing of the old ledger: not a task, not a project’s brief, not its creation.', async () => {
+test('The user creates a project, parks, resumes and closes it through base.operate, and can undo each move and the creation.', async () => {
+  const created = await call('operate', { op: 'create_project', args: { title: 'Launch notes', priority: 'P1' } });
+  const id = created.id;
+  expect(center.db.prepare('SELECT title, priority, stage, created_by FROM projects WHERE id=?').get(id)).toEqual({ title: 'Launch notes', priority: 'P1', stage: 'idea', created_by: 'user' });
+  expect(await call('operate', { op: 'transition_stage', args: { project: id, stage: 'parked' } })).toMatchObject({ status: 'applied' });
+  expect((await call('project', { id, language: 'en' })).value.project).toMatchObject({ stage: 'parked', stage_before_park: 'idea' });
+  expect(await call('operate', { op: 'transition_stage', args: { project: id, stage: 'idea' } })).toMatchObject({ status: 'applied' });
+  const closed = await call('operate', { op: 'transition_stage', args: { project: id, stage: 'done' } });
+  expect((await call('home', { language: 'en' })).value.closed).toMatchObject([{ project_id: id, stage: 'done' }]);
+  expect(await call('operate', { op: 'revert_event', args: { event_id: closed.event_id } })).toMatchObject({ status: 'applied' });
+  expect(await call('operate', { op: 'revert_event', args: { event_id: created.event_id } })).toMatchObject({ status: 'applied' });
+  expect(center.db.prepare('SELECT stage, deleted_at FROM projects WHERE id=?').get(id)).toEqual({ stage: 'idea', deleted_at: center.now.toISOString() });
+});
+
+test('A merge through base.operate carries the project’s sessions along, and undoing it brings them back.', async () => {
+  const other = user('create_project', { title: 'Exporter' }).id!;
+  const merged = await call('operate', { op: 'transition_stage', args: { project, stage: 'merged', merge_into: other } });
+  expect((await call('sessions', { project: other })).value).toMatchObject([{ address }]);
+  expect(await call('operate', { op: 'revert_event', args: { event_id: merged.event_id } })).toMatchObject({ status: 'applied' });
+  expect((await call('sessions', { project })).value).toMatchObject([{ address }]);
+  expect((await call('sessions', { project: other })).value).toEqual([]);
+});
+
+test('base.operate undoes nothing of the old ledger: not a task, not a project’s brief, not a session link.', async () => {
   const task = user('upsert_todo', { project, title: 'Review' });
   const brief = user('update_project', { project, fields: { title: 'Renamed', priority: 'P1' } });
-  const created = center.db.prepare("SELECT id FROM events WHERE op='create_project'").get()!;
-  for (const event_id of [task.event_id, brief.event_id, created.id]) {
+  const link = center.db.prepare("SELECT id FROM events WHERE op='link_session'").get()!;
+  for (const event_id of [task.event_id, brief.event_id, link.id]) {
     expect(await call('operate', { op: 'revert_event', args: { event_id } }), String(event_id)).toMatchObject({ status: 'rejected', code: 'not_allowed' });
   }
   expect(center.db.prepare('SELECT title FROM projects WHERE id=?').get(project)).toEqual({ title: 'Renamed' });
@@ -251,6 +386,8 @@ test.each([
   ['an old-board operation', { op: 'upsert_todo', args: { project, title: 'Review' } }],
   ['unlocking a project field', { op: 'unlock_field', args: { table: 'projects', id: project, field: 'title' } }],
   ['arguments the operation does not take', { op: 'set_priority', args: { project, priority: 'P0', stage: 'build' } }],
+  ['a new project’s brief, which the modules hold now', { op: 'create_project', args: { title: 'Brief', summary: 'An old field' } }],
+  ['a project without a title', { op: 'create_project', args: { title: '  ' } }],
 ])('base.operate does not take %s.', async (_, input) => {
   await expect(call('operate', input)).rejects.toThrow();
 });
@@ -298,6 +435,6 @@ test('While the center is not running a read answers with the reason.', async ()
   expect(await call('home', { language: 'en' })).toEqual({ reason: 'The center is not ready yet.' });
 });
 
-test('Citation labels name a chapter by its session and its title.', async () => {
-  expect(citationLabels(center.db, [address + '#c1', address + '#c9'])).toEqual({ [address + '#c1']: 'Importer work · First import' });
+test('Citation labels name a chapter by its session, its title and the day of its last turn.', async () => {
+  expect(citationLabels(center.db, [address + '#c1', address + '#c9'])).toEqual({ [address + '#c1']: 'Importer work › First import · 6 Nov' });
 });

@@ -12,6 +12,10 @@ export type ModuleId = (typeof MODULE_IDS)[number];
  */
 export type ItemState = 'active' | 'done' | 'superseded' | 'archived';
 
+/** What the model may do to a module item; deleting one is the user's alone. */
+export const MODEL_CHANGE_OPS = ['add_module_item', 'edit_module_item', 'rank_module_items', 'complete_module_item', 'supersede_module_item'] as const;
+export type ModelChangeOp = (typeof MODEL_CHANGE_OPS)[number];
+
 /** The language of the sentences code writes (positions, the briefing). What they quote stays in the project's own. */
 export type Language = 'en' | 'zh';
 

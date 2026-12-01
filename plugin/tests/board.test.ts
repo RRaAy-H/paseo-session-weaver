@@ -246,8 +246,8 @@ test('Citation labels resolve the exact records across mixed kinds and leave mis
   const expected = {
     p_fixture: 'Demo project', t_named: 'Ship the collector', m_named: 'First release', b_named: 'Waiting for approval',
     d_named: 'Use SQLite', q_named: 'Ready to publish?', 'question:q_named': 'Ready to publish?',
-    ['event:' + event.id]: 'Save task · Demo project', ['chunk:' + chunk.id + '#L1']: 'Review imports · Excerpt ' + chunk.id + ' · L1',
-    ['digest:' + digest]: 'Review imports · Digest ' + digest, [address]: 'Review imports',
+    ['event:' + event.id]: 'Save task · 6 Nov', ['chunk:' + chunk.id + '#L1']: 'Review imports · Excerpt · 6 Nov · L1',
+    ['digest:' + digest]: 'Review imports · Digest', [address]: 'Review imports',
     [address + '#1']: 'Review imports · Turn 1', [address + '#1.1']: 'Review imports · Turn 1 · Item 1',
   };
   expect((await call('citation.labels', { refs: [...Object.keys(expected), address + '#2', address + '#1.2', address + '#bad',
@@ -264,6 +264,6 @@ test('Citation names follow merged session keys and omit ambiguous prefixes.', a
   db.prepare("INSERT INTO sessions(key,title) VALUES ('codex:abcd1234-other','Other session')").run();
   const digest = db.prepare("INSERT INTO digests (session_key,json) VALUES ('pending:mac:old-alias','{}')").run().lastInsertRowid;
   expect((await call('citation.labels', { refs: [address, address + '#1', 's:old-alias#1.1', 'digest:' + digest] })).value).toEqual({
-    's:old-alias#1.1': 'After migration · Turn 1 · Item 1', ['digest:' + digest]: 'After migration · Digest ' + digest,
+    's:old-alias#1.1': 'After migration · Turn 1 · Item 1', ['digest:' + digest]: 'After migration · Digest',
   });
 });

@@ -1,16 +1,15 @@
 import type { PluginRpcContract } from '@getpaseo/plugin';
 
 import { elapsed, foldLine, isSettled, type ItemState, type ModuleId, type ModuleItem } from '../../src/domain/modules/definition.ts';
-import { MODULES, modulesOf, positionOf, slotLabel, type TemplateId } from '../../src/domain/modules/templates.ts';
+import { listLabel, MODULES, modulesOf, positionOf, slotLabel, slotOf, type TemplateId } from '../../src/domain/modules/templates.ts';
 import { PRIORITIES, type Priority, type Stage } from '../../src/shared/vocab.ts';
-import { baseProjectChanges } from '../client/base/proposed.ts';
 import {
-  baseAreas, baseAreasWrite, baseBriefing, baseHome, baseModule, baseOperate, baseProject, baseRecord, baseSeen, baseSessionMap, baseSessions,
+  baseAreas, baseAreasWrite, baseBriefing, baseHome, baseMapQueue, baseModule, baseOperate, baseProject, baseProjectChanges, baseRecord, baseSearch, baseSeen, baseSessionMap,
+  baseSessions,
 } from '../shared/base.ts';
-import { boardOperate } from '../shared/board-writes.ts';
 
 import { chaptersOf, CJK, sessionMapOf, sessionRecord, type Session } from './fake-sessions.ts';
-import { AREAS, CLOSED, projectSeeds, UNLINKED_SESSIONS, type Bucket, type ChangeSeed, type SessionSeed } from './fixtures.ts';
+import { AREAS, CLOSED_PROJECTS, projectSeeds, SOURCES, UNLINKED_SESSIONS, type Bucket, type ChangeSeed, type SessionSeed } from './fixtures.ts';
 
 // A stand-in for the plugin's server: it answers every `base.*` call from the fixtures and applies the user's
 // operations to them in memory, so a screen can be used (and undone) without a center. It follows the server's rules
@@ -19,7 +18,7 @@ import { AREAS, CLOSED, projectSeeds, UNLINKED_SESSIONS, type Bucket, type Chang
 type Item = ModuleItem & { module: ModuleId; slot: string; deleted_at: string | null };
 type Change = ChangeSeed & { event_id: number; at: string };
 type Project = {
-  id: string; title: string; stage: Stage; priority: Priority | null; priority_locked: boolean; template: TemplateId | null;
+  id: string; title: string; stage: Stage; stage_before_park: Stage | null; priority: Priority | null; priority_locked: boolean; template: TemplateId | null;
   remark: { template: TemplateId; reason: string; at: string } | null; area: string | null; updated_at: string; items: Item[]; changes: Change[];
 };
 type Counts = Record<Bucket, number>;
@@ -31,7 +30,10 @@ const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;
 const QUIET_AFTER_DAYS = 7;
 const BRIEFING_LIMIT = 7;
+const SEARCH_LIMIT = 20;
 const BUCKETS: Bucket[] = ['needs_input', 'failed', 'review', 'running', 'done'];
+const PREVIEW_HOST = 'preview-host';
+const dayFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
 
 export type FakeBase = {
   invoke(method: string, input: unknown): Promise<unknown>;
@@ -89,12 +91,22 @@ export function createFakeBase(clock: Date): FakeBase {
       if (item.requires) items[position].content = { ...item.content, depends_on: item.requires.map((required) => outcomes[required].id) };
     });
     return {
-      id, title: seed.title, stage: seed.stage ?? 'build', priority: seed.priority, priority_locked: false, template: seed.template, area: seed.area, items,
+      id, title: seed.title, stage: seed.stage ?? 'build', stage_before_park: seed.stage === 'parked' ? 'build' : null, priority: seed.priority, priority_locked: false,
+      template: seed.template, area: seed.area, items,
       remark: seed.remark ? { ...seed.remark, at: ago(2 * 24 * 60) } : null, updated_at: ago(seed.updatedMinutesAgo),
       changes: (seed.changes ?? []).map((change, nth) => ({ ...change, event_id: ++eventIds, at: ago((nth + 1) * 26 * 60) })),
     };
   });
   addSessions(null, UNLINKED_SESSIONS);
+  // Closed projects come last, so the open ones and their sessions keep the ids and short ids they always had.
+  for (const seed of CLOSED_PROJECTS) {
+    const id = 'p_' + (projects.length + 1);
+    projects.push({
+      id, title: seed.title, stage: seed.stage, stage_before_park: null, priority: null, priority_locked: false, template: seed.template, remark: null, area: seed.area,
+      updated_at: ago(seed.endedDaysAgo * 24 * 60), items: [], changes: [],
+    });
+    addSessions(id, [{ title: CJK.test(seed.title) ? `${seed.title}：收尾` : `Wrap up ${seed.title}`, bucket: 'done', reason: 'finished', minutesAgo: seed.endedDaysAgo * 24 * 60 }]);
+  }
   for (const project of projects) for (const change of project.changes) events.set(change.event_id, { project: project.id, undo() {}, redo() {} });
 
   const countsOf = (project: string | null): Counts => Object.fromEntries(BUCKETS.map((bucket) =>
@@ -136,15 +148,30 @@ export function createFakeBase(clock: Date): FakeBase {
       lines: scoped.filter((project) => !isClosed(project)).map(lineOf).sort((a, b) =>
         Number(a.tier === 'later') - Number(b.tier === 'later') || rank(a.priority) - rank(b.priority) || order[a.health] - order[b.health] || (a.last_activity_at < b.last_activity_at ? 1 : -1)),
       no_project: area === undefined ? { health: healthOf(unlinked, lastActivityOf(null)), sessions: unlinked, last_activity_at: lastActivityOf(null) } : null,
-      closed: (area === undefined ? Object.values(CLOSED).reduce((sum, count) => sum + count, 0) : CLOSED[area] ?? 0) + scoped.filter(isClosed).length,
+      // A project closed here last changed when it closed.
+      closed: scoped.filter(isClosed).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1)).map((project) => ({
+        project_id: project.id, title: project.title, template: project.template, area: project.area, stage: project.stage as 'done' | 'abandoned' | 'merged', ended_at: project.updated_at,
+      })),
+      sources: SOURCES,
     };
   }
+
+  /** As the server names a source (plugin/server/citation-labels.ts); the fixtures cite only chapters and turns. */
+  function sourceLabel(address: string): string {
+    const [, short, part] = /^s:([^\s#]+)#(.+)$/.exec(address)!;
+    const session = sessions.find((each) => each.short === short)!;
+    if (!part.startsWith('c')) return `${session.title} · Turn ${part}`;
+    const chapter = chaptersOf(session)[Number(part.slice(1)) - 1];
+    return `${session.title} › ${chapter.title} · ${dayFormat.format(new Date(chapter.ended_at ?? chapter.started_at))}`;
+  }
+  const labelled = <Item extends { sources: string[] }>(item: Item) => ({ ...item, source_labels: Object.fromEntries(item.sources.map((source) => [source, sourceLabel(source)])) });
 
   function board(project: Project) {
     const line = lineOf(project);
     return {
       project: {
-        id: project.id, title: project.title, stage: project.stage, priority: project.priority, priority_locked: project.priority_locked, template: project.template,
+        id: project.id, title: project.title, stage: project.stage, stage_before_park: project.stage_before_park, priority: project.priority, priority_locked: project.priority_locked,
+        template: project.template,
         template_remark: project.remark && project.remark.template !== project.template ? project.remark : null, area: project.area,
       },
       health: line.health, position: line.position, updated_at: project.updated_at, last_activity_at: line.last_activity_at, sessions: line.sessions,
@@ -156,8 +183,8 @@ export function createFakeBase(clock: Date): FakeBase {
           const count = (state: ItemState): number => items.filter((item) => item.state === state).length;
           return {
             id: slot.id, label: slotLabel(slot, project.template), cap: slot.cap, below_line: below.length, done: count('done'), superseded: count('superseded'), archived: count('archived'),
-            shown: shown.map((item) => ({
-              id: item.id, seq: item.seq, content: item.content, locks: item.locks, settled: isSettled(slot, item.content), source_count: item.sources.length,
+            shown: shown.map((item) => labelled({
+              id: item.id, seq: item.seq, content: item.content, locks: item.locks, settled: isSettled(slot, item.content), source_count: item.sources.length, sources: item.sources,
               created_by: item.created_by, created_at: item.created_at,
             })),
           };
@@ -170,7 +197,8 @@ export function createFakeBase(clock: Date): FakeBase {
     return MODULES[module].slots.map((slot) => {
       const items = itemsOf(project)(module, slot.id);
       const active = items.filter((item) => item.state === 'active');
-      const strip = ({ id, seq, state, ended_at, content, sources, locks, created_by, created_at }: ModuleItem) => ({ id, seq, state, ended_at, content, sources, locks, created_by, created_at });
+      const strip = ({ id, seq, state, ended_at, content, sources, locks, created_by, created_at }: ModuleItem) =>
+        labelled({ id, seq, state, ended_at, content, sources, locks, created_by, created_at });
       return {
         id: slot.id, label: slotLabel(slot, project.template), cap: slot.cap, active: active.map(strip), below_line: foldLine(slot, active).below.map((item) => item.id),
         done: items.filter((item) => item.state === 'done').map(strip), superseded: items.filter((item) => item.state === 'superseded').map(strip),
@@ -185,8 +213,30 @@ export function createFakeBase(clock: Date): FakeBase {
     .map((session, index) => ({
       address: 's:' + session.short, title: session.title, bucket: session.bucket, reason: session.reason, since: session.since,
       // Paseo no longer knows a session it has not seen for long: such a row cannot be opened.
-      agent: session.bucket === 'done' && index % 2 === 1 ? null : { agentId: 'agent-' + session.short, serverId: 'preview-host' },
+      agent: session.bucket === 'done' && index % 2 === 1 ? null : { agentId: 'agent-' + session.short, serverId: PREVIEW_HOST },
     }));
+
+  /** Projects by title, then module items, then what was said in chapters, as the server orders its hits. */
+  function search(query: string, area: string | undefined) {
+    const needle = query.trim().toLowerCase();
+    const scoped = projects.filter((project) => area === undefined || project.area === area);
+    // The prose of an item, as the server indexes it: no reference ids, status words or dates.
+    const words = (content: Record<string, unknown>): string => Object.entries(content).filter(([key]) => !['depends_on', 'chosen', 'status'].includes(key))
+      .flatMap(([, value]) => [value].flat()).filter((value) => typeof value === 'string' && !/^\d{4}-\d{2}-\d{2}/.test(value)).join(' ');
+    const said = sessions.filter((session) => area === undefined || scoped.some((project) => project.id === session.project)).flatMap((session) =>
+      chaptersOf(session).flatMap((chapter) => [chapter.asked, chapter.outcome]).filter((statement) => statement.text.toLowerCase().includes(needle)).map((statement) => ({
+        kind: 'message' as const, address: statement.sources[0], session_title: session.title, project_id: session.project,
+        project_title: session.project === null ? null : find(session.project)!.title, at: session.since, snippet: statement.text,
+      })));
+    const ledger = [
+      ...scoped.filter((project) => project.title.toLowerCase().includes(needle)).map((project) => ({ kind: 'project' as const, project_id: project.id, title: project.title, snippet: project.title })),
+      ...scoped.flatMap((project) => project.items.filter((item) => item.deleted_at === null && words(item.content).toLowerCase().includes(needle)).map((item) => ({
+        kind: 'module_item' as const, project_id: project.id, project_title: project.title, module: item.module,
+        list: listLabel(item.module, slotOf(item.module, item.slot)!, project.template), item_id: item.id, state: item.state, snippet: words(item.content),
+      }))),
+    ];
+    return [...ledger.slice(0, SEARCH_LIMIT), ...said.slice(0, SEARCH_LIMIT)];
+  }
 
   function record(address: string, offset: number) {
     const [, short, part] = /^s:([^\s#]+)#(.+)$/.exec(address) ?? [];
@@ -286,7 +336,10 @@ export function createFakeBase(clock: Date): FakeBase {
     }
     if (op === 'create_project') {
       const id = 'p_' + (projects.length + 1);
-      projects.push({ id, title: String(args.title), stage: 'idea', priority: (args.priority ?? null) as Priority | null, priority_locked: false, template: null, remark: null, area: null, updated_at: clock.toISOString(), items: [], changes: [] });
+      projects.push({
+        id, title: String(args.title), stage: 'idea', stage_before_park: null, priority: (args.priority ?? null) as Priority | null, priority_locked: false, template: null, remark: null,
+        area: null, updated_at: clock.toISOString(), items: [], changes: [],
+      });
       addSessions(id, [{ title: `Start ${String(args.title)}`, bucket: 'running', reason: null, minutesAgo: 0 }]);
       events.set(++eventIds, { project: id, undo() {}, redo() {} });
       notify({ home: true, projects: [id], sessions: [] });
@@ -328,7 +381,7 @@ export function createFakeBase(clock: Date): FakeBase {
       set_template: () => void (project.template = args.template as TemplateId),
       set_area: () => void (project.area = args.area as string | null),
       set_priority: () => void Object.assign(project, { priority: args.priority, priority_locked: true }),
-      transition_stage: () => void (project.stage = args.stage as Stage),
+      transition_stage: () => void Object.assign(project, { stage: args.stage, stage_before_park: args.stage === 'parked' ? project.stage : null }),
       unlock_field: () => void (item!.locks = item!.locks.filter((field) => field !== args.field)),
     };
     if (!changes[op]) return refuse('not_allowed', `the preview does not apply ${op}`);
@@ -341,11 +394,13 @@ export function createFakeBase(clock: Date): FakeBase {
     [baseProject.name]: ({ id }: { id: string }) => value(find(id) ? board(find(id)!) : null),
     [baseSessions.name]: ({ project }: { project?: string }) => value(sessionList(project ?? null)),
     [baseModule.name]: ({ project, module }: { project: string; module: ModuleId }) => value(find(project) ? moduleItems(find(project)!, module) : null),
-    [baseSessionMap.name]: ({ session: address }: { session: string }) => {
-      const session = sessions.find((each) => 's:' + each.short === address);
-      // The server refuses an address of no session; so does this.
-      if (!session) throw new Error(`No session at ${address}`);
-      return value(sessionMapOf(session));
+    [baseSessionMap.name]: (input: { session: string } | { agentId: string; serverId: string }) => {
+      const session = sessions.find((each) => ('session' in input ? 's:' + each.short === input.session : 'agent-' + each.short === input.agentId && input.serverId === PREVIEW_HOST));
+      if (!session) return value(null);
+      return value({
+        ...sessionMapOf(session), projects: session.project === null ? [] : [{ id: session.project, title: find(session.project)!.title }],
+        agent: sessionList(session.project).find((row) => row.address === 's:' + session.short)!.agent,
+      });
     },
     [baseBriefing.name]: ({ area }: { area?: string }) => value(briefing(area)),
     [baseAreas.name]: () => value(areas),
@@ -353,8 +408,9 @@ export function createFakeBase(clock: Date): FakeBase {
     [baseProjectChanges.name]: ({ project }: { project: string }) => value({
       since: ago(7 * 24 * 60), changes: find(project)!.changes.map(({ event_id, at, op, module, list, text }) => ({ event_id, at, op, module, list, text, reverted_by: revertedBy.get(event_id) ?? null })),
     }),
+    [baseSearch.name]: ({ query, area }: { query: string; area?: string }) => value(search(query, area)),
+    [baseMapQueue.name]: () => value({ due: 3, stopped: 1, unmapped: 40 }),
     [baseOperate.name]: ({ op, args }: { op: string; args: Record<string, unknown> }) => operate(op, args),
-    [boardOperate.name]: ({ op, args }: { op: string; args: Record<string, unknown> }) => operate(op, args),
     [baseAreasWrite.name]: ({ areas: wanted }: { areas: string[] }) => {
       const used = projects.find((project) => project.area !== null && !wanted.includes(project.area));
       if (used) return refuse('conflict', `${used.title} is still filed under ${used.area}`);
@@ -393,6 +449,9 @@ export function createFakeBase(clock: Date): FakeBase {
           ...modulesOf(project.template).map((module): [PluginRpcContract, unknown] => [baseModule, { project: project.id, module }]),
         ]),
         ...sessions.map((session): [PluginRpcContract, unknown] => [baseSessionMap, { session: 's:' + session.short }]),
+        [baseSessionMap, { agentId: 'agent-' + sessions[0].short, serverId: PREVIEW_HOST }], [baseSessionMap, { agentId: 'agent-gone', serverId: PREVIEW_HOST }],
+        [baseSessionMap, { session: 's:nosuchsession' }], [baseMapQueue, {}],
+        ...[['relay'], ['备份', 'Personal'], ['first'], ['nothing like this']].map(([query, area]): [PluginRpcContract, unknown] => [baseSearch, { query, area }]),
         ...[...cited, 'chunk:12', 'digest:7', 'event:5001', 'question:q_1', 'question:q_none'].map((address): [PluginRpcContract, unknown] => [baseRecord, { address }]),
       ];
     },

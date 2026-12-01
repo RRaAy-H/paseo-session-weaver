@@ -364,6 +364,10 @@ export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: 
 
 const ON_FOCUS_PROJECT = `EXISTS (SELECT 1 FROM contributions c JOIN projects p ON p.id=c.project_id
   WHERE c.session_key=s.key AND c.deleted_at IS NULL AND p.deleted_at IS NULL AND p.priority IN ('P0','P1'))`;
+/** Sessions `s` that have turns and no map yet, leaving out ignored ones: what the backfill would queue. */
+const UNMAPPED = `coalesce(s.ignored,0)=0 AND s.merged_into IS NULL
+  AND EXISTS (SELECT 1 FROM turns t WHERE t.session_key=s.key)
+  AND NOT EXISTS (SELECT 1 FROM session_maps m WHERE m.session_key=s.key)`;
 
 /**
  * The session whose map is next: one a digest marked (`backfill` false; the longest waiting first), or one the
@@ -388,12 +392,16 @@ export function retryFailedMaps(db: DatabaseSync): number {
   return Number(db.prepare('UPDATE session_maps SET failures=0 WHERE failures>=? AND due_since IS NOT NULL').run(MAP_MAX_FAILURES).changes);
 }
 
-/** How many maps wait to be brought up to date, and how many of those stopped after their failures. */
-export function mapQueue(db: DatabaseSync): { due: number; stopped: number } {
+/**
+ * How many maps wait to be brought up to date, how many of those stopped after their failures, and how many sessions
+ * have no map yet for the backfill to queue.
+ */
+export function mapQueue(db: DatabaseSync): { due: number; stopped: number; unmapped: number } {
   const row = db
     .prepare('SELECT count(*) AS due, coalesce(sum(failures>=?), 0) AS stopped FROM session_maps WHERE due_since IS NOT NULL')
     .get(MAP_MAX_FAILURES)!;
-  return { due: Number(row.due), stopped: Number(row.stopped) };
+  const { unmapped } = db.prepare(`SELECT count(*) AS unmapped FROM sessions s WHERE ${UNMAPPED}`).get()!;
+  return { due: Number(row.due), stopped: Number(row.stopped), unmapped: Number(unmapped) };
 }
 
 /**
@@ -418,10 +426,7 @@ export function queueMapBackfill(db: DatabaseSync, now: Date, limit: number): nu
   const { changes } = db
     .prepare(
       `INSERT INTO session_maps (session_key, due_since, backfill, updated_at)
-       SELECT s.key, ?1, 1, ?1 FROM sessions s
-       WHERE coalesce(s.ignored,0)=0 AND s.merged_into IS NULL
-         AND EXISTS (SELECT 1 FROM turns t WHERE t.session_key=s.key)
-         AND NOT EXISTS (SELECT 1 FROM session_maps m WHERE m.session_key=s.key)
+       SELECT s.key, ?1, 1, ?1 FROM sessions s WHERE ${UNMAPPED}
        ORDER BY ${ON_FOCUS_PROJECT} DESC, s.last_seen DESC, s.key LIMIT ?2`,
     )
     .run(now.toISOString(), limit);

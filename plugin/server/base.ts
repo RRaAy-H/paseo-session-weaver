@@ -5,22 +5,30 @@ import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { ContextAddressError, parseAddress, parseChapterAddress } from '../../src/context/address.ts';
 import { markOverviewRead, resolveSession } from '../../src/context/read.ts';
 import { getSessionMap, readChapter } from '../../src/context/session-map.ts';
-import { explicitItem, type Upstream } from '../../src/context/upstream.ts';
+import { explicitItem } from '../../src/context/upstream.ts';
 import { executeUserOperation } from '../../src/domain/execute.ts';
-import { briefing, homeLines, USER_READER } from '../../src/domain/modules/home.ts';
+import { briefing, homeLines, projectChanges, USER_READER } from '../../src/domain/modules/home.ts';
 import { readAreas, writeAreas } from '../../src/domain/modules/ops.ts';
 import { getModuleItems, getProjectBoard, listBoardSessions } from '../../src/domain/modules/read.ts';
+import { sessionLinks } from '../../src/domain/read.ts';
 import { OpRejected, type DomainDeps } from '../../src/domain/types.ts';
+import type { OverviewSources } from '../../src/mcp/context-tools.ts';
 import type { ChangeFeed } from '../../src/server/change-feed.ts';
+import { collectionHealth } from '../../src/server/coverage.ts';
+import { searchBase } from '../../src/server/search.ts';
+import { mergeTarget } from '../../src/server/sessions-repo.ts';
 import { assignShortIds } from '../../src/shared/session-key.ts';
 import type { StreamMessage } from '../../src/shared/stream-protocol.ts';
+import { mapQueue } from '../../src/understand/chapters.ts';
 import {
-  baseAreas, baseAreasWrite, baseBriefing, baseChanges, baseHome, baseModule, baseOperate, baseProject, baseRecord, baseSeen, baseSessionMap, baseSessions,
+  baseAreas, baseAreasWrite, baseBriefing, baseChanges, baseHome, baseMapQueue, baseModule, baseOperate, baseProject, baseProjectChanges, baseRecord, baseSearch,
+  baseSeen, baseSessionMap, baseSessions,
 } from '../shared/base.ts';
 
 import { readBoardSource } from './board-source.ts';
+import { citationLabels } from './citation-labels.ts';
 
-type Available = { db: DatabaseSync; feed: ChangeFeed; sources: { upstream?: Upstream } };
+type Available = { db: DatabaseSync; feed: ChangeFeed; sources: OverviewSources };
 type BaseOptions = {
   center(): Promise<Available | { reason: string }>;
   /** The center for a write; rejects while there is none. */
@@ -30,14 +38,24 @@ type BaseOptions = {
 };
 type Change = { home: boolean; projects: string[]; sessions: string[] };
 
-/** The columns of a project an event of the base may hold: the three settings, and what the user's write of one carries along. */
-const PROJECT_SETTINGS = ['template', 'area', 'priority', 'locks', 'user_touched'];
+/**
+ * The columns of a project an event of the base may change: its settings and stage, its deletion when its creation is
+ * undone, and what the user's write of one carries along.
+ */
+const PROJECT_COLUMNS = ['template', 'area', 'priority', 'stage', 'stage_before_park', 'merged_into', 'deleted_at', 'vetoed', 'locks', 'user_touched'];
 
 // The same lookup the board uses to open a session's agent in Paseo.
 const agentObservation = `SELECT o.external_id AS agentId, s.server_id AS serverId FROM session_sources o
   JOIN ingest_sources s USING(source_id) JOIN sessions session ON session.key=o.session_key
   WHERE s.kind='paseo' AND s.server_id IS NOT NULL AND o.session_key=?
   ORDER BY (o.source_id=session.content_owner) DESC, o.last_seen DESC, o.external_id LIMIT 1`;
+
+/** Gives an item a label for each of its sources, looked up for all the items at once; a source that names nothing keeps its address. */
+function sourceLabeller(db: DatabaseSync, items: Array<{ sources: string[] }>) {
+  const labels = citationLabels(db, items.flatMap((item) => item.sources));
+  return <Item extends { sources: string[] }>(item: Item): Item & { source_labels: Record<string, string> } =>
+    ({ ...item, source_labels: Object.fromEntries(item.sources.map((source) => [source, labels[source] ?? source])) });
+}
 
 /** What a feed message means for the base's reads; `null` when it touches none of them (questions, scheduler status). */
 function changeOf(db: DatabaseSync, message: StreamMessage, sessionKeys: string[]): Change | null {
@@ -72,21 +90,56 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
     for (const notify of homeListeners) notify();
   };
 
-  server.handle(baseHome, ({ area, language }) => read(({ db }, now) => homeLines(db, now, { area }, language)));
-  server.handle(baseProject, ({ id, language }) => read(({ db }, now) => getProjectBoard(db, now, id, language)));
+  server.handle(baseHome, ({ area, language }) => read(({ db, sources }, now) => ({ ...homeLines(db, now, { area }, language), sources: collectionHealth(db, sources.config, now) })));
+  server.handle(baseProject, ({ id, language }) => read(({ db }, now) => {
+    const board = getProjectBoard(db, now, id, language);
+    if (board === null) return null;
+    const labelled = sourceLabeller(db, board.modules.flatMap((module) => module.slots.flatMap((slot) => slot.shown)));
+    return { ...board, modules: board.modules.map((module) => ({ ...module, slots: module.slots.map((slot) => ({ ...slot, shown: slot.shown.map(labelled) })) })) };
+  }));
   server.handle(baseSessions, ({ project }) => read(({ db }, now) => {
     const agent = db.prepare(agentObservation);
     return listBoardSessions(db, now, project ?? null).map(({ key, ...session }) => ({
       ...session, agent: (agent.get(key) as { agentId: string; serverId: string } | undefined) ?? null,
     }));
   }));
-  server.handle(baseModule, ({ project, module }) => read(({ db }) =>
-    db.prepare('SELECT 1 FROM projects WHERE id=? AND deleted_at IS NULL').get(project) ? getModuleItems(db, project, module) : null));
-  server.handle(baseSessionMap, ({ session }) => read(({ db }, now) => {
-    const parsed = parseAddress(session);
-    if (parsed.kind !== 'session') throw new ContextAddressError('Expected a session address');
-    return getSessionMap(db, now, resolveSession(db, parsed.session).key);
+  server.handle(baseModule, ({ project, module }) => read(({ db }) => {
+    if (!db.prepare('SELECT 1 FROM projects WHERE id=? AND deleted_at IS NULL').get(project)) return null;
+    const lists = getModuleItems(db, project, module);
+    const labelled = sourceLabeller(db, lists.flatMap((list) => [...list.active, ...list.done, ...list.superseded, ...list.archived, ...list.deleted]));
+    return lists.map((list) => ({
+      ...list, active: list.active.map(labelled), done: list.done.map(labelled), superseded: list.superseded.map(labelled), archived: list.archived.map(labelled),
+      deleted: list.deleted.map(labelled),
+    }));
   }));
+  server.handle(baseSessionMap, (input) => read(({ db }, now) => {
+    let observed: string;
+    if ('session' in input) {
+      const parsed = parseAddress(input.session);
+      if (parsed.kind !== 'session') throw new ContextAddressError('Expected a session address');
+      try {
+        observed = resolveSession(db, parsed.session).key;
+      } catch (error) {
+        // An address outlives its session the way a citation does: nothing is there.
+        if (error instanceof ContextAddressError) return null;
+        throw error;
+      }
+    } else {
+      // The session overview beside a conversation knows only the agent Paseo runs it in.
+      const row = db.prepare(`SELECT o.session_key FROM session_sources o JOIN ingest_sources s USING(source_id)
+        WHERE s.kind='paseo' AND s.server_id=? AND o.external_id=?`).get(input.serverId, input.agentId) as { session_key: string } | undefined;
+      if (row === undefined) return null;
+      observed = row.session_key;
+    }
+    const key = mergeTarget(db, observed);
+    return {
+      ...getSessionMap(db, now, key), projects: sessionLinks(db).get(key) ?? [],
+      agent: (db.prepare(agentObservation).get(key) as { agentId: string; serverId: string } | undefined) ?? null,
+    };
+  }));
+  server.handle(baseProjectChanges, ({ project }) => read(({ db }, now) => projectChanges(db, now, project)));
+  server.handle(baseSearch, ({ query, area }) => read(({ db }) => searchBase(db, query, area)));
+  server.handle(baseMapQueue, () => read(({ db }) => mapQueue(db)));
   server.handle(baseBriefing, ({ area, language }) => read(({ db }, now) => briefing(db, now, { area, reader: USER_READER }, language)));
   server.handle(baseAreas, () => read(({ db }) => readAreas(db)));
   server.handle(baseRecord, ({ address, offset }) => read(async ({ db, sources }, now) => {
@@ -123,12 +176,20 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
     if (op === 'revert_event') {
       // Undo reaches as far as this surface writes; an event of the old ledger is undone where that is shown. An event
       // that does not exist is left to the operation to refuse.
-      const event = db.prepare('SELECT after FROM events WHERE id = ?').get(args.event_id) as { after: string } | undefined;
+      const event = db.prepare('SELECT before, after FROM events WHERE id = ?').get(args.event_id) as { before: string; after: string } | undefined;
+      const inserted = JSON.parse(event?.before ?? '{}') as Record<string, unknown>;
       const changed = Object.entries(JSON.parse(event?.after ?? '{}') as Record<string, Record<string, unknown>>);
+      const hasProject = changed.some(([entity]) => entity.startsWith('projects:'));
       const isOfBase = changed.every(([entity, columns]) =>
-        entity.startsWith('module_items:') || (entity.startsWith('projects:') && Object.keys(columns).every((column) => PROJECT_SETTINGS.includes(column))));
+        entity.startsWith('module_items:') ||
+        (entity.startsWith('projects:') && (inserted[entity] === null || Object.keys(columns).every((column) => PROJECT_COLUMNS.includes(column)))) ||
+        // A project created from a session links it in the same event, and a merge carries the project's sessions along.
+        (entity.startsWith('contributions:') && hasProject));
       if (!isOfBase) {
-        return { status: 'rejected' as const, code: 'not_allowed', message: `event ${args.event_id} changed more than module items and a project's template, area and priority` };
+        return {
+          status: 'rejected' as const, code: 'not_allowed',
+          message: `event ${args.event_id} changed more than module items and a project's settings, stage or creation`,
+        };
       }
     }
     return executeUserOperation(db, deps, op, args);

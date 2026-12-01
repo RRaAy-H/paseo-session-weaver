@@ -128,6 +128,19 @@ export function sourceState(source: SourceRow | undefined, now: Date): SourceCov
   return 'ok';
 }
 
+/** The states of a source, the worst first. */
+const STATES_WORST_FIRST: Array<SourceCoverage['state']> = ['never_reported', 'offline', 'daemon_down', 'ok'];
+
+/**
+ * Whether collection is healthy, in a line: how many sources are configured, how many of them are not `ok`, and the
+ * worst state among them (`null` with none configured).
+ */
+export function collectionHealth(db: DatabaseSync, config: SourceConfig, now: Date): { total: number; not_ok: number; worst: SourceCoverage['state'] | null } {
+  const rows = new Map((db.prepare('SELECT * FROM ingest_sources').all() as SourceRow[]).map((row) => [row.source_id, row]));
+  const states = [...configuredSources(db, config).keys()].map((id) => sourceState(rows.get(id), now));
+  return { total: states.length, not_ok: states.filter((state) => state !== 'ok').length, worst: STATES_WORST_FIRST.find((state) => states.includes(state)) ?? null };
+}
+
 export function sourceCoverage(db: DatabaseSync, config: SourceConfig, now: Date): SourceCoverage[] {
   const configured = configuredSources(db, config);
   const rows = new Map((db.prepare('SELECT * FROM ingest_sources').all() as SourceRow[]).map((r) => [r.source_id, r]));

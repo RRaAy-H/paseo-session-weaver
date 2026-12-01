@@ -170,20 +170,24 @@ test('a project with no template and no items still has a line', () => {
   expect(line(p)).toMatchObject({ tier: 'later', priority: null, template: null, area: null, position: null, sentence: null, next_step: null, updated_at: NOW });
 });
 
-test('Focus is P0 and P1, Later is the rest, and closed projects are only counted', () => {
+test('Focus is P0 and P1, Later is the rest, and closed projects are listed apart, the latest to end first', () => {
   const p0 = project('P0', { priority: 'P0' });
   const p1 = project('P1', { priority: 'P1' });
   const p2 = project('P2', { priority: 'P2' });
   const p3 = project('P3', { priority: 'P3' });
   const unset = project('Unset');
   const parked = project('Parked', { priority: 'P0', stage: 'parked' });
-  project('Done', { priority: 'P0', stage: 'done' });
-  project('Dropped', { stage: 'abandoned' });
+  const done = project('Done', { priority: 'P0', stage: 'done', daysOld: 2 });
+  const dropped = project('Dropped', { template: 'research', daysOld: 1 });
+  t.user('transition_stage', { project: dropped, stage: 'abandoned' });
   const reverted = t.ai('create_project', { title: 'Deleted' });
   t.user('revert_event', { event_id: reverted.event_id });
 
   const home = homeLines(t.db, now, {});
-  expect(home.closed).toBe(2);
+  expect(home.closed).toEqual([
+    { project_id: dropped, title: 'Dropped', template: 'research', area: null, stage: 'abandoned', ended_at: NOW },
+    { project_id: done, title: 'Done', template: null, area: null, stage: 'done', ended_at: ago(48) },
+  ]);
   expect(home.lines.map((entry) => [entry.project_id, entry.tier])).toEqual([
     [p0, 'focus'], [p1, 'focus'], [parked, 'later'], [p2, 'later'], [p3, 'later'], [unset, 'later'],
   ]);
@@ -209,7 +213,7 @@ test('an area limits the lines and the closed count to its projects and leaves o
 
   const company = homeLines(t.db, now, { area: '公司' });
   expect(company.lines.map((entry) => entry.project_id)).toEqual([work]);
-  expect(company.closed).toBe(1);
+  expect(company.closed.map((closed) => closed.title)).toEqual(['Work, finished']);
   expect(company.no_project).toBeNull();
   expect(homeLines(t.db, now, { area: '个人' }).lines.map((entry) => entry.project_id)).toEqual([home]);
   expect(homeLines(t.db, now, {}).lines).toHaveLength(3);
@@ -242,7 +246,9 @@ test("a project's board lists its template's modules in order, each list with wh
   session('claude:wait0001', { status: 'blocked', project: p });
 
   const board = getProjectBoard(t.db, now, p)!;
-  expect(board.project).toEqual({ id: p, title: 'Importer', stage: 'idea', priority: 'P1', priority_locked: true, template: 'build', template_remark: null, area: null });
+  expect(board.project).toEqual({
+    id: p, title: 'Importer', stage: 'idea', stage_before_park: null, priority: 'P1', priority_locked: true, template: 'build', template_remark: null, area: null,
+  });
   expect(board).toMatchObject({ health: 'needs_you', position: '0 of 1 outcomes done, working on Importer ships', updated_at: NOW, sessions: { needs_input: 1 } });
   expect(getProjectBoard(t.db, now, p, 'zh')!.position).toBe('1 个成果完成 0 个，正在做 Importer ships');
   expect(board.modules.map((module) => [module.id, module.question])).toEqual([
@@ -257,7 +263,9 @@ test("a project's board lists its template's modules in order, each list with wh
   const [nowList, nextList] = board.modules[2].slots;
   expect(nowList).toMatchObject({ id: 'now', label: 'Now', cap: 3, below_line: 3, done: 1, superseded: 1, archived: 0 });
   expect(nowList.shown.map((entry) => entry.content.text)).toEqual(['mine', 'c', 'd']);
-  expect(nowList.shown[0]).toEqual({ id: mine, seq: 8, content: { text: 'mine' }, locks: ['text'], settled: false, source_count: 2, created_by: 'user', created_at: NOW });
+  expect(nowList.shown[0]).toEqual({
+    id: mine, seq: 8, content: { text: 'mine' }, locks: ['text'], settled: false, source_count: 2, sources: ['chunk:3', 'chunk:4'], created_by: 'user', created_at: NOW,
+  });
   expect(nowList.shown[1]).toMatchObject({ locks: [], source_count: 1, created_by: 'ai:curator' });
   expect(nextList).toEqual({ id: 'next', label: 'Next', cap: 5, shown: [], below_line: 0, done: 0, superseded: 0, archived: 0 });
   expect(board.modules[1].slots).toEqual([]);

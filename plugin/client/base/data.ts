@@ -5,7 +5,6 @@ import { createContext, createElement, useContext, useEffect, useState, type Rea
 import type { z } from 'zod';
 
 import { baseChanges, baseOperate } from '../../shared/base.ts';
-import { boardOperate } from '../../shared/board-writes.ts';
 
 /** What a base screen is given by the host, and how it leaves for another screen. */
 export type Surface = PluginHostProps & Pick<PluginClientContext, 'openScreen' | 'openSettings'> & Pick<PluginSurfaceProps, 'navigation'>;
@@ -23,18 +22,20 @@ export const useBase = (): Surface => useContext(BaseContext)!;
 
 /**
  * Whether a `base.changes` event makes the read cached under `queryKey` (`[BASE_KEY, host, read, input]`) stale. The
- * sessions of no project have no id to be named by, so any change of the home page covers them; a record follows the
- * session it quotes, since a chapter still open and a turn in progress grow.
+ * sessions of no project have no id to be named by, so any change of the home page covers them, and so does a search,
+ * which reads across projects; a record follows the session it quotes, since a chapter still open and a turn in
+ * progress grow. A map read by its agent has no address in its key, so any session's change may be its own.
  */
 export function isStale(change: Change, queryKey: readonly unknown[]): boolean {
   if (change === 'ready') return true;
   const read = String(queryKey[2]);
   const input = queryKey[3] as { id?: string; project?: string; session?: string; address?: string };
-  if (read === 'home' || read === 'briefing' || read === 'areas') return change.home;
+  if (read === 'home' || read === 'briefing' || read === 'areas' || read === 'search') return change.home;
   if (read === 'project') return change.projects.includes(input.id!);
   if (read === 'sessions' && input.project === undefined) return change.home;
   if (read === 'module' || read === 'sessions' || read === 'project-changes') return change.projects.includes(input.project!);
-  if (read === 'session-map') return change.sessions.includes(input.session!);
+  if (read === 'session-map') return input.session === undefined ? change.sessions.length > 0 : change.sessions.includes(input.session);
+  if (read === 'map-queue') return change.sessions.length > 0;
   if (read === 'record') return change.sessions.some((session) => input.address!.startsWith(session + '#'));
   return false;
 }
@@ -77,16 +78,17 @@ export function useNow(): number {
   return now;
 }
 
-type Write<I extends z.ZodType> = {
+type Write = {
   /** Resolves with the applied operation (its `event_id` is what Undo reverts), or `undefined` once `error` says why not. */
-  run(operation: Parameters<RpcCall<I, typeof baseOperate.output>>[0]): Promise<Applied | undefined>;
+  run(operation: Parameters<RpcCall<typeof baseOperate.input, typeof baseOperate.output>>[0]): Promise<Applied | undefined>;
   isRunning: boolean;
   /** The refusal's own message, or the failure of the call; empty while there is none. */
   error: string;
 };
 
-function useWrite<I extends z.ZodType>(contract: PluginRpcContract<I, typeof baseOperate.output>): Write<I> {
-  const write = useRpc(contract);
+/** The user's own change through `base.operate`. Nothing is refreshed here: the change comes back over `base.changes`. */
+export function useOperate(): Write {
+  const write = useRpc(baseOperate);
   const [progress, setProgress] = useState({ isRunning: false, error: '' });
   return {
     ...progress,
@@ -105,12 +107,3 @@ function useWrite<I extends z.ZodType>(contract: PluginRpcContract<I, typeof bas
     },
   };
 }
-
-/** The user's own change through `base.operate`. Nothing is refreshed here: the change comes back over `base.changes`. */
-export const useOperate = (): Write<typeof baseOperate.input> => useWrite(baseOperate);
-
-/**
- * Parking a project (`transition_stage`) and creating one (`create_project`) are not among `base.operate`'s
- * operations yet, so those two go through the old board's write, which reaches the same executor.
- */
-export const useBoardOperate = (): Write<typeof boardOperate.input> => useWrite(boardOperate);

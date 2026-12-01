@@ -197,6 +197,8 @@ export type BoardItem = {
   /** Its status says it is finished or given up: it is shown without taking one of the list's `cap` places. */
   settled: boolean;
   source_count: number;
+  /** The evidence addresses it rests on, which the card lists when its count is pressed. */
+  sources: string[];
   created_by: string;
   created_at: string;
 };
@@ -225,6 +227,8 @@ export type ProjectBoard = {
     id: string;
     title: string;
     stage: Stage;
+    /** Where a parked project resumes; `null` unless it is parked. */
+    stage_before_park: Stage | null;
     priority: Priority | null;
     /** The user set the priority, so an AI may not change it. */
     priority_locked: boolean;
@@ -244,7 +248,7 @@ export type ProjectBoard = {
   modules: BoardModule[];
 };
 
-type ProjectRow = { id: string; title: string; stage: Stage; priority: Priority | null; locks: string; template: TemplateId | null; template_remark: string | null; area: string | null; created_at: string };
+type ProjectRow = { id: string; title: string; stage: Stage; stage_before_park: Stage | null; priority: Priority | null; locks: string; template: TemplateId | null; template_remark: string | null; area: string | null; created_at: string };
 
 /**
  * One project as its page shows it; `null` when it does not exist or was deleted. `language` is that of the position
@@ -252,7 +256,7 @@ type ProjectRow = { id: string; title: string; stage: Stage; priority: Priority 
  */
 export function getProjectBoard(db: DatabaseSync, now: Date, id: string, language: Language = 'en'): ProjectBoard | null {
   const project = db
-    .prepare('SELECT id, title, stage, priority, locks, template, template_remark, area, created_at FROM projects WHERE id = ? AND deleted_at IS NULL')
+    .prepare('SELECT id, title, stage, stage_before_park, priority, locks, template, template_remark, area, created_at FROM projects WHERE id = ? AND deleted_at IS NULL')
     .get(id) as ProjectRow | undefined;
   if (project === undefined) return null;
   const remark = project.template_remark === null ? null : (JSON.parse(project.template_remark) as TemplateRemark);
@@ -265,6 +269,7 @@ export function getProjectBoard(db: DatabaseSync, now: Date, id: string, languag
       id: project.id,
       title: project.title,
       stage: project.stage,
+      stage_before_park: project.stage_before_park,
       priority: project.priority,
       priority_locked: readLocks(project).includes('priority'),
       template: project.template,
@@ -296,6 +301,7 @@ export function getProjectBoard(db: DatabaseSync, now: Date, id: string, languag
               locks: item.locks,
               settled: isSettled(slot, item.content),
               source_count: item.sources.length,
+              sources: item.sources,
               created_by: item.created_by,
               created_at: item.created_at,
             })),

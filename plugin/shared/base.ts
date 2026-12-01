@@ -1,7 +1,7 @@
 import { defineRpc, defineSubscription } from '@getpaseo/plugin';
 import { z } from 'zod';
 
-import { MODULE_IDS } from '../../src/domain/modules/definition.ts';
+import { MODEL_CHANGE_OPS, MODULE_IDS } from '../../src/domain/modules/definition.ts';
 import { TEMPLATE_IDS } from '../../src/domain/modules/templates.ts';
 import { OP_SCHEMAS } from '../../src/domain/ops.ts';
 import { PRIORITIES, STAGES } from '../../src/shared/vocab.ts';
@@ -24,31 +24,42 @@ const health = z.enum(['needs_you', 'moving', 'quiet']);
 const bucket = z.enum(['needs_input', 'failed', 'review', 'running', 'done']);
 const sessionCounts = z.object({ needs_input: count, failed: count, review: count, running: count, done: count });
 const content = z.record(text, z.unknown());
+const itemState = z.enum(['active', 'done', 'superseded', 'archived']);
+/** Every source address of an item with what to call it: "Session › Chapter · 6 Nov", "Session · Turn 12", "Excerpt · 6 Nov". */
+const sourceLabels = z.record(text, text);
+const agent = z.object({ agentId: text, serverId: text });
 const refusal = z.object({ status: z.literal('rejected'), code: text, message: text });
 
 function read<I extends z.ZodType, V extends z.ZodType>(name: string, input: I, value: V) {
   return defineRpc({ name: 'base.' + name, input, output: z.union([z.object({ reason: text }), z.object({ value })]) });
 }
 
-/** The home page: one line per open project, Focus before Later; `area` limits it to one of the user's areas. */
+/**
+ * The home page: one line per open project, Focus before Later; `area` limits it to one of the user's areas. `closed`
+ * are the projects that ended, the latest first: how (`stage`) and when. `sources` says whether collection is healthy:
+ * how many sources are configured, how many are not `ok`, and the worst state among them (`null` with none).
+ */
 export const baseHome = read('home', scope, z.object({
   lines: z.object({
     project_id: id, title: text, tier: z.enum(['focus', 'later']), priority, stage: z.enum(STAGES), template: template.nullable(), area: optionalText,
     health, position: optionalText, sentence: optionalText, next_step: optionalText, sessions: sessionCounts, updated_at: text, last_activity_at: text,
   }).array(),
   no_project: z.object({ health, sessions: sessionCounts, last_activity_at: optionalText }).nullable(),
-  closed: count,
+  closed: z.object({ project_id: id, title: text, template: template.nullable(), area: optionalText, stage: z.enum(['done', 'abandoned', 'merged']), ended_at: text }).array(),
+  sources: z.object({ total: count, not_ok: count, worst: z.enum(['never_reported', 'offline', 'daemon_down', 'ok']).nullable() }),
 }));
 
-const boardItem = z.object({ id, seq: z.int(), content, locks: texts, settled: z.boolean(), source_count: count, created_by: text, created_at: text });
+const boardItem = z.object({
+  id, seq: z.int(), content, locks: texts, settled: z.boolean(), source_count: count, sources: texts, source_labels: sourceLabels, created_by: text, created_at: text,
+});
 /**
  * One project's page: its modules in template order, each list with the items it shows and counts of the rest. A list
- * whose items carry a status (Path, Hypotheses) shows every `settled` item besides the `cap` open ones. `null`: no such
- * project.
+ * whose items carry a status (Path, Hypotheses) shows every `settled` item besides the `cap` open ones. A parked
+ * project resumes at `stage_before_park`. `null`: no such project.
  */
 export const baseProject = read('project', z.strictObject({ id, language }), z.object({
   project: z.object({
-    id, title: text, stage: z.enum(STAGES), priority, priority_locked: z.boolean(), template: template.nullable(),
+    id, title: text, stage: z.enum(STAGES), stage_before_park: z.enum(STAGES).nullable(), priority, priority_locked: z.boolean(), template: template.nullable(),
     template_remark: z.object({ template, reason: text, at: text }).nullable(), area: optionalText,
   }),
   health, position: optionalText, updated_at: text, last_activity_at: text, sessions: sessionCounts,
@@ -63,12 +74,11 @@ export const baseProject = read('project', z.strictObject({ id, language }), z.o
  * sessions of no project. `agent` is where Paseo opens the session.
  */
 export const baseSessions = read('sessions', z.strictObject({ project: id.optional() }), z.object({
-  address: text, title: text, bucket, reason: optionalText, since: text, agent: z.object({ agentId: text, serverId: text }).nullable(),
+  address: text, title: text, bucket, reason: optionalText, since: text, agent: agent.nullable(),
 }).array());
 
 const moduleItem = z.object({
-  id, seq: z.int(), state: z.enum(['active', 'done', 'superseded', 'archived']), ended_at: optionalText, content, sources: texts, locks: texts,
-  created_by: text, created_at: text,
+  id, seq: z.int(), state: itemState, ended_at: optionalText, content, sources: texts, source_labels: sourceLabels, locks: texts, created_by: text, created_at: text,
 });
 /**
  * Everything stored in one module, list by list: active items in rank order (`below_line` holds the ids of those
@@ -85,12 +95,45 @@ const chapter = z.object({
   key_moments: z.object({ kind: z.enum(['decision', 'result', 'failure', 'pivot']), text, turn: text }).array(),
   first_turn: text, last_turn: text, started_at: optionalText, ended_at: optionalText, closed: z.boolean(),
 });
-/** A session's map by its address (`s:<short>`): the header and the chapters, each statement with the turns it rests on. */
-export const baseSessionMap = read('session-map', z.strictObject({ session: id }), z.object({
+/**
+ * A session's map, by its address (`s:<short>`) or by the Paseo agent that runs it: the header and the chapters, each
+ * statement with the turns it rests on; the projects it is linked to; and the agent Paseo opens it in. `null`: no
+ * session has that address or agent.
+ */
+export const baseSessionMap = read('session-map', z.union([z.strictObject({ session: id }), z.strictObject({ agentId: id, serverId: id })]), z.object({
   session: text, title: text, bucket, bucket_reason: optionalText, bucket_since: optionalText,
   header: z.object({ goal: sourced, state: sourced, next: sourced.nullable() }).nullable(),
   chapters: chapter.array(), as_of_turn: z.int(), turns: z.int(), turns_behind: z.int(),
+  projects: z.object({ id, title: text }).array(), agent: agent.nullable(),
+}).nullable());
+
+/**
+ * What the model changed in a project's modules since `since` (a week before now), newest first, one entry per event.
+ * `text` is the item as the change left it, `list` the card and list it is in ("Now / Next · Next"). `reverted_by` is
+ * the event that undid it and is itself not undone: reverting that one brings the change back.
+ */
+export const baseProjectChanges = read('project-changes', z.strictObject({ project: id }), z.object({
+  since: text,
+  changes: z.object({ event_id: z.int(), at: text, op: z.enum(MODEL_CHANGE_OPS), module: moduleId, list: text, text, reverted_by: z.int().nullable() }).array(),
 }));
+
+/**
+ * The home page's search: projects whose title or brief matches, then module items, then messages and digests, each
+ * with what opens it (`project_id`, or the evidence `address`). `area` limits all of them to its projects.
+ */
+export const baseSearch = read('search', z.strictObject({ query: text.trim().min(1), area: id.optional() }), z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('project'), project_id: id, title: text, snippet: text }),
+  z.object({ kind: z.literal('module_item'), project_id: id, project_title: text, module: moduleId, list: text, item_id: id, state: itemState, snippet: text }),
+  z.object({
+    kind: z.enum(['message', 'digest']), address: text, session_title: optionalText, project_id: optionalText, project_title: optionalText, at: optionalText, snippet: text,
+  }),
+]).array());
+
+/**
+ * Where the session maps stand: how many wait to be brought up to date, how many of those stopped after their
+ * failures (`board.session-maps` retries them), and how many sessions have no map yet for its backfill to queue.
+ */
+export const baseMapQueue = read('map-queue', empty, z.object({ due: count, stopped: count, unmapped: count }));
 
 /** The few things most worth knowing now. `through_event_id` is what `base.seen` takes once the user has read them. */
 export const baseBriefing = read('briefing', scope, z.object({
@@ -149,14 +192,17 @@ const MODULE_OPS = [
   'clear_module_overflow', 'restore_module_item', 'set_template', 'set_area', 'set_priority',
 ] as const;
 /**
- * The user's own changes to modules and to a project's area, template and priority. `unlock_field` only for a module
- * item's field; `revert_event` only for an event that changed nothing but module items and those three settings
- * (anyone's event, and a revert can be reverted), refused with `not_allowed` otherwise.
+ * The user's own changes to modules and to a project's area, template, priority and stage, and a new project (a title
+ * and a priority; the model picks the template). `unlock_field` only for a module item's field; `revert_event` only
+ * for an event that changed nothing but module items, those settings, a project's stage (with the sessions a merge
+ * carried along) or its creation (anyone's event, and a revert can be reverted), refused with `not_allowed` otherwise.
  */
 export const baseOperate = defineRpc({
   name: 'base.operate',
   input: z.discriminatedUnion('op', [
     z.strictObject({ op: z.literal('unlock_field'), args: z.strictObject({ table: z.literal('module_items'), id, field: id }) }),
+    z.strictObject({ op: z.literal('create_project'), args: OP_SCHEMAS.create_project.pick({ title: true, priority: true }) }),
+    z.strictObject({ op: z.literal('transition_stage'), args: OP_SCHEMAS.transition_stage }),
     z.strictObject({ op: z.literal('revert_event'), args: OP_SCHEMAS.revert_event }),
     ...MODULE_OPS.map((op) => z.strictObject({ op: z.literal(op), args: OP_SCHEMAS[op] })),
   ]),
@@ -169,8 +215,9 @@ export const baseSeen = defineRpc({ name: 'base.seen', input: z.strictObject({ t
 
 /**
  * What to read again. `ready`: everything (the center just became available). Otherwise `home` covers `base.home`,
- * `base.briefing` and `base.areas`; `projects` are ids for `base.project`, `base.module` and `base.sessions`;
- * `sessions` are addresses for `base.session-map`.
+ * `base.briefing`, `base.areas` and `base.search`; `projects` are ids for `base.project`, `base.module`,
+ * `base.sessions` and `base.project-changes`; `sessions` are addresses for `base.session-map`, and any of them may
+ * have moved `base.map-queue`.
  */
 export const baseChanges = defineSubscription({
   name: 'base.changes',

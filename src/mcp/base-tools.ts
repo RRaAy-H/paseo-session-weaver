@@ -131,7 +131,7 @@ export function baseTools(db: DatabaseSync, deps: DomainDeps, language: Language
           const unlinked = listBoardSessions(db, now, null);
           if (unlinked.length > 0) lines.push(`No project · ${HEALTH[home.no_project.health]} · ${sessionCounts(home.no_project.sessions) || 'idle sessions'} · ${unlinked[0].address}`);
         }
-        if (home.closed > 0) lines.push(`Closed: ${home.closed} · pm_list_projects include_closed=true`);
+        if (home.closed.length > 0) lines.push(`Closed: ${home.closed.length} · pm_list_projects include_closed=true`);
         return { text: lines.join('\n') || say('No open projects.', '没有未结束的项目。') };
       },
     ),

@@ -35,7 +35,7 @@ export type OverviewSources = { config: SourceConfig; startedAt: Date; upstream?
 export function searchTool(db: DatabaseSync): ToolDef {
   const defaultLimit = 20;
   const maxLimit = 100;
-  const labels = { project: '项目', milestone: '里程碑', todo: 'todo', decision: '决策', blocker: '阻塞', digest: '摘要', message: '消息' };
+  const labels = { project: '项目', milestone: '里程碑', todo: 'todo', decision: '决策', blocker: '阻塞', module_item: '模块条目', digest: '摘要', message: '消息' };
   return defineTool(
     {
       name: 'pm_search',

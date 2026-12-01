@@ -27,8 +27,27 @@ export type ProjectSeed = {
 };
 
 export const AREAS = ['Company', 'Personal', 'Side business'];
-/** Done, abandoned or merged projects: the home page only counts them. */
-export const CLOSED: Record<string, number> = { Company: 8, Personal: 4, 'Side business': 2 };
+/** The collection sources, as the home page's header line reports them. */
+export const SOURCES = { total: 3, not_ok: 0, worst: 'ok' } as const;
+
+export type ClosedSeed = { title: string; area: string; template: TemplateId; stage: 'done' | 'abandoned' | 'merged'; endedDaysAgo: number };
+/** Projects that ended, 8, 4 and 2 by area: the home page folds them under Closed. */
+export const CLOSED_PROJECTS: ClosedSeed[] = [
+  { title: 'Heron billing export', area: 'Company', template: 'build', stage: 'done', endedDaysAgo: 3 },
+  { title: '旧版搜索下线', area: 'Company', template: 'operations', stage: 'done', endedDaysAgo: 9 },
+  { title: 'Wren onboarding survey', area: 'Company', template: 'research', stage: 'abandoned', endedDaysAgo: 12 },
+  { title: '日志采样率评估', area: 'Company', template: 'research', stage: 'done', endedDaysAgo: 20 },
+  { title: 'Pike staging cleanup', area: 'Company', template: 'operations', stage: 'merged', endedDaysAgo: 26 },
+  { title: '客服工单标签整理', area: 'Company', template: 'pipeline', stage: 'done', endedDaysAgo: 33 },
+  { title: 'Larch vendor choice', area: 'Company', template: 'decision', stage: 'done', endedDaysAgo: 41 },
+  { title: 'Quarterly roadmap deck', area: 'Company', template: 'recurring', stage: 'abandoned', endedDaysAgo: 58 },
+  { title: '换一台新笔记本', area: 'Personal', template: 'decision', stage: 'done', endedDaysAgo: 6 },
+  { title: 'Garden watering timer', area: 'Personal', template: 'build', stage: 'done', endedDaysAgo: 17 },
+  { title: '旧照片扫描', area: 'Personal', template: 'operations', stage: 'abandoned', endedDaysAgo: 40 },
+  { title: 'Half-marathon training', area: 'Personal', template: 'recurring', stage: 'done', endedDaysAgo: 70 },
+  { title: '春季礼盒预售', area: 'Side business', template: 'pipeline', stage: 'done', endedDaysAgo: 24 },
+  { title: 'Etching studio price list', area: 'Side business', template: 'build', stage: 'merged', endedDaysAgo: 49 },
+];
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 86_400_000;

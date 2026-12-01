@@ -5,11 +5,10 @@ import { Pressable, View } from 'react-native';
 
 import { TEMPLATES } from '../../../src/domain/modules/templates.ts';
 import { PRIORITIES, type Priority } from '../../../src/shared/vocab.ts';
-import { baseBriefing, baseHome, baseProject, baseSeen } from '../../shared/base.ts';
+import { baseBriefing, baseHome, baseProject, baseProjectChanges, baseSeen } from '../../shared/base.ts';
 
 import { projectRoute, SCREENS } from './address.ts';
-import { useBase, useBaseQuery, useBoardOperate, useOperate } from './data.ts';
-import { baseProjectChanges } from './proposed.ts';
+import { useBase, useBaseQuery, useOperate } from './data.ts';
 import {
   Box, BoxRow, Button, HealthBar, LinkButton, Loaded, PriorityTag, Screen, SectionHeader, SessionMarks, Spacer, TemplateLabel, Txt, UndoNotice, useLayout,
 } from './ui.tsx';
@@ -62,9 +61,14 @@ function ChangeRow({ change, onUndone }: { change: Change; onUndone(isUndone: bo
   const { colors } = useBase().theme;
   const isNarrow = useLayout() !== 'desktop';
   const isUndone = change.reverted_by !== null;
-  // Undoing writes a revert event, and reverting that event brings the change back.
+  // Undoing writes a revert event, and reverting that event brings the change back. The change then names no revert,
+  // so undoing it once more reverts the redo, which is kept here.
+  const [redoneBy, setRedoneBy] = useState<number>();
   async function toggle(): Promise<void> {
-    if (await run({ op: 'revert_event', args: { event_id: change.reverted_by ?? change.event_id } })) onUndone(!isUndone);
+    const applied = await run({ op: 'revert_event', args: { event_id: change.reverted_by ?? redoneBy ?? change.event_id } });
+    if (!applied) return;
+    setRedoneBy(isUndone ? applied.event_id! : undefined);
+    onUndone(!isUndone);
   }
   const kind = <View style={{ width: isNarrow ? undefined : 78, alignItems: 'flex-start' }}>
     <View style={{ paddingHorizontal: 5, borderRadius: 4, borderWidth: 1, borderColor: colors.border }}><Txt size="tiny" tone="muted">{CHANGE_LABELS[change.op]}</Txt></View>
@@ -198,16 +202,15 @@ function Summary({ queue, decisions, undone, cleared, onGoTo }: {
   queue: Line[]; decisions: Record<string, Decision>; undone: number; cleared: number; onGoTo(step: number): void;
 }): ReactElement {
   const { openScreen } = useBase();
-  const setPriority = useOperate();
-  const park = useBoardOperate();
+  const write = useOperate();
   const [applied, setApplied] = useState<string[]>([]);
   const pending = queue.filter((line) => !applied.includes(line.project_id) && decisions[line.project_id] !== undefined && decisions[line.project_id].action !== 'continue');
   async function finish(): Promise<void> {
     for (const line of pending) {
       const decision = decisions[line.project_id];
-      const done = decision.action === 'reprioritize'
-        ? await setPriority.run({ op: 'set_priority', args: { project: line.project_id, priority: decision.priority } })
-        : await park.run({ op: 'transition_stage', args: { project: line.project_id, stage: 'parked' } });
+      const done = await write.run(decision.action === 'reprioritize'
+        ? { op: 'set_priority', args: { project: line.project_id, priority: decision.priority } }
+        : { op: 'transition_stage', args: { project: line.project_id, stage: 'parked' } });
       // What was written stays written: pressing again after a refusal continues with the rest.
       if (!done) return;
       setApplied((earlier) => [...earlier, line.project_id]);
@@ -215,7 +218,6 @@ function Summary({ queue, decisions, undone, cleared, onGoTo }: {
     openScreen({ screenId: SCREENS.home });
   }
   const groups: Array<[Decision['action'] | undefined, string]> = [['continue', 'Continue'], ['reprioritize', 'Reprioritize'], ['park', 'Park'], [undefined, 'Skipped']];
-  const error = setPriority.error || park.error;
   return <>
     <Txt size="title" isBold>Review complete</Txt>
     <Txt size="small" tone="muted" style={{ marginTop: 2 }}>{queue.length} {queue.length === 1 ? 'project' : 'projects'} · priorities and parking are written when you finish</Txt>
@@ -239,9 +241,9 @@ function Summary({ queue, decisions, undone, cleared, onGoTo }: {
       <BoxRow><Txt size="row" tone="muted" style={{ width: 150 }}>Model changes undone</Txt><Txt>{undone}</Txt></BoxRow>
       <BoxRow><Txt size="row" tone="muted" style={{ width: 150 }}>Cleared below the line</Txt><Txt>{cleared} {cleared === 1 ? 'item' : 'items'}</Txt></BoxRow>
     </Box>
-    {error !== '' && <Txt size="small" tone="warning" style={{ marginTop: 10 }}>{error}</Txt>}
+    {write.error !== '' && <Txt size="small" tone="warning" style={{ marginTop: 10 }}>{write.error}</Txt>}
     <Actions>
-      <Button size="large" kind="primary" isDisabled={setPriority.isRunning || park.isRunning} onPress={() => void finish()}
+      <Button size="large" kind="primary" isDisabled={write.isRunning} onPress={() => void finish()}
         label={pending.length === 0 ? 'Finish review' : `Finish and write ${pending.length} ${pending.length === 1 ? 'change' : 'changes'}`} />
       <Button size="large" kind="line" label={`‹ Back to ${queue.length} of ${queue.length}`} onPress={() => onGoTo(queue.length - 1)} />
     </Actions>

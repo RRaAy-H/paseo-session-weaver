@@ -46,6 +46,16 @@ export function slotLabel(slot: SlotDefinition, template: TemplateId | null): st
   return isOngoing && slot.labelWhenOngoing !== undefined ? slot.labelWhenOngoing : slot.label;
 }
 
+/**
+ * A list as a change or a search hit names it: the card, and the list when the card has more than one and calls it
+ * something else ("Now / Next · Next", "Decisions").
+ */
+export function listLabel(module: ModuleId, slot: SlotDefinition, template: TemplateId | null): string {
+  const { label, slots } = MODULES[module];
+  const list = slotLabel(slot, template);
+  return slots.length === 1 || list === label ? label : `${label} · ${list}`;
+}
+
 /** Where a project stands: the position of the first module of its template that has one. */
 export function positionOf(template: TemplateId | null, itemsOf: ItemsOf, now: Date, language: Language): string | null {
   const module = modulesOf(template).map((id) => MODULES[id]).find((candidate) => candidate.position !== undefined);

@@ -43,7 +43,7 @@ export const boardSessionMaps = defineRpc({
     z.strictObject({ action: z.literal('backfill'), limit: z.int().min(1).max(500) }),
     z.strictObject({ action: z.literal('retry') }),
   ]),
-  output: z.object({ changed: z.int(), due: z.int(), stopped: z.int() }),
+  output: z.object({ changed: z.int(), due: z.int(), stopped: z.int(), unmapped: z.int() }),
 });
 export const boardPreview = defineRpc({ name: 'board.preview', input: MergeSelection.extend({ source: id }), output: z.union([preview, refusal]) });
 export const boardMergePreview = defineRpc({ name: 'board.merge.read', input: identified, output: preview });

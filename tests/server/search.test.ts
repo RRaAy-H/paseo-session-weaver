@@ -30,6 +30,18 @@ test('editing a todo replaces its searchable text', () => {
   expect(search('新的文字')).toHaveLength(1);
 });
 
+const addItem = () => center.db.exec(`INSERT INTO module_items (id, project_id, module, slot, seq, rank, content, created_by, created_at) VALUES
+  ('mi_one', 'p_old', 'path', 'outcomes', 1, 0, '{"title":"Relay replays","done_when":"不再轮询","status":"doing","depends_on":["mi_zero"]}', 'user', '2026-03-01')`);
+
+test('a module item is found by its prose, not by the ids it refers to or its status, and leaves the index once deleted', () => {
+  addItem();
+  expect(search('不再轮询')).toEqual([expect.objectContaining({ ref: 'mi_one', kind: 'module_item', project_id: 'p_old', snippet: 'Relay replays 不再轮询' })]);
+  expect(search('mi_zero')).toEqual([]);
+  expect(search('doing')).toEqual([]);
+  center.db.exec("UPDATE module_items SET deleted_at='2026-03-02' WHERE id='mi_one'");
+  expect(search('不再轮询')).toEqual([]);
+});
+
 test('deleted decisions no longer appear in search', () => {
   center.db.exec("UPDATE decisions SET deleted_at='today' WHERE id='d_one'");
   expect(search('订阅驱动')).toEqual([]);
@@ -71,10 +83,11 @@ test('message search drops the previous text after a revision', async () => {
   expect(search('旧关键词')).toEqual([]);
 });
 
-test('rebuilding the index restores the original ledger and message hits', async () => {
+test('rebuilding the index restores the original ledger, module item and message hits', async () => {
   await writeMessageRevision();
-  const hits = [...search('订阅驱动'), ...search('新关键词')];
+  addItem();
+  const hits = [...search('订阅驱动'), ...search('不再轮询'), ...search('新关键词')];
   center.db.exec('DELETE FROM search_index');
   rebuildSearchIndex(center.db);
-  expect([...search('订阅驱动'), ...search('新关键词')]).toEqual(hits);
+  expect([...search('订阅驱动'), ...search('不再轮询'), ...search('新关键词')]).toEqual(hits);
 });

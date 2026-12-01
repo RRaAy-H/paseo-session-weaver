@@ -13,7 +13,9 @@ const key = (read: string, input: object) => ['task-base', 'host-1', read, input
 const change = (parts: Partial<{ home: boolean; projects: string[]; sessions: string[] }>) => ({ home: false, projects: [], sessions: [], ...parts });
 
 test('the center becoming ready makes every cached read stale', () => {
-  for (const read of ['home', 'project', 'module', 'sessions', 'session-map', 'briefing', 'areas', 'record']) expect(isStale('ready', key(read, {}))).toBe(true);
+  for (const read of ['home', 'project', 'module', 'sessions', 'session-map', 'briefing', 'areas', 'record', 'project-changes', 'search', 'map-queue']) {
+    expect(isStale('ready', key(read, {}))).toBe(true);
+  }
 });
 
 test('a home change makes the home page, the briefing and the areas stale, and nothing of a project', () => {
@@ -46,6 +48,19 @@ test('a session change makes that session\'s map and the records quoting it stal
   expect(isStale(changed, key('record', { address: 's:ab12#c2' }))).toBe(true);
   expect(isStale(changed, key('record', { address: 's:ab123#4' }))).toBe(false);
   expect(isStale(changed, key('record', { address: 'event:12' }))).toBe(false);
+});
+
+test('a search follows the home page, since it reads across every project', () => {
+  expect(isStale(change({ home: true }), key('search', { query: 'relay' }))).toBe(true);
+  expect(isStale(change({ projects: ['p_1'] }), key('search', { query: 'relay' }))).toBe(false);
+});
+
+test('a map read by its agent and the map queue follow a change of any session, having no address in their key', () => {
+  const byAgent = key('session-map', { agentId: 'agent-1', serverId: 'host-1' });
+  expect(isStale(change({ sessions: ['s:ab12'] }), byAgent)).toBe(true);
+  expect(isStale(change({ home: true }), byAgent)).toBe(false);
+  expect(isStale(change({ sessions: ['s:ab12'] }), key('map-queue', {}))).toBe(true);
+  expect(isStale(change({ home: true }), key('map-queue', {}))).toBe(false);
 });
 
 test('every kind of evidence address opens the record viewer with the address as given', () => {
@@ -97,7 +112,7 @@ test('the fixtures cover the states the screens must show', async () => {
   for (const line of home.lines) expect(line.health).toBe(healthOf(line.sessions, line.last_activity_at, CLOCK));
   for (const state of ['needs_input', 'failed', 'review', 'running'] as const) expect(home.lines.some((line) => line.sessions[state] > 0)).toBe(true);
   expect(home.no_project!.sessions).toMatchObject({ needs_input: 1, review: 2, running: 1 });
-  expect(home.closed).toBe(14);
+  expect(home.closed).toHaveLength(14);
 
   const board = (await read(baseProject, { id: 'p_1', language: 'en' }))!;
   const slots = board.modules.flatMap((module) => module.slots);

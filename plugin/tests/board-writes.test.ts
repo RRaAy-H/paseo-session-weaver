@@ -212,10 +212,10 @@ test('Session maps can be queued and retried through the plugin, which holds the
     plugin.db.prepare('INSERT OR IGNORE INTO sessions(key, lifecycle) VALUES (?, ?)').run(session, 'ended');
     turn.run(session);
   }
-  expect(await plugin.rpc('session-maps', { action: 'backfill', limit: 1 })).toEqual({ changed: 1, due: 1, stopped: 0 });
-  expect(await plugin.rpc('session-maps', { action: 'backfill', limit: 5 })).toEqual({ changed: 1, due: 2, stopped: 0 });
+  expect(await plugin.rpc('session-maps', { action: 'backfill', limit: 1 })).toEqual({ changed: 1, due: 1, stopped: 0, unmapped: 1 });
+  expect(await plugin.rpc('session-maps', { action: 'backfill', limit: 5 })).toEqual({ changed: 1, due: 2, stopped: 0, unmapped: 0 });
 
   plugin.db.exec('UPDATE session_maps SET failures=3');
-  expect(await plugin.rpc('session-maps', { action: 'backfill', limit: 5 })).toEqual({ changed: 0, due: 2, stopped: 2 });
-  expect(await plugin.rpc('session-maps', { action: 'retry' })).toEqual({ changed: 2, due: 2, stopped: 0 });
+  expect(await plugin.rpc('session-maps', { action: 'backfill', limit: 5 })).toEqual({ changed: 0, due: 2, stopped: 2, unmapped: 0 });
+  expect(await plugin.rpc('session-maps', { action: 'retry' })).toEqual({ changed: 2, due: 2, stopped: 0, unmapped: 0 });
 });

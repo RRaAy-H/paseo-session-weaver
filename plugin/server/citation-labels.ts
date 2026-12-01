@@ -13,10 +13,14 @@ const queries = {
   p: `SELECT id, title AS label FROM projects WHERE id IN ${ids} AND deleted_at IS NULL`,
   t: work('todos', 'title'), m: work('milestones', 'title'), b: work('blockers', 'text'), d: work('decisions', 'text'),
   q: `SELECT id, prompt AS label FROM questions WHERE id IN ${ids}`,
-  event: `SELECT e.id, e.op, p.title FROM events e LEFT JOIN projects p ON p.id=e.project_id AND p.deleted_at IS NULL WHERE e.id IN ${ids}`,
-  digest: `SELECT id, session_key FROM digests WHERE id IN ${ids}`,
-  chunk: `SELECT id, session_key FROM chunks WHERE id IN ${ids}`,
+  event: `SELECT id, op, coalesce(occurred_at, recorded_at) AS at FROM events WHERE id IN ${ids}`,
+  digest: `SELECT id, session_key, coalesce(ts_end, ts_start, created_at) AS at FROM digests WHERE id IN ${ids}`,
+  chunk: `SELECT id, session_key, coalesce(ts_end, ts_start, received_at) AS at FROM chunks WHERE id IN ${ids}`,
 };
+// The day a record is from, as a source list names it ("6 Nov"): in the zone of the machine the plugin runs on, which
+// is the user's.
+const dayFormat = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+const dayOf = (at: unknown): string => (typeof at === 'string' ? dayFormat.format(new Date(at)) : '');
 type Kind = keyof typeof queries;
 type Session = { key: string; title: string | null; merged_into: string | null };
 type CitedSession = { ref: string; address: Address };
@@ -91,11 +95,13 @@ export function citationLabels(db: DatabaseSync, refs: string[]): Record<string,
   const directory = sessions.length || chapters.length || groups.has('chunk') || groups.has('digest') ? sessionDirectory(db) : undefined;
   if (directory && sessions.length) addSessionLabels(db, directory, sessions, labels);
   if (directory && chapters.length) {
-    const chapterTitle = db.prepare('SELECT title FROM session_chapters WHERE session_key=? AND position=?');
+    // A chapter is dated by its last turn, as one still being written is as new as what was last said in it.
+    const chapterRow = db.prepare(`SELECT c.title, (SELECT coalesce(t.ts_end, t.ts_start) FROM turns t WHERE t.session_key=c.session_key AND t.n=c.turn_end) AS at
+      FROM session_chapters c WHERE c.session_key=? AND c.position=?`);
     for (const { ref, session, chapter } of chapters) {
       const cited = directory.byPrefix(session);
-      const title = cited && chapterTitle.get(cited.key, chapter)?.title;
-      if (cited?.title && typeof title === 'string') labels[ref] = cited.title + ' · ' + title;
+      const row = cited && chapterRow.get(cited.key, chapter);
+      if (cited?.title && row) labels[ref] = [cited.title + ' › ' + String(row.title), dayOf(row.at)].filter(Boolean).join(' · ');
     }
   }
   for (const [kind, group] of groups) {
@@ -105,10 +111,10 @@ export function citationLabels(db: DatabaseSync, refs: string[]): Record<string,
       const row = byId.get(id);
       if (!row) continue;
       if (kind === 'event') {
-        labels[ref] = [opLabel(String(row.op), 'Project change'), row.title].filter(Boolean).join(' · ');
+        labels[ref] = [opLabel(String(row.op), 'Project change'), dayOf(row.at)].filter(Boolean).join(' · ');
       } else if (kind === 'chunk' || kind === 'digest') {
-        const title = directory?.current(String(row.session_key))?.title;
-        if (title) labels[ref] = [title, (kind === 'chunk' ? 'Excerpt ' : 'Digest ') + id, ref.split('#')[1]].filter(Boolean).join(' · ');
+        // Two citations of one excerpt differ only in the lines they cite.
+        labels[ref] = [directory?.current(String(row.session_key))?.title, kind === 'chunk' ? 'Excerpt' : 'Digest', dayOf(row.at), ref.split('#')[1]].filter(Boolean).join(' · ');
       } else if (typeof row.label === 'string' && row.label.trim()) labels[ref] = row.label;
     }
   }

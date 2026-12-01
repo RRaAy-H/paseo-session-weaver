@@ -55,7 +55,7 @@ Clear and the like can be tried; a reload starts over. At startup every answer i
 
 ## Add to the fixtures
 
-`fixtures.ts` holds the projects (28, over the six templates and three areas, half in Chinese), their sessions and the
-model's changes of the week, with times given as distances from now. Add a project by adding a seed; its position,
+`fixtures.ts` holds the projects (28 open, over the six templates and three areas, half in Chinese, and 14 closed), their
+sessions and the model's changes of the week, with times given as distances from now. Add a project by adding a seed; its position,
 health and counts are computed from the items and sessions by the same module definitions the server uses. Every name
 in the fixtures is invented: the repository is public.

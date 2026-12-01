@@ -752,6 +752,18 @@ CREATE TRIGGER index_turn_items_insert AFTER INSERT ON turn_items BEGIN INSERT I
      filled_at TEXT,
      PRIMARY KEY (project_id, module)
    );`,
+  // Module items join the full-text index in its last free slot (rowid*8+7), maintained like the other tables. The
+  // body is the prose of an item's content, a field's own or a list's (pros, cons): not the ids a reference field holds
+  // (depends_on, chosen), a status word or a date, which would match every item that has one.
+  `CREATE VIEW search_module_items AS SELECT rowid AS identity,rowid*8+7 AS docid,
+     (SELECT group_concat(CASE f.type WHEN 'array' THEN (SELECT group_concat(e.value,' ') FROM json_each(f.value) e WHERE e.type='text') ELSE f.value END,' ')
+      FROM json_each(m.content) f WHERE f.type IN ('text','array') AND f.key NOT IN ('depends_on','chosen','status')
+        AND f.value NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*') AS body,
+     id AS ref,'module_item' AS kind,project_id,NULL AS session_key,created_at AS ts FROM module_items m WHERE deleted_at IS NULL;
+   CREATE TRIGGER index_module_items_insert AFTER INSERT ON module_items BEGIN INSERT INTO search_index(rowid,body,ref,kind,project_id,session_key,ts) SELECT docid,body,ref,kind,project_id,session_key,ts FROM search_module_items WHERE identity=NEW.rowid; END;
+   CREATE TRIGGER index_module_items_update AFTER UPDATE ON module_items BEGIN DELETE FROM search_index WHERE rowid=OLD.rowid*8+7; INSERT INTO search_index(rowid,body,ref,kind,project_id,session_key,ts) SELECT docid,body,ref,kind,project_id,session_key,ts FROM search_module_items WHERE identity=NEW.rowid; END;
+   CREATE TRIGGER index_module_items_delete AFTER DELETE ON module_items BEGIN DELETE FROM search_index WHERE rowid=OLD.rowid*8+7; END;
+   INSERT INTO search_index(rowid,body,ref,kind,project_id,session_key,ts) SELECT docid,body,ref,kind,project_id,session_key,ts FROM search_module_items;`,
 ];
 
 /** Opens (creating if needed) the central database in WAL mode and applies pending migrations. */

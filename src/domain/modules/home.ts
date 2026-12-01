@@ -4,11 +4,11 @@ import { parseEntityKey } from '../changes.ts';
 import { CLOSED } from '../stage.ts';
 import { PRIORITIES } from '../types.ts';
 import type { Priority, Stage } from '../types.ts';
-import { elapsed } from './definition.ts';
-import type { Language, LineContent, ModuleItem } from './definition.ts';
+import { elapsed, MODEL_CHANGE_OPS } from './definition.ts';
+import type { Language, LineContent, ModelChangeOp, ModuleId, ModuleItem } from './definition.ts';
 import { compareText, healthOf, ITEM_COLUMNS, itemsByList, later, noSessions, summarizeSessions } from './read.ts';
 import type { Health, ItemRow, SessionCounts, SessionSummary, WaitingBucket } from './read.ts';
-import { positionOf } from './templates.ts';
+import { listLabel, positionOf, slotOf } from './templates.ts';
 import type { TemplateId } from './templates.ts';
 
 /** One project on the home page: the six things a line shows, and what sorts and filters the lines. */
@@ -35,16 +35,30 @@ export type HomeLine = {
   last_activity_at: string;
 };
 
+/** A project that ended, folded under the tiers. */
+export type ClosedLine = {
+  project_id: string;
+  title: string;
+  template: TemplateId | null;
+  area: string | null;
+  /** How it ended. */
+  stage: ClosedStage;
+  /** When it reached that stage. */
+  ended_at: string;
+};
+
 export type HomeLines = {
   /** Focus before Later; within a tier by priority, then needs you before moving before quiet, then latest activity. */
   lines: HomeLine[];
   /** The sessions linked to no project. `null` when the lines are limited to an area: such sessions have none. */
   no_project: { health: Health; sessions: SessionCounts; last_activity_at: string | null } | null;
-  /** Projects that are done, abandoned or merged: counted, not listed. */
-  closed: number;
+  /** Projects that are done, abandoned or merged, the latest to end first. */
+  closed: ClosedLine[];
 };
 
-type Surveyed = { line: HomeLine; isClosed: boolean; rows: ItemRow[]; waiting: SessionSummary['waiting'] };
+type ClosedStage = 'done' | 'abandoned' | 'merged';
+/** `ended_at`: when a closed project's own event closed it. */
+type Surveyed = { line: HomeLine; isClosed: boolean; ended_at: string | null; rows: ItemRow[]; waiting: SessionSummary['waiting'] };
 
 const HEALTH_ORDER: Record<Health, number> = { needs_you: 0, moving: 1, quiet: 2 };
 
@@ -58,11 +72,14 @@ function survey(db: DatabaseSync, now: Date, area: string | undefined, language:
     .prepare(
       // The newest event by id is the last recorded one, and finding it reads one row per project, not every event.
       `SELECT id, title, stage, priority, template, area, created_at,
-              (SELECT recorded_at FROM events e WHERE e.project_id = p.id ORDER BY e.id DESC LIMIT 1) AS changed
+              (SELECT recorded_at FROM events e WHERE e.project_id = p.id ORDER BY e.id DESC LIMIT 1) AS changed,
+              CASE WHEN stage IN ('done', 'abandoned', 'merged') THEN (SELECT recorded_at FROM events e WHERE e.project_id = p.id
+                AND json_extract(e.after, '$."projects:' || p.id || '".stage') = p.stage ORDER BY e.id DESC LIMIT 1) END AS ended
        FROM projects p WHERE deleted_at IS NULL AND (:area IS NULL OR area = :area) ORDER BY rowid`,
     )
     .all({ area: area ?? null }) as Array<{
-      id: string; title: string; stage: Stage; priority: Priority | null; template: TemplateId | null; area: string | null; created_at: string; changed: string | null;
+      id: string; title: string; stage: Stage; priority: Priority | null; template: TemplateId | null; area: string | null; created_at: string;
+      changed: string | null; ended: string | null;
     }>;
   const rowsOf = Map.groupBy(db.prepare(`SELECT ${ITEM_COLUMNS} FROM module_items`).all() as ItemRow[], (row) => row.project_id);
   const { byProject, unlinked } = summarizeSessions(db, now);
@@ -94,6 +111,7 @@ function survey(db: DatabaseSync, now: Date, area: string | undefined, language:
           last_activity_at: lastActivityAt,
         },
         isClosed: CLOSED.includes(project.stage),
+        ended_at: project.ended,
         rows,
         waiting: sessions.waiting,
       };
@@ -122,7 +140,14 @@ export function homeLines(db: DatabaseSync, now: Date, scope: { area?: string },
       scope.area === undefined
         ? { health: healthOf(unlinked.counts, unlinked.last_activity_at, now), sessions: unlinked.counts, last_activity_at: unlinked.last_activity_at }
         : null,
-    closed: projects.filter((project) => project.isClosed).length,
+    closed: projects
+      .filter((project) => project.isClosed)
+      .map(({ line, ended_at }) => ({
+        project_id: line.project_id, title: line.title, template: line.template, area: line.area, stage: line.stage as ClosedStage,
+        // A merge applied from its target is filed under the target, so the merged project has no closing event of its own.
+        ended_at: ended_at ?? line.updated_at,
+      }))
+      .sort((a, b) => compareText(b.ended_at, a.ended_at)),
   };
 }
 
@@ -267,5 +292,70 @@ export function briefing(db: DatabaseSync, now: Date, scope: { area?: string; re
     items: ranked.slice(0, BRIEFING_LIMIT).map(({ kind, project_id, sentence, at }) => ({ kind, project_id, sentence, at })),
     omitted: Math.max(0, ranked.length - BRIEFING_LIMIT),
     through_event_id: newest,
+  };
+}
+
+/** The weekly review looks back this far. */
+const REVIEW_WINDOW_MS = 7 * 86_400_000;
+
+export type ModelChange = {
+  event_id: number;
+  at: string;
+  op: ModelChangeOp;
+  module: ModuleId;
+  /** The card and list the item is in: "Now / Next · Next". */
+  list: string;
+  /** The item as the change left it, in one line; for a reordering, the item it put first. */
+  text: string;
+  /** The revert in effect that undid it, so reverting that one brings the change back; `null` while the change holds. */
+  reverted_by: number | null;
+};
+
+/**
+ * The model's changes to the module items of a project in the week before `now` (`since`), newest first, one per
+ * event, for the weekly review to keep or undo. Nothing is written.
+ */
+export function projectChanges(db: DatabaseSync, now: Date, projectId: string): { since: string; changes: ModelChange[] } {
+  const since = new Date(now.getTime() - REVIEW_WINDOW_MS).toISOString();
+  const project = db.prepare('SELECT template FROM projects WHERE id = ?').get(projectId) as { template: TemplateId | null } | undefined;
+  const events = db
+    .prepare(
+      `SELECT id, recorded_at, op, args, before, after, reverted_by FROM events
+       WHERE project_id = ? AND actor <> 'user' AND recorded_at >= ? AND op IN (SELECT value FROM json_each(?)) ORDER BY id DESC`,
+    )
+    .all(projectId, since, JSON.stringify(MODEL_CHANGE_OPS)) as Array<{
+      id: number; recorded_at: string; op: ModelChangeOp; args: string; before: string; after: string; reverted_by: number | null;
+    }>;
+  const item = db.prepare('SELECT module, slot, content FROM module_items WHERE id = ?');
+  const revertOf = db.prepare('SELECT reverted_by FROM events WHERE id = ?');
+  return {
+    since,
+    changes: events.map((event) => {
+      const args = JSON.parse(event.args) as { id?: string; ids?: string[] };
+      const before = JSON.parse(event.before) as Record<string, unknown>;
+      // An add may renumber the list around the new item, so the item it is about is the one it inserted.
+      let id: string;
+      if (event.op === 'add_module_item') id = parseEntityKey(Object.keys(before).find((key) => before[key] === null)!).id;
+      else if (event.op === 'rank_module_items') id = args.ids![0];
+      else id = args.id!;
+      const row = item.get(id) as { module: ModuleId; slot: string; content: string };
+      const written = (JSON.parse(event.after) as Record<string, { content?: string }>)[`module_items:${id}`]?.content;
+      const slot = slotOf(row.module, row.slot)!;
+      let text = String((JSON.parse(written ?? row.content) as Record<string, unknown>)[slot.headline]);
+      if (slot.refers?.field === slot.headline) {
+        // A choice names the option it picked by id; the option's own headline says which.
+        const named = JSON.parse((item.get(text) as { content: string }).content) as Record<string, unknown>;
+        text = String(named[slotOf(row.module, slot.refers.slot)!.headline]);
+      }
+      // Undo, redo, undo again: each revert undoes the one before it, so the change stays undone after an odd number.
+      let revertedBy: number | null = null;
+      for (let revert = event.reverted_by; revert !== null; revert = (revertOf.get(revert) as { reverted_by: number | null }).reverted_by) {
+        revertedBy = revertedBy === null ? revert : null;
+      }
+      return {
+        event_id: event.id, at: event.recorded_at, op: event.op, module: row.module, list: listLabel(row.module, slot, project?.template ?? null), text,
+        reverted_by: revertedBy,
+      };
+    }),
   };
 }
