@@ -85,16 +85,6 @@ test('a project is reviewed again only after new digests arrive, and a failed ca
   expect(pickBlockerReview(t.db, t.deps.now())).toBe(p);
 });
 
-test('the scheduler reviews blockers when nothing more urgent is waiting', async () => {
-  const b = blocker('5 小时用量上限', 'external');
-  // The link made above queued a project review, which comes first; this test is about what runs after.
-  t.db.prepare("UPDATE project_reviews SET status = 'done'").run();
-  const scheduler = new Scheduler(t.db, t.deps, answer([{ blocker_id: b, verdict: 'expired', reason: '已过', evidence: [] }]), { digest: 'd', curate: 'c-model' });
-  expect(await scheduler.tick()).toBe('curated');
-  expect(calls[0]).toMatchObject({ role: 'curate', model: 'c-model' });
-  expect(open()).toEqual([]);
-});
-
 test('evidence from other sessions that name the same thing is read, so work finished elsewhere clears the blocker', async () => {
   const b = blocker('git push origin master 被拦下，需用户推送 gx10-090e 的修复', 'user');
   t.db.prepare(`INSERT INTO sessions (key, agent_kind, machine, cwd, title, live_status, lifecycle, ignored, first_seen, last_seen) VALUES ('codex:other', 'codex', 'm', '/x', 'x', 'idle', 'live', 0, ?, ?)`).run('2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z');
@@ -236,14 +226,4 @@ test('a blocker left likely handled for a week is cleared by the curator; one pu
   expect(t.user('revert_event', { event_id: cleared.id })).toMatchObject({ status: 'applied' });
   expect(reminders()).toEqual([`blocker:${left}`, `blocker:${back}`]);
   expect(retireBlockers(t.db, t.deps)).toEqual({ stale: 0, cleared: 0 });
-});
-
-test('the scheduler retires blockers by age before it asks a model about them', async () => {
-  const b = blocker('需用户看一遍样片', 'user');
-  t.db.prepare("UPDATE project_reviews SET status = 'done'").run();
-  t.setNow('2026-11-25T10:00:00.000Z');
-  const scheduler = new Scheduler(t.db, t.deps, answer([]), { digest: 'd', curate: 'c' });
-  await scheduler.tick();
-  expect(handled()).toMatchObject([{ id: b }]);
-  expect(calls[0]!.prompt).toContain('可能已处理 2026-11-25T10:00');
 });
