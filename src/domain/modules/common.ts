@@ -54,7 +54,7 @@ const nowNext: ModuleDefinition = {
   ],
   guidance: {
     belongs: 'Now 写正在进行的事，Next 写接下来要做的事，每条一句，最要紧的排在最前。做完的条目标为完成，不要改写成别的事。',
-    excludes: '不写成果和里程碑（归 Path）；不写愿望清单和"以后也许"；不写等用户回答或批准的事；不重复已有的条目。',
+    excludes: '不写成果和里程碑（归 Path）；不写愿望清单和"以后也许"；不写等用户回答或批准的事；不写 git push、提交某个 commit、重新登录账号（如 claude auth login）、重启服务或清理临时文件这类琐碎杂务（Next 只放推进项目目标的实质工作）；不重复已有的条目。',
     example: {
       now: [{ text: '排查大文件导入超时。' }],
       next: [{ text: '给导入结果加一份可下载的错误报告。' }],

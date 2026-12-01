@@ -416,7 +416,7 @@ test('an item can be filed straight into history as archived, and the user resto
 
 // ---- what only the user may do -----------------------------------------------------------------------------------
 
-test('an AI may never delete, clear below the line, restore, or file a project under an area', () => {
+test('an AI may never delete, clear below the line, restore, or remove a project from its area', () => {
   const p = project();
   const id = aiAdds(p, '排查大文件超时');
   expect(t.ai('delete_module_item', { project: p, id })).toMatchObject({ status: 'rejected', code: 'user_only' });
@@ -590,16 +590,60 @@ test('switching the template keeps the old modules stored, and switching back sh
   expect(slotOnBoard(p, 'path', 'outcomes').shown.map((entry) => entry.id)).toEqual([shipped]);
 });
 
-test('a project is filed under one of the areas the user defined', () => {
+test('a project is filed under one of the areas the user defined; an AI may only initialize it from existing areas and user changes lock it', () => {
   const p = project();
   expect(readAreas(t.db)).toEqual([]);
   expect(t.user('set_area', { project: p, area: '公司' })).toMatchObject({ status: 'rejected', code: 'invalid' });
+  expect(t.ai('set_area', { project: p, area: '公司' })).toMatchObject({ status: 'rejected', code: 'invalid' });
   expect(writeAreas(t.db, ['公司', ' 个人 '], new Date(NOW))).toEqual(['公司', '个人']);
   expect(readAreas(t.db)).toEqual(['公司', '个人']);
-  expect(t.user('set_area', { project: p, area: '公司' })).toMatchObject({ status: 'applied' });
-  expect(projectRow(p).area).toBe('公司');
+
+  // An AI initializes an unset area from the configured list, never inventing a new one, and cannot replace it once set.
+  expect(t.ai('set_area', { project: p, area: '副业' })).toMatchObject({ status: 'rejected', code: 'invalid' });
+  const initialized = t.ai('set_area', { project: p, area: '公司' });
+  expect(initialized).toMatchObject({ status: 'applied' });
+  expect(projectRow(p)).toMatchObject({ area: '公司' });
+  expect(JSON.parse(String(projectRow(p).locks))).not.toContain('area');
+  expect(t.ai('set_area', { project: p, area: '个人' })).toMatchObject({ status: 'rejected', code: 'user_only' });
+  expect(t.ai('set_area', { project: p, area: '公司' })).toMatchObject({ status: 'applied', event_id: null });
+
+  // The user's change locks area so an AI may not change it afterwards, even if cleared to null.
+  expect(t.user('set_area', { project: p, area: '个人' })).toMatchObject({ status: 'applied' });
+  expect(projectRow(p)).toMatchObject({ area: '个人', user_touched: 1 });
+  expect(JSON.parse(String(projectRow(p).locks))).toContain('area');
+  expect(getProjectBoard(t.db, new Date(NOW), p)!.project.area_locked).toBe(true);
   expect(t.user('set_area', { project: p, area: null })).toMatchObject({ status: 'applied' });
-  expect(projectRow(p).area).toBeNull();
+  expect(projectRow(p)).toMatchObject({ area: null });
+  expect(JSON.parse(String(projectRow(p).locks))).toContain('area');
+  expect(t.ai('set_area', { project: p, area: '公司' })).toMatchObject({ status: 'rejected', code: 'not_allowed' });
+
+  // Reverting an AI's area initialization restores null and locks area.
+  const other = project();
+  const r = t.ai('set_area', { project: other, area: '公司' });
+  revert(r);
+  expect(projectRow(other)).toMatchObject({ area: null });
+  expect(JSON.parse(String(projectRow(other).locks))).toContain('area');
+  expect(t.ai('set_area', { project: other, area: '公司' })).toMatchObject({ status: 'rejected', code: 'not_allowed' });
+});
+
+test('an experiment run records its run date when known and defaults it to null', () => {
+  const p = project('research');
+  const dated = t.ai('add_module_item', {
+    project: p, module: 'experiments', slot: 'recent',
+    content: { change: 'Double batch size.', metric: 'accuracy', value: 73.1, unit: '%', conclusion: 'Faster.', ran_on: '2026-10-12' },
+  });
+  expect(dated).toMatchObject({ status: 'applied' });
+  expect(stored(dated.id)).toMatchObject({ ran_on: '2026-10-12' });
+  const undated = t.ai('add_module_item', {
+    project: p, module: 'experiments', slot: 'baseline',
+    content: { change: 'Default setup.', metric: 'accuracy', value: 71.2, unit: '%', conclusion: 'Baseline.' },
+  });
+  expect(undated).toMatchObject({ status: 'applied' });
+  expect(stored(undated.id)).toMatchObject({ ran_on: null });
+  expect(t.ai('add_module_item', {
+    project: p, module: 'experiments', slot: 'recent',
+    content: { change: 'Bad date.', metric: 'accuracy', value: 70, unit: '%', conclusion: 'Bad.', ran_on: 'Oct 12' },
+  })).toMatchObject({ status: 'rejected', code: 'invalid' });
 });
 
 test('the list of areas rejects a repeat, and cannot drop an area that still has projects', () => {

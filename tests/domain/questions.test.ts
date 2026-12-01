@@ -641,7 +641,7 @@ const REVERT = { label: '撤销', op: 'revert_event' as const, args: { event_id:
 test('USER_ONLY_OPS lists the operations an AI may never put in a question', () => {
   expect([...USER_ONLY_OPS]).toEqual([
     'unlock_field', 'revert_event', 'apply_merge',
-    'delete_module_item', 'clear_module_overflow', 'restore_module_item', 'set_area',
+    'delete_module_item', 'clear_module_overflow', 'restore_module_item',
   ]);
 });
 

@@ -229,7 +229,7 @@ export function appendEvent(db: DatabaseSync, e: EventInput): number {
 
 /** Fields a user's edit locks against AI changes, per table. */
 export const LOCKABLE = {
-  projects: ['title', 'summary', 'why', 'done_criteria', 'priority'],
+  projects: ['title', 'summary', 'why', 'done_criteria', 'priority', 'area'],
   todos: ['title', 'status', 'priority', 'milestone_id'],
   milestones: ['title', 'status', 'position'],
 };

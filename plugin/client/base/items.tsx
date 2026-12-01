@@ -47,7 +47,7 @@ export const headlineOf = (card: Card, list: string, content: Record<string, unk
 
 const FIELD_LABELS: Record<string, string> = {
   title: 'Title', done_when: 'Done when', status: 'Status', depends_on: 'Requires', statement: 'Hypothesis', metric: 'Metric', strongest_evidence: 'Strongest evidence',
-  change: 'What changed', value: 'Value', unit: 'Unit', conclusion: 'Conclusion', pros: 'For, one per line', cons: 'Against, one per line', due: 'Decide by', chosen: 'Chosen',
+  change: 'What changed', value: 'Value', unit: 'Unit', conclusion: 'Conclusion', ran_on: 'Ran on', pros: 'For, one per line', cons: 'Against, one per line', due: 'Decide by', chosen: 'Chosen',
   reason: 'Why', name: 'Name', count: 'How many', terminal: 'Stage', item: 'Item', stage: 'Stuck at', since: 'Not moved since', passing: 'Last check', verified_at: 'Verified at',
   summary: 'What happened', on: 'On', period: 'Period', next_due: 'Next due', delivered_on: 'Delivered on', on_time: 'Delivery', note: 'Note', decision: 'Decision',
   decided_on: 'Decided on', rank: 'order', state: 'place in the list', text: 'wording',

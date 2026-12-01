@@ -1,5 +1,6 @@
 import type { RpcOutput } from '@getpaseo/plugin';
 import type { PluginScreenProps } from '@getpaseo/plugin/client';
+import { Markdown } from '@getpaseo/plugin/client/ui';
 import { createContext, useContext, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 
@@ -43,21 +44,27 @@ const SPEAKER_WIDTH = 50;
 const ScrollTargets = createContext<{ scroll: RefObject<ScrollView | null>; content: RefObject<View | null> } | null>(null);
 
 /**
- * The frame of the record viewer and of the Session map: `top` stays put, the rest scrolls, and everything inside is
- * given the layout of the frame's own width. A `ScrollTarget` inside is scrolled to once it is drawn.
+ * The frame of the record viewer and of the Session map: `top` stays put (or scrolls with the body on a phone when
+ * `scrollTopOnPhone` is set, so a tall header does not swallow the viewport), the rest scrolls, and everything inside
+ * is given the layout of the frame's own width. A `ScrollTarget` inside is scrolled to once it is drawn.
  */
-export function Frame({ top, children }: { top: ReactNode; children: ReactNode }): ReactElement {
+export function Frame({ top, scrollTopOnPhone = false, children }: { top: ReactNode; scrollTopOnPhone?: boolean; children: ReactNode }): ReactElement {
   const { theme: { colors }, layout: host } = useBase();
   const [width, setWidth] = useState<number>();
   const scroll = useRef<ScrollView>(null);
   const content = useRef<View>(null);
   const layout = width === undefined ? undefined : layoutFor(width, host.compact);
   const column = { width: '100%', maxWidth: COLUMN_WIDTH, alignSelf: 'center', paddingHorizontal: layout === 'desktop' ? 16 : 12 } as const;
+  const isScrollingTop = scrollTopOnPhone && layout === 'phone';
+  const header = <View style={{ backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}><View style={column}>{top}</View></View>;
   return <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
     {layout && <LayoutProvider value={layout}><ScrollTargets.Provider value={{ scroll, content }}>
-      <View style={{ backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}><View style={column}>{top}</View></View>
-      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: 4, paddingBottom: 20 }}>
-        <View ref={content} collapsable={false} style={column}>{children}</View>
+      {!isScrollingTop && header}
+      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isScrollingTop ? 0 : 4, paddingBottom: 20 }}>
+        <View ref={content} collapsable={false}>
+          {isScrollingTop && header}
+          <View style={column}>{children}</View>
+        </View>
       </ScrollView>
     </ScrollTargets.Provider></LayoutProvider>}
   </View>;
@@ -145,8 +152,9 @@ function Refused(): ReactElement {
   return <View style={{ flexDirection: 'row' }}><ToneChip label="refused" tone="warning" /></View>;
 }
 
-/** Text as recorded, tool output and transcripts in a fixed-width face. */
-function Recorded({ children, isMono = false, tone = 'normal' }: { children: ReactNode; isMono?: boolean; tone?: 'normal' | 'muted' | 'danger' }): ReactElement {
+/** Text as recorded: prose renders as Markdown, while tool output, transcripts and status notes keep plain/mono text. */
+function Recorded({ children, isMono = false, tone = 'normal' }: { children: string; isMono?: boolean; tone?: 'normal' | 'muted' | 'danger' }): ReactElement {
+  if (!isMono && tone === 'normal') return <Markdown>{children}</Markdown>;
   return <Txt size={isMono ? 'small' : 'body'} tone={tone} style={isMono ? { fontFamily: MONO, fontSize: 11, lineHeight: 16 } : undefined}>{children}</Txt>;
 }
 

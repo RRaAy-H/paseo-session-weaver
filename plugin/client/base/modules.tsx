@@ -102,7 +102,7 @@ function Experiments({ card }: { card: Card }): ReactElement {
   const { colors } = useBase().theme;
   const isNarrow = useLayout() !== 'desktop';
   // A run says how far it is from the baseline, unless it is the baseline or was measured another way.
-  const row = (lead: (item: Item) => ReactNode, isMeasured: boolean) => (item: Item, marks: ReactNode): ReactNode => {
+  const row = (lead: (item: Item) => ReactNode, isMeasured: boolean, isRecent = false) => (item: Item, marks: ReactNode): ReactNode => {
     const unit = item.content.unit;
     const delta = isMeasured ? item.delta_from_baseline ?? null : null;
     // A percentage sits on its number; any other unit after a space.
@@ -110,7 +110,11 @@ function Experiments({ card }: { card: Card }): ReactElement {
       {String(item.content.value)}{unit === null ? '' : unit === '%' ? '%' : ' ' + String(unit)}
       {delta !== null && <Txt tone="muted"> ({delta >= 0 ? '+' : ''}{delta})</Txt>}
     </Txt>;
-    const change = <View><Txt>{text(item, 'change')}</Txt><Txt size="small" tone="muted">{text(item, 'metric')}</Txt></View>;
+    const ranOn = typeof item.content.ran_on === 'string' ? item.content.ran_on : null;
+    const change = <View>
+      <Txt>{text(item, 'change')}</Txt>
+      <Txt size="small" tone="muted">{text(item, 'metric')}{!isRecent && ranOn !== null ? ' · ' + monthDay(ranOn, 'en') : ''}</Txt>
+    </View>;
     const conclusion = <Txt size="row" tone="muted">{text(item, 'conclusion')}</Txt>;
     return isNarrow
       ? <AlignedRow columns={RUN_COLUMNS_NARROW} gap={10} style={{ paddingVertical: 5 }}>{lead(item)}<View style={{ gap: 2 }}>{change}{value}{conclusion}</View>{marksCell(marks)}</AlignedRow>
@@ -123,7 +127,7 @@ function Experiments({ card }: { card: Card }): ReactElement {
   return <>
     <ItemList list={listOf(card, 'baseline')} row={row(tag('baseline', 'muted'), false)} wrap={ruled(true)} empty={null} addLabel="Add the baseline" />
     <ItemList list={listOf(card, 'best')} row={row(tag('best', 'success'), true)} wrap={ruled(false)} empty={null} addLabel="Add the best run" />
-    <ItemList list={listOf(card, 'recent')} row={row((item) => dateLead(item.created_at), true)} wrap={ruled(false)} empty={null} addLabel="Add a run" />
+    <ItemList list={listOf(card, 'recent')} row={row((item) => dateLead(typeof item.content.ran_on === 'string' ? item.content.ran_on : item.created_at), true, true)} wrap={ruled(false)} empty={null} addLabel="Add a run" />
   </>;
 }
 

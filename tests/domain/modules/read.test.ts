@@ -170,6 +170,18 @@ test('a project with no template and no items still has a line', () => {
   expect(line(p)).toMatchObject({ tier: 'later', priority: null, template: null, area: null, position: null, sentence: null, next_step: null, updated_at: NOW });
 });
 
+test('when a project has no progress position, Home falls back to the first active Now item without triggering briefing diffs', () => {
+  const p = project('Importer', { priority: 'P1', template: 'build' });
+  markOverviewRead(t.db, 'local', now);
+  add(p, 'now_next', 'now', { text: 'Stabilise the nightly importer.' });
+  expect(line(p).position).toBe('Stabilise the nightly importer.');
+  expect(getProjectBoard(t.db, now, p)!.position).toBeNull();
+  expect(briefing(t.db, now, {}).items).toEqual([]);
+  // Once a progress-module position exists, it wins over Now.
+  add(p, 'path', 'outcomes', outcome('Importer ships', 'doing'));
+  expect(line(p).position).toBe('0 of 1 outcomes done, working on Importer ships');
+});
+
 test('Focus is P0 and P1, Later is the rest, and closed projects are listed apart, the latest to end first', () => {
   const p0 = project('P0', { priority: 'P0' });
   const p1 = project('P1', { priority: 'P1' });
@@ -247,7 +259,7 @@ test("a project's board lists its template's modules in order, each list with wh
 
   const board = getProjectBoard(t.db, now, p)!;
   expect(board.project).toEqual({
-    id: p, title: 'Importer', stage: 'idea', stage_before_park: null, priority: 'P1', priority_locked: true, template: 'build', template_remark: null, area: null,
+    id: p, title: 'Importer', stage: 'idea', stage_before_park: null, priority: 'P1', priority_locked: true, template: 'build', template_remark: null, area: null, area_locked: false,
   });
   expect(board).toMatchObject({ health: 'needs_you', position: '0 of 1 outcomes done, working on Importer ships', updated_at: NOW, sessions: { needs_input: 1 } });
   expect(getProjectBoard(t.db, now, p, 'zh')!.position).toBe('1 个成果完成 0 个，正在做 Importer ships');

@@ -304,9 +304,24 @@ function setTemplate(ctx: OpContext, args: OpArgs<'set_template'>): void {
 }
 
 function setArea(ctx: OpContext, args: OpArgs<'set_area'>): void {
-  loadProject(ctx, args.project);
+  const project = loadProject(ctx, args.project);
   if (args.area !== null && !readAreas(ctx.db).includes(args.area)) {
     throw new OpRejected('invalid', `${JSON.stringify(args.area)} is not one of the user's areas`);
+  }
+  if (!ctx.ai) {
+    ctx.changes.update('projects', args.project, { area: args.area, locks: addLocks(project, ['area']), user_touched: 1 });
+    return;
+  }
+  if (args.area === null) {
+    throw new OpRejected('user_only', 'only the user may take a project out of its area');
+  }
+  if (readLocks(project).includes('area')) {
+    if (project.area === args.area) return;
+    throw new OpRejected('not_allowed', "the user set this project's area; an AI may not change it");
+  }
+  if (project.area !== null) {
+    if (project.area === args.area) return;
+    throw new OpRejected('user_only', "only the user may change a project's area once it is set");
   }
   ctx.changes.update('projects', args.project, { area: args.area });
 }

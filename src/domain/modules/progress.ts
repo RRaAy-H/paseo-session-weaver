@@ -50,10 +50,11 @@ export type HypothesisContent = z.infer<typeof Hypothesis>;
 
 const Experiment = z.strictObject({
   change: sentence.describe('相对上一次改了什么；基线写它是什么'),
-  metric: phrase.describe('关键数字是什么指标'),
+  metric: phrase.describe('关键数字是什么指标；与 baseline 测同一指标时必须逐字完全复用 baseline 的 metric'),
   value: z.number().describe('关键数字'),
-  unit: line(12).nullable().default(null).describe('单位，如 % 或 ms；没有就留空'),
+  unit: line(12).nullable().default(null).describe('单位，如 % 或 ms；与 baseline 测同一指标时必须一致；没有就留空'),
   conclusion: sentence.describe('结论，一句话'),
+  ran_on: day.nullable().default(null).describe('实验实际运行的日期 YYYY-MM-DD；从材料时间里取，推不出来就填 null'),
 });
 export type ExperimentContent = z.infer<typeof Experiment>;
 
@@ -109,12 +110,12 @@ const experiments: ModuleDefinition = {
     { id: 'recent', label: 'Recent', cap: 5, fields: Experiment, headline: 'change' },
   ],
   guidance: {
-    belongs: '跑过的实验：改了什么、关键数字（指标、数值、单位）、一句结论。基线放 baseline，目前最好的一次放 best（有了更好的就修改这一条），最近的放 recent 并把最新的排最前。',
-    excludes: '不写还没跑的计划（归 Now / Next）；不写假设本身（归 Hypotheses）；没有数字的尝试不写；数字不要写进结论那一句里代替 value。',
+    belongs: '跑过的实验：改了什么、关键数字（指标、数值、单位）、一句结论，以及实验实际运行的日期 ran_on（从章节或记录的时间里取 YYYY-MM-DD，不要填今天）。基线放 baseline，目前最好的一次放 best（有了更好的就修改这一条），最近的放 recent 并把最新的排最前。凡是和 baseline 测同一个指标的实验，metric 和 unit 必须与 baseline 逐字完全一致，代码才能自动算出与基线的差值。',
+    excludes: '不写还没跑的计划（归 Now / Next）；不写假设本身（归 Hypotheses）；没有数字的尝试不写；数字不要写进结论那一句里代替 value；不要为同一指标换写法或加前缀。',
     example: {
-      baseline: [{ change: '原始配置，批大小 64。', metric: '验证集准确率', value: 71.2, unit: '%', conclusion: '作为之后所有对比的基准。' }],
-      best: [{ change: '批大小 128 并把学习率减半。', metric: '验证集准确率', value: 73, unit: '%', conclusion: '目前最好，训练时间缩短三成。' }],
-      recent: [{ change: '批大小 256。', metric: '验证集准确率', value: 70.4, unit: '%', conclusion: '准确率下降，不再加大。' }],
+      baseline: [{ change: '原始配置，批大小 64。', metric: '验证集准确率', value: 71.2, unit: '%', conclusion: '作为之后所有对比的基准。', ran_on: '2026-03-01' }],
+      best: [{ change: '批大小 128 并把学习率减半。', metric: '验证集准确率', value: 73, unit: '%', conclusion: '目前最好，训练时间缩短三成。', ran_on: '2026-03-05' }],
+      recent: [{ change: '批大小 256。', metric: '验证集准确率', value: 70.4, unit: '%', conclusion: '准确率下降，不再加大。', ran_on: '2026-03-07' }],
     },
   },
 };

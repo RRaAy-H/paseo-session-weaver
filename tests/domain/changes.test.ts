@@ -287,7 +287,7 @@ test('the before JSON of an event is enough to restore the row', () => {
 
 test('LOCKABLE lists the user-lockable fields per table', () => {
   expect(LOCKABLE).toEqual({
-    projects: ['title', 'summary', 'why', 'done_criteria', 'priority'],
+    projects: ['title', 'summary', 'why', 'done_criteria', 'priority', 'area'],
     todos: ['title', 'status', 'priority', 'milestone_id'],
     milestones: ['title', 'status', 'position'],
   });

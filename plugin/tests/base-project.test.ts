@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 
 import { MODULES } from '../../src/domain/modules/templates.ts';
 import { changedContent, contentOf, draftOf, fieldsOf, movedOrder } from '../client/base/fields.ts';
-import { placeOutcomes, routePath, type Box, type Drawing, type PathNode, type Sizes } from '../client/base/path-layout.ts';
+import { layoutPath, placeOutcomes, routePath, type Box, type Drawing, type PathNode, type Sizes } from '../client/base/path-layout.ts';
 
 const node = (id: string, ...requires: string[]): PathNode => ({ id, requires });
 const ids = (layers: ReturnType<typeof placeOutcomes>['layers']) => layers.map((layer) => layer.map((slot) => slot.id));
@@ -72,6 +72,34 @@ test('lines from different outcomes turn on their own tracks in a shared gap', (
 
 test('an empty path draws nothing', () => {
   expect(routePath(placeOutcomes([]), ACROSS)).toEqual({ width: 0, height: 0, boxes: new Map(), segments: [] });
+  expect(layoutPath([], { isVertical: false, availableWidth: 840, minNodeWidth: 112, maxNodeWidth: 160, nodeHeight: 60, layerGap: 30, rowGap: 12, padding: 10 }))
+    .toEqual({ width: 0, height: 0, boxes: new Map(), segments: [] });
+});
+
+test('independent outcomes sit side by side in balanced horizontal rows rather than stacking in one column', () => {
+  const five = ['a', 'b', 'c', 'd', 'e'].map((id) => node(id));
+  const wide = layoutPath(five, { isVertical: false, availableWidth: 840, minNodeWidth: 112, maxNodeWidth: 160, nodeHeight: 60, layerGap: 30, rowGap: 12, padding: 10 });
+  expect(wide.segments).toEqual([]);
+  // All 5 fit in a single horizontal row on desktop.
+  expect(new Set([...wide.boxes.values()].map((box) => box.top))).toEqual(new Set([10]));
+  expect([...wide.boxes.values()].map((box) => box.left)).toEqual([10, 176, 342, 508, 674]);
+  expect(wide.height).toBe(80);
+
+  // On a narrow phone width they wrap into balanced rows without overflowing.
+  const narrow = layoutPath(five, { isVertical: true, availableWidth: 340, minNodeWidth: 104, maxNodeWidth: 170, nodeHeight: 62, layerGap: 20, rowGap: 12, padding: 10 });
+  expect(narrow.width).toBeLessThanOrEqual(340);
+  expect(new Set([...narrow.boxes.values()].map((box) => box.top)).size).toBe(3);
+  for (const box of narrow.boxes.values()) expect(box.left + box.width).toBeLessThanOrEqual(narrow.width - 10);
+
+  // Mixed: connected outcomes keep their DAG while independent ones sit side by side underneath, never crossed by lines.
+  const mixed = layoutPath([node('a'), node('b', 'a'), node('c'), node('d')], {
+    isVertical: false, availableWidth: 840, minNodeWidth: 112, maxNodeWidth: 160, nodeHeight: 60, layerGap: 30, rowGap: 12, padding: 10,
+  });
+  expect(mixed.segments.length).toBeGreaterThan(0);
+  expect(mixed.boxes.get('c')!.top).toBe(mixed.boxes.get('d')!.top);
+  expect(mixed.boxes.get('c')!.top).toBeGreaterThan(mixed.boxes.get('a')!.top + mixed.boxes.get('a')!.height);
+  expect(mixed.boxes.get('c')!.left).toBeLessThan(mixed.boxes.get('d')!.left);
+  for (const segment of mixed.segments) for (const box of mixed.boxes.values()) expect(crosses(segment, box)).toBe(false);
 });
 
 test('each field of a list is edited by the input its schema calls for', () => {
@@ -80,7 +108,7 @@ test('each field of a list is edited by the input its schema calls for', () => {
     ['title', 'text', '', false], ['done_when', 'text', '', false], ['status', 'choice', 'planned|doing|done|dropped', false], ['depends_on', 'items', '', false],
   ]);
   expect(kinds('experiments', 'recent')).toEqual([
-    ['change', 'text', '', false], ['metric', 'text', '', false], ['value', 'number', '', false], ['unit', 'text', '', true], ['conclusion', 'text', '', false],
+    ['change', 'text', '', false], ['metric', 'text', '', false], ['value', 'number', '', false], ['unit', 'text', '', true], ['conclusion', 'text', '', false], ['ran_on', 'date', '', true],
   ]);
   expect(kinds('readiness', 'checks')).toEqual([['name', 'text', '', false], ['passing', 'boolean', '', false], ['verified_at', 'instant', '', false]]);
   expect(kinds('options', 'options').map(([name, kind]) => [name, kind])).toEqual([['title', 'text'], ['pros', 'lines'], ['cons', 'lines']]);
@@ -89,7 +117,7 @@ test('each field of a list is edited by the input its schema calls for', () => {
 });
 
 test('an item read into its inputs and back is the same item', () => {
-  const content = { change: 'Ablate six heads.', metric: 'Accuracy', value: 72.5, unit: null, conclusion: 'Best so far.' };
+  const content = { change: 'Ablate six heads.', metric: 'Accuracy', value: 72.5, unit: null, conclusion: 'Best so far.', ran_on: '2026-11-20' };
   const fields = fieldsOf(slotOf('experiments', 'best'));
   expect(contentOf(fields, draftOf(fields, content))).toEqual(content);
   const option = { title: 'Stay', pros: ['No change of doctors.', 'Low deductible.'], cons: [] };
@@ -105,7 +133,7 @@ test('a new item starts empty, on the first choice, switched off', () => {
 
 test('an edit sends only the fields the user changed, typed, with a sentence kept to one line', () => {
   const fields = fieldsOf(slotOf('experiments', 'recent'));
-  const content = { change: 'Ablate six heads.', metric: 'Accuracy', value: 72.5, unit: '%', conclusion: 'Best so far.' };
+  const content = { change: 'Ablate six heads.', metric: 'Accuracy', value: 72.5, unit: '%', conclusion: 'Best so far.', ran_on: null };
   const draft = { ...draftOf(fields, content), value: ' 73 ', unit: '', conclusion: 'Best so far,\non 200 samples.' };
   expect(changedContent(fields, content, draft)).toEqual({ value: 73, unit: null, conclusion: 'Best so far, on 200 samples.' });
   expect(changedContent(fields, content, draftOf(fields, content))).toEqual({});

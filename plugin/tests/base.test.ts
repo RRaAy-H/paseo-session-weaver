@@ -227,6 +227,12 @@ test('A choice among options is named by the option it picked.', async () => {
 
 test('An undone change names the revert in effect; redone it holds again, and undone once more it names the newest revert.', async () => {
   const added = curator('add_module_item', { project, module: 'now_next', slot: 'now', content: { text: 'Not wanted' } });
+  const migrated = execute(center.db, deps, {
+    op: 'add_module_item', args: { project, module: 'now_next', slot: 'next', content: { text: 'From migration' } },
+    actor: 'ai:migration', reason: 'migration', evidence: [address + '#c1'],
+  });
+  expect(migrated.status).toBe('applied');
+  expect((await call('project-changes', { project })).value.changes.map((change: { text: string }) => change.text)).toEqual(['Not wanted']);
   const revertedBy = async () => (await call('project-changes', { project })).value.changes.map((change: { reverted_by: number | null }) => change.reverted_by);
   const undo = await call('operate', { op: 'revert_event', args: { event_id: added.event_id } });
   expect(await revertedBy()).toEqual([undo.event_id]);

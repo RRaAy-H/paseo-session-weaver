@@ -76,6 +76,21 @@ test('the turn layer keeps messages in full and limits tool input to a summary',
   ]);
 });
 
+test('an inter-agent agent_message tool call reads as assistant prose in turns and items', async () => {
+  const agentMsg = event('tool:agent-msg', 2, {
+    kind: 'tool',
+    text: '',
+    tool: { name: 'agent_message', input: '', output: '**Done**: deployed build.', error: null, status: 'completed', exit_code: null, input_truncated: null, output_truncated: null },
+  });
+  await deliver([...questions(1), agentMsg]);
+  expect(readTurn(center.db, short, 1).items[1]).toEqual({
+    address: 's:abcd1234#1.2', kind: 'assistant', refused: false, text: '**Done**: deployed build.', tool: null,
+  });
+  expect(readItem(center.db, short, 1, 2, { offset: 0 })).toMatchObject({
+    kind: 'assistant', text: '**Done**: deployed build.', missing: false,
+  });
+});
+
 test('the first raw page counts Unicode characters across all tool sections', async () => {
   await deliver([tool]);
   expect(readItem(center.db, short, 1, 1, { offset: 0 })).toMatchObject({

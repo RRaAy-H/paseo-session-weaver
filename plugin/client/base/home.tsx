@@ -123,7 +123,8 @@ function ProjectRow({ line, filter, onFilter }: { line: Line; filter: TemplateId
   const hasSessions = SESSION_STATES.some((state) => line.sessions[state] > 0);
   const title = <Txt size={isFocus ? 'body' : 'row'} tone={tone} isBold={isFocus} lines={1} style={{ flexShrink: 1 }}>{line.title}</Txt>;
   const template = line.template && <TemplateLabel template={line.template} isSelected={filter === line.template} onPress={() => onFilter(line.template!)} />;
-  const updated = <Txt size="small" tone="muted" style={{ textAlign: 'right' }}>{ago(line.updated_at, now)}</Txt>;
+  // Same clock as greying (`quiet` after a week without session activity), so background writes never make stale rows look fresh.
+  const updated = <Txt size="small" tone="muted" style={{ textAlign: 'right' }}>{ago(line.last_activity_at, now)}</Txt>;
   const cell = (text: string | null, lines: number, isMuted = false): ReactNode => <Txt size="row" tone={text === null || isMuted ? 'muted' : tone} lines={lines}>{text ?? '—'}</Txt>;
 
   let body: ReactNode;

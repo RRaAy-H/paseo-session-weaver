@@ -123,6 +123,14 @@ export function mapViolations(draft: MapDraft, slice: MapSlice): string[] {
     }
   }
   if (draft.chapters.length > 0 && draft.chapters.at(-1)!.last_turn !== slice.lastTurn) violations.push(`最后一个章节必须结束于回合 ${slice.lastTurn}`);
+  // Belt-and-suspenders coverage check: every real turn in the slice must belong to exactly one chapter with no gaps.
+  if (violations.length === 0) {
+    const required = slice.turns.filter((n) => n >= slice.firstTurn && n <= slice.lastTurn);
+    const uncovered = required.filter((n) => !draft.chapters.some((chapter) => n >= chapter.first_turn && n <= chapter.last_turn));
+    if (uncovered.length > 0) violations.push(`回合 ${uncovered.join('、')} 没有被任何章节覆盖`);
+    const overlapped = required.filter((n) => draft.chapters.filter((chapter) => n >= chapter.first_turn && n <= chapter.last_turn).length > 1);
+    if (overlapped.length > 0) violations.push(`回合 ${overlapped.join('、')} 被多个章节重复覆盖`);
+  }
   return violations;
 }
 

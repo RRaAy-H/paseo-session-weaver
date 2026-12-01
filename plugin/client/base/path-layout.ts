@@ -130,3 +130,87 @@ export function routePath({ layers, links }: Placement, sizes: Sizes): Drawing {
   const crossExtent = rows === 0 ? 0 : 2 * padding + rows * crossSize + (rows - 1) * rowGap;
   return { width: isVertical ? crossExtent : mainExtent, height: isVertical ? mainExtent : crossExtent, boxes, segments };
 }
+
+export type LayoutOptions = {
+  isVertical: boolean;
+  /** Container width available for placing boxes. */
+  availableWidth: number;
+  minNodeWidth: number;
+  maxNodeWidth: number;
+  nodeHeight: number;
+  layerGap: number;
+  rowGap: number;
+  padding: number;
+};
+
+/**
+ * Lays out the Path graph: outcomes linked by dependencies form the layered DAG (`placeOutcomes` + `routePath`), while
+ * independent outcomes (requiring nothing shown and required by nothing shown) sit side by side in balanced horizontal
+ * rows instead of stacking vertically in a single column.
+ */
+export function layoutPath(nodes: readonly PathNode[], options: LayoutOptions): Drawing {
+  if (nodes.length === 0) return { width: 0, height: 0, boxes: new Map(), segments: [] };
+  const known = new Set(nodes.map((node) => node.id));
+  const hasEdge = new Set<string>();
+  for (const node of nodes) {
+    for (const required of node.requires) {
+      if (known.has(required)) {
+        hasEdge.add(node.id);
+        hasEdge.add(required);
+      }
+    }
+  }
+  const connected = nodes.filter((node) => hasEdge.has(node.id));
+  const independent = nodes.filter((node) => !hasEdge.has(node.id));
+  const { isVertical, availableWidth, minNodeWidth, maxNodeWidth, nodeHeight, layerGap, rowGap, padding } = options;
+
+  let dag: Drawing | null = null;
+  if (connected.length > 0) {
+    const placement = placeOutcomes(connected);
+    const rows = Math.max(1, ...placement.layers.map((layer) => layer.length));
+    const across = isVertical ? rows : placement.layers.length;
+    const gap = isVertical ? rowGap : layerGap;
+    const nodeWidth = Math.max(minNodeWidth, Math.min(maxNodeWidth, Math.floor((availableWidth - 2 * padding - (across - 1) * gap) / across)));
+    dag = routePath(placement, { isVertical, nodeWidth, nodeHeight, layerGap, rowGap, padding });
+  }
+
+  let grid: Drawing | null = null;
+  if (independent.length > 0) {
+    const colGap = rowGap;
+    const inner = Math.max(minNodeWidth, availableWidth - 2 * padding);
+    const maxCols = Math.max(1, Math.min(independent.length, Math.floor((inner + colGap) / (minNodeWidth + colGap))));
+    const rowCount = Math.ceil(independent.length / maxCols);
+    const cols = Math.ceil(independent.length / rowCount);
+    const boxWidth = Math.max(minNodeWidth, Math.min(maxNodeWidth, Math.floor((inner - (cols - 1) * colGap) / cols)));
+    const boxes = new Map<string, Box>();
+    independent.forEach((node, index) => {
+      const row = Math.floor(index / cols);
+      const col = index % cols;
+      boxes.set(node.id, {
+        left: padding + col * (boxWidth + colGap),
+        top: padding + row * (nodeHeight + rowGap),
+        width: boxWidth,
+        height: nodeHeight,
+      });
+    });
+    grid = {
+      width: 2 * padding + cols * boxWidth + (cols - 1) * colGap,
+      height: 2 * padding + rowCount * nodeHeight + (rowCount - 1) * rowGap,
+      boxes,
+      segments: [],
+    };
+  }
+
+  if (dag && !grid) return dag;
+  if (grid && !dag) return grid;
+
+  const totalWidth = Math.max(dag!.width, grid!.width);
+  const dagShiftX = Math.round((totalWidth - dag!.width) / 2);
+  const gridShiftX = Math.round((totalWidth - grid!.width) / 2);
+  const gridShiftY = dag!.height - 2 * padding + rowGap;
+  const boxes = new Map<string, Box>();
+  for (const [id, box] of dag!.boxes) boxes.set(id, { ...box, left: box.left + dagShiftX });
+  for (const [id, box] of grid!.boxes) boxes.set(id, { ...box, left: box.left + gridShiftX, top: box.top + gridShiftY });
+  const segments = dag!.segments.map((segment) => ({ ...segment, left: segment.left + dagShiftX }));
+  return { width: totalWidth, height: gridShiftY + grid!.height, boxes, segments };
+}

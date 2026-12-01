@@ -3,7 +3,7 @@ import { Pressable, ScrollView, View } from 'react-native';
 
 import { useBase } from './data.ts';
 import { Deleted, ItemLine, ItemList, ItemRow, useCard, type Card, type Item } from './items.tsx';
-import { placeOutcomes, routePath, type Box, type PathNode, type Sizes } from './path-layout.ts';
+import { layoutPath, type Box, type PathNode } from './path-layout.ts';
 import { LinkButton, ToneChip, Txt, useLayout } from './ui.tsx';
 
 // The Path card: the outcomes as a small graph of boxes and right-angled lines, the finished ones folded into one box,
@@ -70,15 +70,17 @@ export function PathCard({ card }: { card: Card }): ReactElement {
     const requires = (item.content.depends_on as string[]).map((id) => (finished.some((each) => each.id === id) && !isFinishedOpen ? FINISHED : id));
     nodes.push({ id: item.id, requires });
   }
-  const placement = placeOutcomes(nodes);
-  const rows = Math.max(0, ...placement.layers.map((layer) => layer.length));
   const shape = isNarrow ? DOWN : ACROSS;
-  // Boxes take the room there is, between a width that keeps eight words on three lines and one that reads as a box.
-  const across = isNarrow ? rows : placement.layers.length;
-  const gap = isNarrow ? shape.rowGap : shape.layerGap;
-  const nodeWidth = width === undefined ? shape.minWidth : Math.max(shape.minWidth, Math.min(shape.maxWidth, Math.floor((width - 2 * PADDING - (across - 1) * gap) / across)));
-  const sizes: Sizes = { isVertical: isNarrow, nodeWidth, nodeHeight: shape.nodeHeight, layerGap: shape.layerGap, rowGap: shape.rowGap, padding: PADDING };
-  const drawing = routePath(placement, sizes);
+  const drawing = layoutPath(nodes, {
+    isVertical: isNarrow,
+    availableWidth: width ?? (isNarrow ? 340 : 840),
+    minNodeWidth: shape.minWidth,
+    maxNodeWidth: shape.maxWidth,
+    nodeHeight: shape.nodeHeight,
+    layerGap: shape.layerGap,
+    rowGap: shape.rowGap,
+    padding: PADDING,
+  });
 
   const titleOf = (id: string): string | undefined => {
     const item = list.shown.find((each) => each.id === id) ?? stored?.[0].active.find((each) => each.id === id);

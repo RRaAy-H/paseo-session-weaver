@@ -49,7 +49,7 @@ function SessionMapPanel({ agentId, serverId }: { agentId: string; serverId: str
   const { navigation } = useBase();
   const query = useBaseQuery(baseSessionMap, { agentId, serverId });
   const map = query.data && 'value' in query.data && query.data.value !== null ? query.data.value : undefined;
-  return <Frame top={<Top map={map} onOpen={navigation && (() => navigation.openAgent({ agentId, serverId }))} />}>
+  return <Frame scrollTopOnPhone top={<Top map={map} onOpen={navigation && (() => navigation.openAgent({ agentId, serverId }))} />}>
     <Loaded query={query}>{(value) => value === null
       ? <Empty title="Not collected yet" text="Task Manager has no record of this session. It appears here once its first turns are collected from this host." />
       : <Timeline map={value} />}</Loaded>

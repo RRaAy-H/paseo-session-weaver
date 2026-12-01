@@ -1,7 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { readLocks } from '../domain/changes.ts';
 import { execute } from '../domain/execute.ts';
+import { MIGRATION_ACTOR } from '../domain/modules/definition.ts';
 import type { ModuleId } from '../domain/modules/definition.ts';
+import { readAreas } from '../domain/modules/ops.ts';
 import type { TemplateId } from '../domain/modules/templates.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import { readWorkEvidence } from '../domain/work-evidence.ts';
@@ -9,7 +12,9 @@ import { isPausing } from './llm.ts';
 import type { LlmErrorKind, LlmRunner } from './llm.ts';
 import { runModuleFill } from './module-fill.ts';
 import type { LedgerRecord } from './module-fill.ts';
-import { fillableModules, OPEN_PROJECT, BY_PRIORITY, projectSource, runChapterRouting, runTemplatePick } from './module-route.ts';
+import { fillableModules, OPEN_PROJECT, BY_PRIORITY, projectSource, runAreaPick, runChapterRouting, runTemplatePick } from './module-route.ts';
+
+export { MIGRATION_ACTOR };
 
 // Moves a project from the old board (milestones, todos, decisions, blockers) to modules, once. A module that chapters
 // were routed to is filled from those, as it will be from then on; a module no chapter bears on (always the case when
@@ -23,7 +28,6 @@ export const KEPT_TODOS = 8;
 const RECORD_SOURCES = 5;
 /** Calls one module may take to work off its chapters before the migration moves on. */
 const MODULE_ROUNDS = 10;
-export const MIGRATION_ACTOR = 'ai:migration';
 
 export type MigrationResult = {
   project: string;
@@ -85,19 +89,27 @@ export async function migrateProject(db: DatabaseSync, deps: DomainDeps, runner:
     if (isPausing(failure.kind)) result.isPaused = true;
   };
 
-  const project = db.prepare('SELECT template, summary, why, done_criteria FROM projects WHERE id = ?').get(projectId) as {
-    template: TemplateId | null; summary: string | null; why: string | null; done_criteria: string | null;
+  const project = db.prepare('SELECT template, area, locks, summary, why, done_criteria FROM projects WHERE id = ?').get(projectId) as {
+    template: TemplateId | null; area: string | null; locks: string; summary: string | null; why: string | null; done_criteria: string | null;
   };
+  const migrationOpts = { ...opts, actor: MIGRATION_ACTOR };
   result.template = project.template;
   if (project.template === null) {
     result.calls += 1;
-    const picked = await runTemplatePick(db, deps, runner, projectId, opts);
+    const picked = await runTemplatePick(db, deps, runner, projectId, migrationOpts);
     if (picked.status === 'failed') {
       failed('template', picked);
       return result;
     }
     result.template = picked.template;
     result.reason = picked.reason;
+  } else if (project.area === null && readAreas(db).length > 0 && !readLocks(project).includes('area')) {
+    result.calls += 1;
+    const pickedArea = await runAreaPick(db, deps, runner, projectId, migrationOpts);
+    if (pickedArea.status === 'failed') {
+      failed('area', pickedArea);
+      if (result.isPaused) return result;
+    }
   }
   const template = result.template!;
 
@@ -142,7 +154,7 @@ export async function migrateProject(db: DatabaseSync, deps: DomainDeps, runner:
   for (const module of fillableModules(template)) {
     let ledger: LedgerRecord[] | null = ledgerFor(module);
     for (let round = 0; round < MODULE_ROUNDS && !result.isPaused; round++) {
-      const filled = await runModuleFill(db, deps, runner, projectId, module, { ...opts, ...(ledger ? { ledger: { records: ledger, keepTodos: KEPT_TODOS } } : {}) });
+      const filled = await runModuleFill(db, deps, runner, projectId, module, { ...migrationOpts, ...(ledger ? { ledger: { records: ledger, keepTodos: KEPT_TODOS } } : {}) });
       if (filled.status === 'failed') {
         result.calls += 1;
         failed(`fill ${module}`, filled);
@@ -166,7 +178,7 @@ export async function migrateProject(db: DatabaseSync, deps: DomainDeps, runner:
   }
 
   if (!result.isPaused) {
-    const status = await runModuleFill(db, deps, runner, projectId, 'status', opts);
+    const status = await runModuleFill(db, deps, runner, projectId, 'status', migrationOpts);
     if (status.status === 'failed') {
       result.calls += 1;
       failed('fill status', status);

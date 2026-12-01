@@ -227,6 +227,7 @@ function Settings({ board, setting, onClose }: { board: Board; setting: Setting;
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
       <Txt isBold>{{ priority: 'Priority', area: 'Area', template: 'Template' }[setting]}</Txt>
       {setting === 'priority' && project.priority_locked && <><LockMark /><Txt size="small" tone="muted">set by you; the model leaves it</Txt></>}
+      {setting === 'area' && project.area_locked && <><LockMark /><Txt size="small" tone="muted">set by you; the model leaves it</Txt></>}
       <Spacer /><LinkButton label="Close" onPress={onClose} />
     </View>
     {setting === 'template' && remark && <Txt size="row" tone="muted">The model thinks this now looks like {TEMPLATES[remark.template].label}: {remark.reason}</Txt>}

@@ -21,7 +21,7 @@ type Item = ModuleItem & { module: ModuleId; slot: string; deleted_at: string | 
 type Change = ChangeSeed & { event_id: number; at: string };
 type Project = {
   id: string; title: string; stage: Stage; stage_before_park: Stage | null; priority: Priority | null; priority_locked: boolean; template: TemplateId | null;
-  remark: { template: TemplateId; reason: string; at: string } | null; area: string | null; updated_at: string; items: Item[]; changes: Change[];
+  remark: { template: TemplateId; reason: string; at: string } | null; area: string | null; area_locked: boolean; updated_at: string; items: Item[]; changes: Change[];
 };
 type Counts = Record<Bucket, number>;
 type Notice = 'ready' | { home: boolean; projects: string[]; sessions: string[] };
@@ -96,7 +96,7 @@ export function createFakeBase(clock: Date): FakeBase {
     });
     return {
       id, title: seed.title, stage: seed.stage ?? 'build', stage_before_park: seed.stage === 'parked' ? 'build' : null, priority: seed.priority, priority_locked: false,
-      template: seed.template, area: seed.area, items,
+      template: seed.template, area: seed.area, area_locked: false, items,
       remark: seed.remark ? { ...seed.remark, at: ago(2 * 24 * 60) } : null, updated_at: ago(seed.updatedMinutesAgo),
       changes: (seed.changes ?? []).map((change, nth) => ({ ...change, event_id: ++eventIds, at: ago((nth + 1) * 26 * 60) })),
     };
@@ -107,7 +107,7 @@ export function createFakeBase(clock: Date): FakeBase {
     const id = 'p_' + (projects.length + 1);
     projects.push({
       id, title: seed.title, stage: seed.stage, stage_before_park: null, priority: null, priority_locked: false, template: seed.template, remark: null, area: seed.area,
-      updated_at: ago(seed.endedDaysAgo * 24 * 60), items: [], changes: [],
+      area_locked: false, updated_at: ago(seed.endedDaysAgo * 24 * 60), items: [], changes: [],
     });
     addSessions(id, [{ title: CJK.test(seed.title) ? `${seed.title}：收尾` : `Wrap up ${seed.title}`, bucket: 'done', reason: 'finished', minutesAgo: seed.endedDaysAgo * 24 * 60 }]);
   }
@@ -139,7 +139,7 @@ export function createFakeBase(clock: Date): FakeBase {
     return {
       project_id: project.id, title: project.title, tier: (project.priority === 'P0' || project.priority === 'P1') && project.stage !== 'parked' ? 'focus' as const : 'later' as const,
       priority: project.priority, stage: project.stage, template: project.template, area: project.area, health: healthOf(counts, lastActivityAt),
-      position: positionOf(project.template, itemsOf(project), clock, 'en'), sentence: first('status', 'sentence'), next_step: first('now_next', 'next'), sessions: counts,
+      position: positionOf(project.template, itemsOf(project), clock, 'en') ?? first('now_next', 'now'), sentence: first('status', 'sentence'), next_step: first('now_next', 'next'), sessions: counts,
       updated_at: project.updated_at, last_activity_at: lastActivityAt,
     };
   }
@@ -182,9 +182,9 @@ export function createFakeBase(clock: Date): FakeBase {
       project: {
         id: project.id, title: project.title, stage: project.stage, stage_before_park: project.stage_before_park, priority: project.priority, priority_locked: project.priority_locked,
         template: project.template,
-        template_remark: project.remark && project.remark.template !== project.template ? project.remark : null, area: project.area,
+        template_remark: project.remark && project.remark.template !== project.template ? project.remark : null, area: project.area, area_locked: project.area_locked,
       },
-      health: line.health, position: line.position, updated_at: project.updated_at, last_activity_at: line.last_activity_at, sessions: line.sessions,
+      health: line.health, position: positionOf(project.template, itemsOf(project), clock, 'en'), updated_at: project.updated_at, last_activity_at: line.last_activity_at, sessions: line.sessions,
       modules: modulesOf(project.template).map((id) => ({
         id, label: MODULES[id].label, question: MODULES[id].question,
         slots: MODULES[id].slots.map((slot) => {
@@ -343,7 +343,7 @@ export function createFakeBase(clock: Date): FakeBase {
       const id = 'p_' + (projects.length + 1);
       projects.push({
         id, title: String(args.title), stage: 'idea', stage_before_park: null, priority: (args.priority ?? null) as Priority | null, priority_locked: false, template: null, remark: null,
-        area: null, updated_at: clock.toISOString(), items: [], changes: [],
+        area: null, area_locked: false, updated_at: clock.toISOString(), items: [], changes: [],
       });
       addSessions(id, [{ title: `Start ${String(args.title)}`, bucket: 'running', reason: null, minutesAgo: 0 }]);
       events.set(++eventIds, { project: id, undo() {}, redo() {} });
@@ -386,7 +386,7 @@ export function createFakeBase(clock: Date): FakeBase {
       },
       restore_module_item: () => void Object.assign(item!, item!.deleted_at === null ? { state: 'active', ended_at: null } : { deleted_at: null }),
       set_template: () => void (project.template = args.template as TemplateId),
-      set_area: () => void (project.area = args.area as string | null),
+      set_area: () => void Object.assign(project, { area: args.area as string | null, area_locked: true }),
       set_priority: () => void Object.assign(project, { priority: args.priority, priority_locked: true }),
       transition_stage: () => void Object.assign(project, { stage: args.stage, stage_before_park: args.stage === 'parked' ? project.stage : null }),
       unlock_field: () => void (item!.locks = item!.locks.filter((field) => field !== args.field)),

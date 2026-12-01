@@ -236,6 +236,8 @@ export type ProjectBoard = {
     /** For the weekly review; `null` when there is none or the project already has the template it names. */
     template_remark: TemplateRemark | null;
     area: string | null;
+    /** The user set the area, so an AI may not change it. */
+    area_locked: boolean;
   };
   /** The computed parts of Status. */
   health: Health;
@@ -275,6 +277,7 @@ export function getProjectBoard(db: DatabaseSync, now: Date, id: string, languag
       template: project.template,
       template_remark: remark !== null && remark.template !== project.template ? remark : null,
       area: project.area,
+      area_locked: readLocks(project).includes('area'),
     },
     health: healthOf(sessions.counts, lastActivityAt, now),
     position: positionOf(project.template, itemsOf, now, language),

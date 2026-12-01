@@ -10,7 +10,7 @@ import type { ItemRow } from '../domain/modules/read.ts';
 import { MODULES, modulesOf, positionOf, slotLabel, TEMPLATES } from '../domain/modules/templates.ts';
 import type { TemplateId } from '../domain/modules/templates.ts';
 import type { OpName } from '../domain/ops.ts';
-import type { DomainDeps } from '../domain/types.ts';
+import type { Actor, DomainDeps } from '../domain/types.ts';
 import { sessionTools } from '../mcp/context-tools.ts';
 import { defineTool } from '../mcp/define-tool.ts';
 import { transaction } from '../server/db.ts';
@@ -42,6 +42,8 @@ export type LedgerRecord = { address: string; kind: 'brief' | 'milestone' | 'dec
 
 export type FillOptions = {
   model: string;
+  /** Who is recorded on the writes; defaults to the curator, while the migration passes `ai:migration`. */
+  actor?: Actor;
   /** Old-board records to read besides the pending chapters; of the `todo` ones at most `keepTodos` may become items. */
   ledger?: { records: LedgerRecord[]; keepTodos?: number };
 };
@@ -157,6 +159,7 @@ export function buildFillPrompt(db: DatabaseSync, now: Date, projectId: string, 
 type FillRun = {
   projectId: string;
   module: ModuleId;
+  actor: Actor;
   /** Addresses shown in the material, which a source may be. */
   citable: Set<string>;
   chapters: ReadChapter[];
@@ -202,7 +205,7 @@ function fillTools(db: DatabaseSync, deps: DomainDeps, run: FillRun): ToolDef[] 
     const result = execute(db, deps, {
       op,
       args: { project: run.projectId, ...args },
-      actor: CURATOR_ACTOR,
+      actor: run.actor,
       reason,
       // An old record is cited by its row id, which is not an address: the item carries the record's own sources.
       evidence: [...new Set(sources.flatMap((source) => run.records.get(source)?.sources ?? [source]))],
@@ -335,6 +338,7 @@ export async function runModuleFill(db: DatabaseSync, deps: DomainDeps, runner: 
   const run: FillRun = {
     projectId,
     module,
+    actor: opts.actor ?? CURATOR_ACTOR,
     citable: new Set([...material.chapters.map((chapter) => chapter.address), ...records.map((record) => record.address), ...material.items.flatMap((item) => item.sources)]),
     chapters: material.chapters,
     records: new Map(records.map((record) => [record.address, record])),

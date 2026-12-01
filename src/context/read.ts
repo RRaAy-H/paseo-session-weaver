@@ -252,6 +252,11 @@ type StoredItem = {
 };
 type EventMeta = { detail_cleared_at?: string; input_preview?: string; tool?: ToolInfo | null; text_truncated?: Truncation };
 
+/** Paseo stores inter-agent messages as a `tool_call` named `agent_message` whose body lives in `tool.output`. */
+function agentMessageBody(tool: ToolInfo): string {
+  return [tool.input, tool.output, tool.error].filter(Boolean).join('\n\n');
+}
+
 export function readTurn(db: DatabaseSync, shortId: string, turn: number, background = false): { address: string; items: Item[] } {
   const { key, short } = resolveSession(db, shortId);
   const address = 's:' + short + '#' + turn;
@@ -265,6 +270,18 @@ export function readTurn(db: DatabaseSync, shortId: string, turn: number, backgr
       const isHidden = background && !!r.refused;
       const meta: EventMeta = isHidden ? {} : JSON.parse(r.meta ?? '{}');
       const tool = meta.tool;
+      if (tool?.name === 'agent_message') {
+        const cleared = !!meta.detail_cleared_at;
+        const body = cleared ? '' : agentMessageBody(tool) || (r.text ?? '');
+        return {
+          ...(cleared ? { cleared: true, detail: '中心已清除这段详情' } : {}),
+          address: address + '.' + (i + 1),
+          kind: 'assistant',
+          refused: !!r.refused,
+          text: isHidden ? ISOLATED_TEXT : (body || '原文不在库里'),
+          tool: null,
+        };
+      }
       return {
         ...(meta.detail_cleared_at ? { cleared: true, detail: '中心已清除这段详情' } : {}),
         address: address + '.' + (i + 1),
@@ -306,15 +323,17 @@ export function readItem(
   if (!row) throw new ContextAddressError(`找不到回合条目：${address}`);
   const meta = JSON.parse(row.meta ?? '{}') as EventMeta;
   const tool = meta.tool;
+  const isAgentMessage = tool?.name === 'agent_message';
   const cleared = meta.detail_cleared_at ? { ts: row.ts, hash: row.content_hash } : null;
   const missing = !!cleared || row.text === null || (!tool && row.text === '');
-  const page = textPage(tool && !missing ? formatToolText(tool) : row.text ?? '', offset);
+  const rawBody = tool && !missing ? (isAgentMessage ? agentMessageBody(tool) || (row.text ?? '') : formatToolText(tool)) : (row.text ?? '');
+  const page = textPage(rawBody, offset);
   let text = page.text;
-  if (cleared && tool) text = `中心已清除这段详情 · ${tool.name} ${meta.input_preview ?? ''} · ${tool.status}`;
+  if (cleared && tool) text = isAgentMessage ? '中心已清除这段详情' : `中心已清除这段详情 · ${tool.name} ${meta.input_preview ?? ''} · ${tool.status}`;
   else if (missing) text = '原文不在库里';
   return {
     address,
-    kind: row.kind,
+    kind: isAgentMessage ? 'assistant' : row.kind,
     missing,
     cleared,
     ...page,

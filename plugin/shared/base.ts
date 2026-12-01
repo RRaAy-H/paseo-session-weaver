@@ -67,7 +67,7 @@ const boardItem = z.object({
 export const baseProject = read('project', z.strictObject({ id, language }), z.object({
   project: z.object({
     id, title: text, stage: z.enum(STAGES), stage_before_park: z.enum(STAGES).nullable(), priority, priority_locked: z.boolean(), template: template.nullable(),
-    template_remark: z.object({ template, reason: text, at: text }).nullable(), area: optionalText,
+    template_remark: z.object({ template, reason: text, at: text }).nullable(), area: optionalText, area_locked: z.boolean(),
   }),
   health, position: optionalText, updated_at: text, last_activity_at: text, sessions: sessionCounts,
   modules: z.object({

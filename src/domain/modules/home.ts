@@ -4,7 +4,7 @@ import { parseEntityKey } from '../changes.ts';
 import { CLOSED } from '../stage.ts';
 import { PRIORITIES } from '../types.ts';
 import type { Priority, Stage } from '../types.ts';
-import { elapsed, MODEL_CHANGE_OPS } from './definition.ts';
+import { elapsed, MIGRATION_ACTOR, MODEL_CHANGE_OPS } from './definition.ts';
 import type { Language, LineContent, ModelChangeOp, ModuleId, ModuleItem } from './definition.ts';
 import { compareText, healthOf, ITEM_COLUMNS, itemsByList, later, noSessions, summarizeSessions } from './read.ts';
 import type { Health, ItemRow, SessionCounts, SessionSummary, WaitingBucket } from './read.ts';
@@ -57,8 +57,8 @@ export type HomeLines = {
 };
 
 type ClosedStage = 'done' | 'abandoned' | 'merged';
-/** `ended_at`: when a closed project's own event closed it. */
-type Surveyed = { line: HomeLine; isClosed: boolean; ended_at: string | null; rows: ItemRow[]; waiting: SessionSummary['waiting'] };
+/** `ended_at`: when a closed project's own event closed it. `progressPosition`: from the progress module alone (no Now fallback), for briefing diffs. */
+type Surveyed = { line: HomeLine; progressPosition: string | null; isClosed: boolean; ended_at: string | null; rows: ItemRow[]; waiting: SessionSummary['waiting'] };
 
 const HEALTH_ORDER: Record<Health, number> = { needs_you: 0, moving: 1, quiet: 2 };
 
@@ -93,6 +93,7 @@ function survey(db: DatabaseSync, now: Date, area: string | undefined, language:
       const lastActivityAt = later(project.created_at, sessions.last_activity_at)!;
       const firstActive = (module: 'status' | 'now_next', slot: string): string | null =>
         (itemsOf(module, slot) as ModuleItem<LineContent>[]).find((item) => item.state === 'active')?.content.text ?? null;
+      const progressPosition = positionOf(project.template, itemsOf, now, language);
       return {
         line: {
           project_id: project.id,
@@ -103,13 +104,15 @@ function survey(db: DatabaseSync, now: Date, area: string | undefined, language:
           template: project.template,
           area: project.area,
           health: healthOf(sessions.counts, lastActivityAt, now),
-          position: positionOf(project.template, itemsOf, now, language),
+          // Fall back to the first active Now item so Home does not show "—" while the progress module is still empty.
+          position: progressPosition ?? firstActive('now_next', 'now'),
           sentence: firstActive('status', 'sentence'),
           next_step: firstActive('now_next', 'next'),
           sessions: sessions.counts,
           updated_at: project.changed ?? project.created_at,
           last_activity_at: lastActivityAt,
         },
+        progressPosition,
         isClosed: CLOSED.includes(project.stage),
         ended_at: project.ended,
         rows,
@@ -262,15 +265,15 @@ export function briefing(db: DatabaseSync, now: Date, scope: { area?: string; re
     if (events) events.push(event);
     else since.set(event.project_id, [event]);
   }
-  for (const { line, isClosed, rows } of projects) {
+  for (const { line, progressPosition, isClosed, rows } of projects) {
     const events = since.get(line.project_id);
-    if (isClosed || line.position === null || events === undefined) continue;
+    if (isClosed || progressPosition === null || events === undefined) continue;
     // Both positions are taken at the same `now`, so a part that only counts time ("9 天") is not a change.
     const was = positionOf(line.template, itemsByList(rowsBefore(rows, events)), now, language);
-    if (was === line.position) continue;
+    if (was === progressPosition) continue;
     let sentence: string;
-    if (was === null) sentence = en ? `${line.title} is now at: ${line.position}.` : `「${line.title}」现在是：${line.position}`;
-    else sentence = en ? `${line.title} went from "${was}" to "${line.position}".` : `「${line.title}」从“${was}”变成了“${line.position}”`;
+    if (was === null) sentence = en ? `${line.title} is now at: ${progressPosition}.` : `「${line.title}」现在是：${progressPosition}`;
+    else sentence = en ? `${line.title} went from "${was}" to "${progressPosition}".` : `「${line.title}」从“${was}”变成了“${progressPosition}”`;
     ranked.push({ kind: 'position_changed', project_id: line.project_id, priority: line.priority, sentence, at: events[0].recorded_at });
   }
 
@@ -321,9 +324,10 @@ export function projectChanges(db: DatabaseSync, now: Date, projectId: string): 
   const events = db
     .prepare(
       `SELECT id, recorded_at, op, args, before, after, reverted_by FROM events
-       WHERE project_id = ? AND actor <> 'user' AND recorded_at >= ? AND op IN (SELECT value FROM json_each(?)) ORDER BY id DESC`,
+       WHERE project_id = ? AND actor <> 'user' AND actor <> ? AND coalesce(json_extract(args, '$.archived'), 0) = 0
+         AND recorded_at >= ? AND op IN (SELECT value FROM json_each(?)) ORDER BY id DESC`,
     )
-    .all(projectId, since, JSON.stringify(MODEL_CHANGE_OPS)) as Array<{
+    .all(projectId, MIGRATION_ACTOR, since, JSON.stringify(MODEL_CHANGE_OPS)) as Array<{
       id: number; recorded_at: string; op: ModelChangeOp; args: string; before: string; after: string; reverted_by: number | null;
     }>;
   const item = db.prepare('SELECT module, slot, content FROM module_items WHERE id = ?');

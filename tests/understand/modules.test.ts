@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 
+import { projectChanges } from '../../src/domain/modules/home.ts';
+import { writeAreas } from '../../src/domain/modules/ops.ts';
 import { getModuleItems, getProjectBoard } from '../../src/domain/modules/read.ts';
 import type { ModuleId } from '../../src/domain/modules/definition.ts';
 import { inEnglish } from '../../src/server/center.ts';
 import type { LlmCall, LlmResult, LlmRunner } from '../../src/understand/llm.ts';
 import { FILL_CHAPTERS, FILL_MAX_REJECTIONS, pickFills, runModuleFill } from '../../src/understand/module-fill.ts';
 import { KEPT_TODOS, migrateProject, projectsToMigrate } from '../../src/understand/module-migration.ts';
-import { pickRoutingProjects, pickTemplateProjects, ROUTE_CHAPTERS, runChapterRouting, runTemplatePick } from '../../src/understand/module-route.ts';
+import { pickAreaProjects, pickRoutingProjects, pickTemplateProjects, ROUTE_CHAPTERS, runAreaPick, runChapterRouting, runTemplatePick } from '../../src/understand/module-route.ts';
 import { Scheduler, SESSION_COOLDOWN_MS } from '../../src/understand/scheduler.ts';
 import { lastEvent, NOW, row, rows, setup } from '../domain/helpers.ts';
 import type { Setup } from '../domain/helpers.ts';
@@ -151,6 +153,45 @@ describe('choosing a template', () => {
     project('build', 'Has one');
     t.user('transition_stage', { project: project(null, 'Finished'), stage: 'done' });
     expect(pickTemplateProjects(t.db)).toEqual([urgent, later]);
+  });
+
+  test('when areas exist, template selection also initializes the best-fitting existing area and rejects invented ones', async () => {
+    writeAreas(t.db, ['Work', 'Personal'], new Date(NOW));
+    const p = project(null);
+    session(S, 3, p);
+    const replies: string[] = [];
+    const { runner, calls } = model(async (tools) => {
+      replies.push((await tools.choose_template({ template: 'build', area: 'Side', reason: 'r', sources: ['s:abcd1234#1'] })).text);
+      replies.push((await tools.choose_template({ template: 'build', area: 'Work', reason: '公司内部导入工具。', sources: ['s:abcd1234#1'] })).text);
+    });
+    const outcome = await runTemplatePick(t.db, t.deps, runner, p, { model: MODEL });
+    expect(outcome).toEqual({ status: 'picked', template: 'build', area: 'Work', reason: '公司内部导入工具。' });
+    expect(replies[0]).toContain('不能新建');
+    expect(replies[1]).toBe('已接受。');
+    expect(calls[0].prompt).toContain('可选领域');
+    expect(row(t.db, 'projects', p)).toMatchObject({ template: 'build', area: 'Work' });
+    expect(JSON.parse(String(row(t.db, 'projects', p).locks))).not.toContain('area');
+    expect(pickAreaProjects(t.db)).toEqual([]);
+  });
+
+  test('runAreaPick initializes area on a project that already has a template and skips locked or assigned ones', async () => {
+    writeAreas(t.db, ['Work', 'Personal'], new Date(NOW));
+    const open = project('build', 'Open');
+    const locked = project('build', 'Locked');
+    t.user('set_area', { project: locked, area: null });
+    expect(pickAreaProjects(t.db)).toEqual([open]);
+
+    const replies: string[] = [];
+    const { runner } = model(async (tools, call) => {
+      const src = call.prompt.match(/event:\d+/)![0];
+      replies.push((await tools.choose_area({ area: 'NewArea', reason: 'r', sources: [src] })).text);
+      replies.push((await tools.choose_area({ area: 'Personal', reason: '个人工具。', sources: [src] })).text);
+    });
+    expect(await runAreaPick(t.db, t.deps, runner, open, { model: MODEL })).toEqual({ status: 'picked', area: 'Personal', reason: '个人工具。' });
+    expect(replies[0]).toContain('不能新建');
+    expect(row(t.db, 'projects', open)).toMatchObject({ area: 'Personal' });
+    expect(JSON.parse(String(row(t.db, 'projects', open).locks))).not.toContain('area');
+    expect(await runAreaPick(t.db, t.deps, runner, locked, { model: MODEL })).toEqual({ status: 'skipped', area: null });
   });
 });
 
@@ -594,6 +635,8 @@ describe('migrating a project from the old board', () => {
     expect(decision.sources).toEqual([expect.stringMatching(/^event:\d+$/), 'digest:7', 'chunk:12']);
     expect(rows(t.db, 'todos')).toHaveLength(KEPT_TODOS + 4);
     expect(rows(t.db, 'blockers')[0]).toMatchObject({ status: 'open', deleted_at: null });
+    // Migration writes are excluded from the weekly review so the first review is not flooded.
+    expect(projectChanges(t.db, new Date(NOW), p).changes).toEqual([]);
   });
 
   test('the ninth old todo is refused, and the user can restore an archived one', async () => {

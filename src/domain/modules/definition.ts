@@ -16,6 +16,9 @@ export type ItemState = 'active' | 'done' | 'superseded' | 'archived';
 export const MODEL_CHANGE_OPS = ['add_module_item', 'edit_module_item', 'rank_module_items', 'complete_module_item', 'supersede_module_item'] as const;
 export type ModelChangeOp = (typeof MODEL_CHANGE_OPS)[number];
 
+/** Actor recorded on writes done by the one-time migration from the old board; excluded from the weekly review. */
+export const MIGRATION_ACTOR = 'ai:migration' as const;
+
 /** The language of the sentences code writes (positions, the briefing). What they quote stays in the project's own. */
 export type Language = 'en' | 'zh';
 

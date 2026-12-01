@@ -100,7 +100,7 @@ export function setArgPath(args: Record<string, unknown>, path: string, value: u
  */
 export const USER_ONLY_OPS = [
   'unlock_field', 'revert_event', 'apply_merge',
-  'delete_module_item', 'clear_module_overflow', 'restore_module_item', 'set_area',
+  'delete_module_item', 'clear_module_overflow', 'restore_module_item',
 ] as const satisfies readonly OpName[];
 
 function isUserOnlyOp(op: OpName): boolean {
