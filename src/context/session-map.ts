@@ -1,0 +1,102 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+import type { SessionBucket } from '../server/session-bucket.ts';
+import { getSession } from '../server/sessions-repo.ts';
+
+// Layer 1 of the memory: a session as a header plus chapters. Written by understand/chapters.ts; read here by the
+// session panel and the MCP session tool. Every statement names the turns it rests on, so a reader goes one layer
+// down (to a turn) from any line.
+
+export type MomentKind = 'decision' | 'result' | 'failure' | 'pivot';
+
+/** How a statement is stored: its text and the numbers of the turns it rests on. */
+export type StoredStatement = { text: string; turns: number[] };
+export type StoredHeader = { goal: StoredStatement; state: StoredStatement; next: StoredStatement | null };
+export type StoredMoment = { kind: MomentKind; text: string; turn: number };
+
+/** A statement as it is read: `sources` are turn addresses (`s:<short>#<n>`), as many as it has. */
+export type Sourced = { text: string; sources: string[] };
+
+export type Chapter = {
+  position: number;
+  title: string;
+  asked: Sourced;
+  outcome: Sourced;
+  /** At most three: a decision, a result, a failure or a turn of direction (`pivot`), with the turn it happened in. */
+  key_moments: Array<{ kind: MomentKind; text: string; turn: string }>;
+  first_turn: string;
+  last_turn: string;
+  started_at: string | null;
+  ended_at: string | null;
+  /** A closed chapter is frozen; only the last chapter is open. */
+  closed: boolean;
+};
+
+export type SessionMap = {
+  /** The session's address, `s:<short>`. */
+  session: string;
+  title: string;
+  bucket: SessionBucket;
+  bucket_reason: string | null;
+  bucket_since: string | null;
+  /** Null until the first chapters were written. */
+  header: { goal: Sourced; state: Sourced; next: Sourced | null } | null;
+  chapters: Chapter[];
+  /** The header and chapters cover turns up to this one; the session has `turns` now. */
+  as_of_turn: number;
+  turns: number;
+};
+
+type ChapterRow = {
+  position: number;
+  title: string;
+  asked: string;
+  outcome: string;
+  key_moments: string;
+  turn_start: number;
+  turn_end: number;
+  closed: number;
+  started_at: string | null;
+  ended_at: string | null;
+};
+
+/** The map of one session, by its key. A session nothing was written for yet has no header and no chapters. */
+export function getSessionMap(db: DatabaseSync, now: Date, sessionKey: string): SessionMap {
+  const session = getSession(db, sessionKey, now)!;
+  const address = 's:' + session.short_id;
+  const sourced = (statement: StoredStatement): Sourced => ({ text: statement.text, sources: statement.turns.map((n) => `${address}#${n}`) });
+  const map = db.prepare('SELECT header, as_of_turn FROM session_maps WHERE session_key=?').get(session.key) as
+    | { header: string | null; as_of_turn: number }
+    | undefined;
+  const header = map?.header ? (JSON.parse(map.header) as StoredHeader) : null;
+  const chapters = db
+    .prepare(
+      `SELECT c.position, c.title, c.asked, c.outcome, c.key_moments, c.turn_start, c.turn_end, c.closed,
+         (SELECT ts_start FROM turns WHERE session_key=c.session_key AND n=c.turn_start) AS started_at,
+         (SELECT ts_end FROM turns WHERE session_key=c.session_key AND n=c.turn_end) AS ended_at
+       FROM session_chapters c WHERE c.session_key=? ORDER BY c.position`,
+    )
+    .all(session.key) as ChapterRow[];
+  return {
+    session: address,
+    title: session.title,
+    bucket: session.bucket,
+    bucket_reason: session.bucket_reason,
+    bucket_since: session.bucket_since,
+    header: header && { goal: sourced(header.goal), state: sourced(header.state), next: header.next && sourced(header.next) },
+    chapters: chapters.map((row) => ({
+      position: row.position,
+      title: row.title,
+      asked: sourced(JSON.parse(row.asked) as StoredStatement),
+      outcome: sourced(JSON.parse(row.outcome) as StoredStatement),
+      key_moments: (JSON.parse(row.key_moments) as StoredMoment[]).map((moment) => ({ kind: moment.kind, text: moment.text, turn: `${address}#${moment.turn}` })),
+      first_turn: `${address}#${row.turn_start}`,
+      last_turn: `${address}#${row.turn_end}`,
+      started_at: row.started_at,
+      ended_at: row.ended_at,
+      closed: row.closed === 1,
+    })),
+    as_of_turn: map?.as_of_turn ?? 0,
+    turns: Number(db.prepare('SELECT coalesce(max(n), 0) AS n FROM turns WHERE session_key=?').get(session.key)!.n),
+  };
+}

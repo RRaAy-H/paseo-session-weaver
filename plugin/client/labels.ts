@@ -12,6 +12,9 @@ const operations = {
   restore_blocker: 'Return blocker to open', delete_milestone: 'Delete milestone', delete_todo: 'Delete task',
   delete_decision: 'Delete decision', delete_blocker: 'Delete blocker', link_session: 'Link session', unlink_session: 'Unlink session',
   ignore_session: 'Change session tracking', revert_event: 'Undo change', apply_merge: 'Apply merge',
+  add_module_item: 'Add item', edit_module_item: 'Edit item', rank_module_items: 'Reorder items', complete_module_item: 'Mark item done',
+  supersede_module_item: 'Mark item superseded', delete_module_item: 'Delete item', clear_module_overflow: 'Clear items below the line',
+  restore_module_item: 'Restore item', set_template: 'Set template', set_area: 'Set area', set_priority: 'Set priority',
 };
 
 export function opLabel(op: string, fallback: string) {

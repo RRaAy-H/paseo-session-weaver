@@ -1,0 +1,426 @@
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+
+import { getSessionMap } from '../../src/context/session-map.ts';
+import { sessionTools } from '../../src/mcp/context-tools.ts';
+import {
+  buildMapPrompt,
+  KEY_MOMENTS_MAX,
+  MAP_ATTEMPTS,
+  MAP_MAX_FAILURES,
+  mapViolations,
+  pickSessionMap,
+  queueMapBackfill,
+  runSessionMap,
+  SENTENCE_MAX_CHARS,
+  SLICE_TURNS,
+  titleWords,
+} from '../../src/understand/chapters.ts';
+import type { MapDraft, MapSlice } from '../../src/understand/chapters.ts';
+import { MIN_DIGEST_CHARS, nextWindow, runDigest } from '../../src/understand/digest.ts';
+import type { LlmCall, LlmResult, LlmRunner } from '../../src/understand/llm.ts';
+import { DEBOUNCE_MS, Scheduler } from '../../src/understand/scheduler.ts';
+import type { DomainDeps } from '../../src/domain/types.ts';
+import { agent, event, PaseoWriter, startCenter } from '../helpers/center.ts';
+import type { Center } from '../helpers/center.ts';
+
+const MODEL = 'claude-haiku-5-5';
+const SHORT = 'abcd1234';
+const SUCCESS: LlmResult = { ok: true, text: '', structured: undefined, usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0 }, costUsd: 0, durationMs: 1 };
+
+let center: Center;
+let writer: PaseoWriter;
+let deps: DomainDeps;
+let key: string;
+let delivered: number;
+
+beforeEach(async () => {
+  center = startCenter();
+  deps = { now: () => center.now, newId: (prefix) => `${prefix}_1` };
+  writer = new PaseoWriter(center);
+  await writer.lease();
+  await writer.snapshot([agent('a', { native_id: SHORT, native_id_origin: 'runtime', raw_status: 'idle', status: 'idle', title: 'map me' })]);
+  delivered = 0;
+});
+afterEach(() => center.close());
+
+/** Delivers turns up to `to`: each a user request and the agent's answer (`detail` makes the answers longer). */
+async function turnsThrough(to: number, detail = ''): Promise<void> {
+  const events = [];
+  for (let n = delivered + 1; n <= to; n++) {
+    events.push(event(`u:${n}`, 2 * n - 1, { kind: 'user', turn_id: `turn-${n}`, text: `request ${n}` }));
+    events.push(event(`a:${n}`, 2 * n, { turn_id: `turn-${n}`, text: `answer ${n}${detail}` }));
+  }
+  const batch = await writer.batch(writer.batchBody('a', delivered ? { epoch: 'epoch-1', seq: 2 * delivered } : null, { epoch: 'epoch-1', seq: 2 * to }, events));
+  expect(batch.status).toBe(200);
+  key = String(batch.json.session_key);
+  delivered = to;
+}
+
+/** What a digest does for a session: its map becomes due, and a map that kept failing gets a new try. */
+function due(): void {
+  const nowIso = center.now.toISOString();
+  center.db
+    .prepare(
+      `INSERT INTO session_maps (session_key, due_since, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(session_key) DO UPDATE SET due_since=coalesce(due_since, excluded.due_since), failures=0`,
+    )
+    .run(key, nowIso, nowIso);
+}
+
+const says = (text: string, ...turns: number[]) => ({ text, turns });
+const chapter = (first: number, last: number, over: Partial<MapDraft['chapters'][number]> = {}): MapDraft['chapters'][number] => ({
+  title: `Chapter ${first} to ${last}`,
+  asked: says(`The user asked for ${first}.`, first),
+  outcome: says(`It ended at ${last}.`, last),
+  key_moments: [],
+  first_turn: first,
+  last_turn: last,
+  ...over,
+});
+const draftOf = (chapters: MapDraft['chapters'], last = chapters.at(-1)!.last_turn): MapDraft => ({
+  header: { goal: says('Ship the feature.', 1), state: says(`Reached turn ${last}.`, last), next: null },
+  chapters,
+});
+
+/** A model that submits `drafts` in order through the tool, as far as it is let. */
+function submitting(...drafts: MapDraft[]): { runner: LlmRunner; calls: LlmCall[]; replies: string[] } {
+  const calls: LlmCall[] = [];
+  const replies: string[] = [];
+  const runner: LlmRunner = async (call) => {
+    calls.push(call);
+    for (const draft of drafts) replies.push((await call.tools![0].handler(draft)).text);
+    return SUCCESS;
+  };
+  return { runner, calls, replies };
+}
+
+const update = (...drafts: MapDraft[]) => {
+  const model = submitting(...drafts);
+  return runSessionMap(center.db, deps, model.runner, key, { model: MODEL }).then((outcome) => ({ outcome, ...model }));
+};
+const stored = () => center.db.prepare('SELECT * FROM session_chapters WHERE session_key=? ORDER BY position').all(key);
+const map = () => getSessionMap(center.db, center.now, key);
+
+describe('one update', () => {
+  test('writes the header and chapters, and only the last chapter stays open', async () => {
+    await turnsThrough(5);
+    due();
+    const moments = [{ kind: 'decision' as const, text: 'Chose the simple path.', turn: 2 }];
+    const { outcome } = await update(draftOf([chapter(1, 3, { key_moments: moments }), chapter(4, 5)]));
+
+    expect(outcome).toEqual({ status: 'mapped', asOfTurn: 5 });
+    expect(map()).toEqual({
+      session: 's:abcd1234',
+      title: 'map me',
+      bucket: 'done',
+      bucket_reason: null,
+      bucket_since: '2026-11-06T10:00:00.000Z',
+      header: {
+        goal: { text: 'Ship the feature.', sources: ['s:abcd1234#1'] },
+        state: { text: 'Reached turn 5.', sources: ['s:abcd1234#5'] },
+        next: null,
+      },
+      chapters: [
+        {
+          position: 1,
+          title: 'Chapter 1 to 3',
+          asked: { text: 'The user asked for 1.', sources: ['s:abcd1234#1'] },
+          outcome: { text: 'It ended at 3.', sources: ['s:abcd1234#3'] },
+          key_moments: [{ kind: 'decision', text: 'Chose the simple path.', turn: 's:abcd1234#2' }],
+          first_turn: 's:abcd1234#1',
+          last_turn: 's:abcd1234#3',
+          started_at: '2026-11-06T09:00:01.000Z',
+          ended_at: '2026-11-06T09:00:06.000Z',
+          closed: true,
+        },
+        {
+          position: 2,
+          title: 'Chapter 4 to 5',
+          asked: { text: 'The user asked for 4.', sources: ['s:abcd1234#4'] },
+          outcome: { text: 'It ended at 5.', sources: ['s:abcd1234#5'] },
+          key_moments: [],
+          first_turn: 's:abcd1234#4',
+          last_turn: 's:abcd1234#5',
+          started_at: '2026-11-06T09:00:07.000Z',
+          ended_at: '2026-11-06T09:00:10.000Z',
+          closed: false,
+        },
+      ],
+      as_of_turn: 5,
+      turns: 5,
+    });
+  });
+
+  test('a session nothing was written for reads as an empty map', async () => {
+    await turnsThrough(2);
+    expect(map()).toMatchObject({ header: null, chapters: [], as_of_turn: 0, turns: 2 });
+  });
+
+  test('a rejected draft can be corrected within the same model call', async () => {
+    await turnsThrough(3);
+    due();
+    const { outcome, replies, calls } = await update(draftOf([chapter(1, 2)]), draftOf([chapter(1, 3)]));
+
+    expect(outcome.status).toBe('mapped');
+    expect(replies[0]).toContain('最后一个章节必须结束于回合 3');
+    expect(calls).toHaveLength(1);
+    expect(center.db.prepare('SELECT count(*) AS n FROM llm_runs').get()).toEqual({ n: 1 });
+  });
+
+  test('gives up after the allowed attempts and writes nothing', async () => {
+    await turnsThrough(3);
+    due();
+    const bad = draftOf([chapter(1, 2)]);
+    const { outcome, replies } = await update(...Array.from({ length: MAP_ATTEMPTS }, () => bad), draftOf([chapter(1, 3)]));
+
+    expect(outcome).toMatchObject({ status: 'failed', kind: 'bad_output' });
+    expect(replies.at(-1)).toContain('重试次数已用完');
+    expect(stored()).toEqual([]);
+    expect(center.db.prepare('SELECT as_of_turn, failures FROM session_maps WHERE session_key=?').get(key)).toEqual({ as_of_turn: 0, failures: 1 });
+  });
+
+  test('a call the provider failed is not counted against the session when it pauses the scheduler', async () => {
+    await turnsThrough(3);
+    due();
+    const runner: LlmRunner = async () => ({ ok: false, kind: 'rate_limit', message: '429', durationMs: 1 });
+    expect(await runSessionMap(center.db, deps, runner, key, { model: MODEL })).toMatchObject({ status: 'failed', kind: 'rate_limit' });
+    expect(center.db.prepare('SELECT failures FROM session_maps WHERE session_key=?').get(key)).toEqual({ failures: 0 });
+  });
+});
+
+describe('closed chapters are frozen', () => {
+  beforeEach(async () => {
+    await turnsThrough(5);
+    due();
+    await update(draftOf([chapter(1, 3), chapter(4, 5)]));
+    center.advance(60_000);
+    await turnsThrough(8);
+    due();
+  });
+
+  test('a draft that reaches back into a closed chapter is rejected and changes nothing', async () => {
+    const before = stored();
+    const rewrite = draftOf([chapter(1, 8, { title: 'Everything at once' })]);
+    const { outcome, replies } = await update(rewrite, rewrite, rewrite);
+
+    expect(outcome.status).toBe('failed');
+    expect(replies[0]).toContain('必须从回合 4 开始：更早的章节已结束，不可更改');
+    expect(stored()).toEqual(before);
+  });
+
+  test('new turns extend the open chapter or open new ones; closed rows stay byte for byte', async () => {
+    const [closedBefore] = stored();
+    const { outcome } = await update(draftOf([chapter(4, 6, { title: 'Rewritten open chapter' }), chapter(7, 8)]));
+
+    expect(outcome).toEqual({ status: 'mapped', asOfTurn: 8 });
+    const rows = stored();
+    expect(rows[0]).toEqual(closedBefore);
+    expect(rows.map((row) => [row.position, row.title, row.turn_start, row.turn_end, row.closed])).toEqual([
+      [1, 'Chapter 1 to 3', 1, 3, 1],
+      [2, 'Rewritten open chapter', 4, 6, 1],
+      [3, 'Chapter 7 to 8', 7, 8, 0],
+    ]);
+  });
+
+  test('the prompt shows closed chapters as reference, the open one in full, and only turns from the last one read', () => {
+    const { prompt, slice } = buildMapPrompt(center.db, key);
+
+    expect(slice).toMatchObject({ firstTurn: 4, lastTurn: 8 });
+    expect(prompt).toContain('- 1. Chapter 1 to 3（回合 1–3）：It ended at 3.');
+    expect(prompt).toContain('你提交的第一章必须从回合 4 开始');
+    expect(prompt).toContain('"title":"Chapter 4 to 5"');
+    expect(prompt).not.toContain('【回合 4】');
+    expect(prompt).toMatch(/【回合 5】[^]*request 5[^]*answer 5[^]*【回合 8】[^]*request 8/);
+  });
+});
+
+describe('caps and sources are checked in code', () => {
+  const slice: MapSlice = { firstTurn: 1, lastTurn: 6, turns: new Set([1, 2, 3, 4, 5, 6]), isLast: true };
+  const violations = (over: Partial<MapDraft['chapters'][number]>, header?: MapDraft['header']) =>
+    mapViolations({ ...draftOf([chapter(1, 6, over)]), ...(header ? { header } : {}) }, slice);
+
+  test('a draft within every cap has no violations', () => {
+    expect(violations({ key_moments: [{ kind: 'pivot', text: 'Switched to plan B.', turn: 4 }] })).toEqual([]);
+  });
+
+  test('a title counts words, with two CJK characters as one', () => {
+    expect(titleWords('Fix the login page crash on Safari 17')).toBe(8);
+    expect(titleWords('把采集改为订阅驱动并验证端到端')).toBe(8);
+    expect(titleWords('重构 session map 的读取接口')).toBe(6);
+    expect(violations({ title: 'Fix the login page crash on Safari 17 today' })).toEqual([expect.stringContaining('标题超过 8 个词')]);
+    expect(violations({ title: '把采集改为订阅驱动并验证端到端的延迟' })).toEqual([expect.stringContaining('标题超过 8 个词')]);
+    expect(violations({ title: ' ' })).toEqual([expect.stringContaining('没有标题')]);
+  });
+
+  test('more key moments than the cap are rejected', () => {
+    const moments = Array.from({ length: KEY_MOMENTS_MAX + 1 }, (_, i) => ({ kind: 'result' as const, text: `Result ${i}.`, turn: i + 1 }));
+    expect(violations({ key_moments: moments })).toEqual([expect.stringContaining(`关键节点超过 ${KEY_MOMENTS_MAX} 个`)]);
+  });
+
+  test('a statement is one sentence', () => {
+    expect(violations({ outcome: says('Tests pass. The deploy is still pending.', 6) })).toEqual([expect.stringContaining('outcome 只能是一句话')]);
+    expect(violations({ asked: says('修好了登录页！但是还要看日志', 1) })).toEqual([expect.stringContaining('asked 只能是一句话')]);
+    expect(violations({ asked: says('x'.repeat(SENTENCE_MAX_CHARS + 1), 1) })).toEqual([expect.stringContaining(`超过 ${SENTENCE_MAX_CHARS} 个字符`)]);
+    expect(violations({ outcome: says('Upgraded to node 26.1, e.g. the server, and re-ran the tests.', 6) })).toEqual([]);
+    expect(violations({ key_moments: [{ kind: 'failure', text: 'CI failed. Twice.', turn: 2 }] })).toEqual([expect.stringContaining('关键节点 只能是一句话')]);
+    expect(violations({ outcome: says('两轮测试均已结束 成功均为零 断线的几局待核', 6) })).toEqual([expect.stringContaining('用空格代替了标点')]);
+    expect(violations({ outcome: says('两轮测试均已结束，成功均为零；断线的 5 局待核', 6) })).toEqual([]);
+  });
+
+  test('a key moment must name a real turn inside its chapter', () => {
+    expect(violations({ key_moments: [{ kind: 'decision', text: 'Chose A.', turn: 9 }] })).toEqual([expect.stringContaining('回合 9 不在本章的回合 1–6 之内')]);
+    const outside = mapViolations(draftOf([chapter(1, 3, { key_moments: [{ kind: 'decision', text: 'Chose A.', turn: 5 }] }), chapter(4, 6)]), slice);
+    expect(outside).toEqual([expect.stringContaining('回合 5 不在本章的回合 1–3 之内')]);
+  });
+
+  test('a statement without a source, or citing a turn that does not exist, is not written', () => {
+    expect(violations({ asked: says('The user asked for it.') })).toEqual([expect.stringContaining('asked 没有出处')]);
+    expect(violations({ outcome: says('It ended.', 7) })).toEqual([expect.stringContaining('outcome 引用的回合 7 不在回合 1–6 之内')]);
+    const header = { goal: says('Ship it.'), state: says('Done.', 12), next: null };
+    expect(violations({}, header)).toEqual([expect.stringContaining('header.goal 没有出处'), expect.stringContaining('header.state 引用的回合 12')]);
+  });
+
+  test('chapters are contiguous and cover the slice', () => {
+    expect(mapViolations(draftOf([chapter(1, 2), chapter(4, 6)]), slice)).toEqual([expect.stringContaining('第 2 个章节 必须从回合 3 开始')]);
+    expect(mapViolations(draftOf([chapter(1, 4)], 4), slice)).toEqual([expect.stringContaining('最后一个章节必须结束于回合 6')]);
+    expect(mapViolations({ ...draftOf([chapter(1, 6)]), chapters: [] }, slice)).toEqual(['chapters 是空的']);
+  });
+});
+
+describe('the queue', () => {
+  test('a long backlog is taken one slice at a time', async () => {
+    await turnsThrough(SLICE_TURNS + 5);
+    due();
+    expect(buildMapPrompt(center.db, key).slice).toMatchObject({ firstTurn: 1, lastTurn: SLICE_TURNS, isLast: false });
+    await update(draftOf([chapter(1, SLICE_TURNS)]));
+    expect(pickSessionMap(center.db, false)).toBe(key);
+    expect(buildMapPrompt(center.db, key).slice).toMatchObject({ firstTurn: 1, lastTurn: SLICE_TURNS + 5 });
+    await update(draftOf([chapter(1, SLICE_TURNS + 5)]));
+    expect(pickSessionMap(center.db, false)).toBeNull();
+  });
+
+  test('a digest that adds no turn still has the map read its last turn again, which may have gone on', async () => {
+    await turnsThrough(3);
+    due();
+    await update(draftOf([chapter(1, 3)]));
+    expect(pickSessionMap(center.db, false)).toBeNull();
+
+    due();
+    const { prompt, slice } = buildMapPrompt(center.db, key);
+    expect(pickSessionMap(center.db, false)).toBe(key);
+    expect(slice).toMatchObject({ firstTurn: 1, lastTurn: 3, isLast: true });
+    expect(prompt).toContain('【回合 3】');
+    expect(prompt).not.toContain('【回合 2】');
+  });
+
+  test('a digest makes the map due', async () => {
+    await turnsThrough(3);
+    const digest = { topics: [], decisions: [], progress: [], todos_added: [], todos_done: [], blockers: [], open_questions: [], trivial: true,
+      session_state: { goal: 'g', state: 's', waiting_on: null, next: null, note: null } };
+    const runner: LlmRunner = async () => ({ ...SUCCESS, structured: digest });
+    await runDigest(center.db, deps, runner, nextWindow(center.db, key, 'realtime')!, { model: MODEL, force: false });
+
+    expect(center.db.prepare('SELECT due_since, as_of_turn, backfill FROM session_maps WHERE session_key=?').get(key)).toEqual({ due_since: center.now.toISOString(), as_of_turn: 0, backfill: 0 });
+    expect(pickSessionMap(center.db, false)).toBe(key);
+  });
+
+  test('an ignored session and one that used up its failures are not picked; a new digest gives it another try', async () => {
+    await turnsThrough(2);
+    due();
+    center.db.prepare('UPDATE session_maps SET failures=? WHERE session_key=?').run(MAP_MAX_FAILURES, key);
+    expect(pickSessionMap(center.db, false)).toBeNull();
+    due();
+    expect(pickSessionMap(center.db, false)).toBe(key);
+    center.db.prepare('UPDATE sessions SET ignored=1 WHERE key=?').run(key);
+    expect(pickSessionMap(center.db, false)).toBeNull();
+  });
+
+  test('the backfill queues sessions of P0 and P1 projects first, then the newest, within its limit, and never an ignored one', async () => {
+    const keys: Record<string, string> = {};
+    for (const [index, id] of ['old-focus', 'new-other', 'mid-other', 'ignored'].entries()) {
+      center.advance(60_000);
+      await writer.snapshot([agent(id, { native_id: `${id}-native`, native_id_origin: 'runtime' })], { complete: false });
+      const batch = await writer.batch(writer.batchBody(id, null, { epoch: 'epoch-1', seq: 1 }, [event(`u:${id}`, 1, { kind: 'user', turn_id: 't1' })]));
+      keys[id] = String(batch.json.session_key);
+      center.db.prepare('UPDATE sessions SET last_seen=? WHERE key=?').run(`2026-11-0${index + 1}T00:00:00.000Z`, keys[id]);
+    }
+    center.db.prepare('UPDATE sessions SET last_seen=? WHERE key=?').run('2026-11-09T00:00:00.000Z', keys['new-other']);
+    center.db.prepare('UPDATE sessions SET ignored=1 WHERE key=?').run(keys.ignored);
+    center.db.prepare("INSERT INTO projects (id, title, priority) VALUES ('p_1', 'focus', 'P1')").run();
+    center.db.prepare("INSERT INTO contributions (id, session_key, project_id, created_at) VALUES ('c_1', ?, 'p_1', ?)").run(keys['old-focus'], center.now.toISOString());
+
+    expect(queueMapBackfill(center.db, center.now, 2)).toBe(2);
+    expect(pickSessionMap(center.db, true)).toBe(keys['old-focus']);
+    center.db.prepare('UPDATE session_maps SET due_since=NULL WHERE session_key=?').run(keys['old-focus']);
+    expect(pickSessionMap(center.db, true)).toBe(keys['new-other']);
+    expect(pickSessionMap(center.db, false)).toBeNull();
+
+    // Running it again resumes with the sessions not queued yet.
+    expect(queueMapBackfill(center.db, center.now, 10)).toBe(1);
+    expect(center.db.prepare('SELECT count(*) AS n FROM session_maps WHERE session_key=?').get(keys.ignored)).toEqual({ n: 0 });
+    expect(center.db.prepare('SELECT due_since, backfill FROM session_maps WHERE session_key=?').get(keys['mid-other'])).toEqual({ due_since: center.now.toISOString(), backfill: 1 });
+  });
+
+  test('the scheduler maps a session in the tick after its digest, one call at a time', async () => {
+    // Enough text for the digester to take the window without being forced.
+    await turnsThrough(3, ' with details'.repeat(MIN_DIGEST_CHARS / 10));
+    center.advance(DEBOUNCE_MS + 1000);
+    const digest = { topics: [], decisions: [], progress: [], todos_added: [], todos_done: [], blockers: [], open_questions: [], trivial: true,
+      session_state: { goal: 'g', state: 's', waiting_on: null, next: null, note: null } };
+    let inFlight = 0;
+    const roles: string[] = [];
+    const runner: LlmRunner = async (call) => {
+      expect(++inFlight).toBe(1);
+      roles.push(call.tools ? 'map' : 'digest');
+      if (call.tools) await call.tools[0].handler(draftOf([chapter(1, 3)]));
+      inFlight -= 1;
+      return call.tools ? SUCCESS : { ...SUCCESS, structured: digest };
+    };
+    const scheduler = new Scheduler(center.db, deps, runner, { digest: MODEL, curate: MODEL });
+
+    expect(await scheduler.tick()).toBe('digested');
+    expect(await scheduler.tick()).toBe('mapped');
+    expect(await scheduler.tick()).toBe('idle');
+    expect(roles).toEqual(['digest', 'map']);
+    expect(map().chapters).toHaveLength(1);
+  });
+});
+
+test('the map follows a session whose provider id only appears later', async () => {
+  await writer.snapshot([agent('late', { native_id: null })], { complete: false });
+  const first = await writer.batch(writer.batchBody('late', null, { epoch: 'epoch-1', seq: 1 }, [event('u:late', 1, { kind: 'user', turn_id: 't1' })]));
+  key = String(first.json.session_key);
+  due();
+  await update(draftOf([chapter(1, 1)]));
+
+  await writer.snapshot([agent('late', { native_id: 'late5678', native_id_origin: 'runtime' })], { complete: false });
+  const renamed = String(center.db.prepare('SELECT merged_into FROM sessions WHERE key=?').get(key)!.merged_into);
+  expect(center.db.prepare('SELECT session_key FROM session_chapters').all()).toEqual([{ session_key: renamed }]);
+  expect(getSessionMap(center.db, center.now, key)).toMatchObject({ session: 's:late5678', as_of_turn: 1, chapters: [{ first_turn: 's:late5678#1' }] });
+});
+
+describe('the MCP session read', () => {
+  test('leads with the map, every line ending in an address, before the turn outline', async () => {
+    await turnsThrough(5);
+    due();
+    await update(draftOf([chapter(1, 3, { key_moments: [{ kind: 'failure', text: 'The first build failed.', turn: 2 }] }), chapter(4, 5)]));
+    await turnsThrough(6);
+
+    const [getSession] = sessionTools(center.db, deps, false);
+    const lines = (await getSession.handler({ session: SHORT })).text.split('\n');
+
+    expect(lines.slice(1, 12)).toEqual([
+      '目标：Ship the feature. · s:abcd1234#1',
+      '状态：Reached turn 5. · s:abcd1234#5',
+      '第 1 章 · Chapter 1 to 3 · 2026-11-06T09:00:01.000Z–2026-11-06T09:00:06.000Z · s:abcd1234#1 至 s:abcd1234#3',
+      '  要求：The user asked for 1. · s:abcd1234#1',
+      '  结果：It ended at 3. · s:abcd1234#3',
+      '  - 失败：The first build failed. · s:abcd1234#2',
+      '第 2 章 · Chapter 4 to 5 · 2026-11-06T09:00:07.000Z–2026-11-06T09:00:10.000Z · 未结束 · s:abcd1234#4 至 s:abcd1234#5',
+      '  要求：The user asked for 4. · s:abcd1234#4',
+      '  结果：It ended at 5. · s:abcd1234#5',
+      '概要截至回合 5，之后的 1 回合只在下面的大纲里 · s:abcd1234',
+      '- 2026-11-06T09:00:01.000Z–2026-11-06T09:00:02.000Z · request 1 → answer 1 · 工具 0/失败 0 · s:abcd1234#1',
+    ]);
+  });
+});

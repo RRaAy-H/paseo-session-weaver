@@ -1,0 +1,286 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+import { listSessions } from '../../server/sessions-repo.ts';
+import { readLocks } from '../changes.ts';
+import type { Priority, Stage } from '../types.ts';
+import type { ItemState, ItemsOf, ModuleId, ModuleItem } from './definition.ts';
+import type { SessionBucket } from '../../server/session-bucket.ts';
+import { MODULES, modulesOf, positionOf } from './templates.ts';
+import type { TemplateId } from './templates.ts';
+
+/** A project with no session running and nothing said in its sessions for this many days is quiet. */
+export const QUIET_AFTER_DAYS = 7;
+
+const DAY_MS = 86_400_000;
+
+/** `needs_you`: a session waits for input, failed, or finished unseen. `moving`: one runs, or there was activity lately. */
+export type Health = 'needs_you' | 'moving' | 'quiet';
+export type SessionCounts = Record<SessionBucket, number>;
+/** The buckets in which a session needs the user. */
+export type WaitingBucket = Exclude<SessionBucket, 'running' | 'done'>;
+
+export function healthOf(sessions: SessionCounts, lastActivityAt: string | null, now: Date): Health {
+  if (sessions.needs_input + sessions.failed + sessions.review > 0) return 'needs_you';
+  if (sessions.running > 0) return 'moving';
+  if (lastActivityAt !== null && now.getTime() - Date.parse(lastActivityAt) < QUIET_AFTER_DAYS * DAY_MS) return 'moving';
+  return 'quiet';
+}
+
+/** Stored instants are ISO strings, so they compare as text. */
+export function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function later(a: string | null, b: string | null): string | null {
+  if (a === null || b === null) return a ?? b;
+  return a > b ? a : b;
+}
+
+/** A row of `module_items` as stored. */
+export type ItemRow = {
+  id: string;
+  project_id: string;
+  module: ModuleId;
+  slot: string;
+  seq: number;
+  rank: number;
+  content: string;
+  state: ItemState;
+  ended_at: string | null;
+  sources: string;
+  locks: string;
+  created_by: string;
+  created_at: string;
+  deleted_at: string | null;
+};
+
+export const ITEM_COLUMNS = 'id, project_id, module, slot, seq, rank, content, state, ended_at, sources, locks, created_by, created_at, deleted_at';
+
+function toItem(row: ItemRow): ModuleItem {
+  return {
+    id: row.id,
+    seq: row.seq,
+    state: row.state,
+    ended_at: row.ended_at,
+    content: JSON.parse(row.content) as Record<string, unknown>,
+    sources: JSON.parse(row.sources) as string[],
+    locks: readLocks(row),
+    created_by: row.created_by,
+    created_at: row.created_at,
+  };
+}
+
+const STATE_ORDER: Record<ItemState, number> = { active: 0, done: 1, superseded: 2 };
+
+/** The rows that are not deleted, by list: active ones in rank order, then done, then superseded, each newest first. */
+export function itemsByList(rows: ItemRow[]): ItemsOf {
+  const ordered = rows
+    .filter((row) => row.deleted_at === null)
+    .sort((a, b) => {
+      if (a.state !== b.state) return STATE_ORDER[a.state] - STATE_ORDER[b.state];
+      if (a.state === 'active') return a.rank - b.rank || a.seq - b.seq;
+      return compareText(String(b.ended_at), String(a.ended_at));
+    });
+  const lists = new Map<string, ModuleItem[]>();
+  for (const row of ordered) {
+    const key = `${row.module}/${row.slot}`;
+    const list = lists.get(key);
+    if (list) list.push(toItem(row));
+    else lists.set(key, [toItem(row)]);
+  }
+  return (module, slot) => lists.get(`${module}/${slot}`) ?? [];
+}
+
+/** What a set of sessions (a project's, or those of no project) adds up to. */
+export type SessionSummary = {
+  counts: SessionCounts;
+  /** The latest conversation turn or status change among them. */
+  last_activity_at: string | null;
+  /** The sessions that need the user, longest wait first. */
+  waiting: Array<{ key: string; title: string; bucket: WaitingBucket; since: string }>;
+};
+
+export function noSessions(): SessionSummary {
+  return { counts: { needs_input: 0, failed: 0, review: 0, running: 0, done: 0 }, last_activity_at: null, waiting: [] };
+}
+
+/**
+ * Every tracked session, summed up per project it is linked to (a session linked to two projects counts in both), and
+ * `unlinked` for those linked to none. Sessions the user ignores are left out.
+ */
+export function summarizeSessions(db: DatabaseSync, now: Date): { byProject: Map<string, SessionSummary>; unlinked: SessionSummary } {
+  const turns = db.prepare('SELECT session_key, max(coalesce(ts_end, ts_start)) AS at FROM turns GROUP BY session_key').all() as Array<{ session_key: string; at: string | null }>;
+  const lastTurn = new Map(turns.map((turn) => [turn.session_key, turn.at]));
+  const links = db
+    .prepare(
+      `SELECT c.session_key, c.project_id FROM contributions c JOIN projects p ON p.id = c.project_id
+       WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL`,
+    )
+    .all() as Array<{ session_key: string; project_id: string }>;
+  const linksOf = Map.groupBy(links, (link) => link.session_key);
+
+  const byProject = new Map<string, SessionSummary>();
+  const unlinked = noSessions();
+  for (const session of listSessions(db, {}, now)) {
+    if (session.ignored || session.merged_into !== null) continue;
+    const { bucket } = session;
+    const activity = later(lastTurn.get(session.key) ?? null, session.status_changed_at);
+    const summaries = (linksOf.get(session.key) ?? []).map((link) => {
+      const found = byProject.get(link.project_id) ?? noSessions();
+      byProject.set(link.project_id, found);
+      return found;
+    });
+    for (const summary of summaries.length > 0 ? summaries : [unlinked]) {
+      summary.last_activity_at = later(summary.last_activity_at, activity);
+      // An ended session with nothing left for the user is history, not a state to show.
+      if (bucket === 'done' && session.lifecycle !== 'live') continue;
+      summary.counts[bucket] += 1;
+      if (bucket === 'needs_input' || bucket === 'failed' || bucket === 'review') {
+        summary.waiting.push({ key: session.key, title: session.title || session.short_id, bucket, since: session.bucket_since ?? session.status_changed_at ?? session.last_seen });
+      }
+    }
+  }
+  for (const summary of [...byProject.values(), unlinked]) summary.waiting.sort((a, b) => compareText(a.since, b.since));
+  return { byProject, unlinked };
+}
+
+/** An item on a card. Its sources are counted, not listed; `getModuleItems` has them. */
+export type BoardItem = {
+  id: string;
+  seq: number;
+  content: Record<string, unknown>;
+  /** The fields (and `rank`, `state`) the user set, which an AI may not change. */
+  locks: string[];
+  source_count: number;
+  created_by: string;
+  created_at: string;
+};
+
+export type BoardSlot = {
+  id: string;
+  label: string;
+  cap: number;
+  /** The first `cap` active items. */
+  shown: BoardItem[];
+  /** Active items below the shown line. */
+  below_line: number;
+  done: number;
+  superseded: number;
+};
+
+export type BoardModule = { id: ModuleId; label: string; question: string; slots: BoardSlot[] };
+
+export type ProjectBoard = {
+  project: {
+    id: string;
+    title: string;
+    stage: Stage;
+    priority: Priority | null;
+    /** The user set the priority, so an AI may not change it. */
+    priority_locked: boolean;
+    template: TemplateId | null;
+    area: string | null;
+  };
+  /** The computed parts of Status. */
+  health: Health;
+  position: string | null;
+  /** When the project's record last changed. */
+  updated_at: string;
+  last_activity_at: string;
+  sessions: SessionCounts;
+  /** The template's modules in order; the four common ones while the project has no template. */
+  modules: BoardModule[];
+};
+
+type ProjectRow = { id: string; title: string; stage: Stage; priority: Priority | null; locks: string; template: TemplateId | null; area: string | null; created_at: string };
+
+/** One project as its page shows it; `null` when it does not exist or was deleted. Nothing is written. */
+export function getProjectBoard(db: DatabaseSync, now: Date, id: string): ProjectBoard | null {
+  const project = db
+    .prepare('SELECT id, title, stage, priority, locks, template, area, created_at FROM projects WHERE id = ? AND deleted_at IS NULL')
+    .get(id) as ProjectRow | undefined;
+  if (project === undefined) return null;
+  const itemsOf = itemsByList(db.prepare(`SELECT ${ITEM_COLUMNS} FROM module_items WHERE project_id = ?`).all(id) as ItemRow[]);
+  const sessions = summarizeSessions(db, now).byProject.get(id) ?? noSessions();
+  const lastActivityAt = later(project.created_at, sessions.last_activity_at)!;
+  const lastEvent = db.prepare('SELECT recorded_at FROM events WHERE project_id = ? ORDER BY id DESC LIMIT 1').get(id) as { recorded_at: string } | undefined;
+  return {
+    project: {
+      id: project.id,
+      title: project.title,
+      stage: project.stage,
+      priority: project.priority,
+      priority_locked: readLocks(project).includes('priority'),
+      template: project.template,
+      area: project.area,
+    },
+    health: healthOf(sessions.counts, lastActivityAt, now),
+    position: positionOf(project.template, itemsOf, now),
+    updated_at: lastEvent?.recorded_at ?? project.created_at,
+    last_activity_at: lastActivityAt,
+    sessions: sessions.counts,
+    modules: modulesOf(project.template).map((moduleId) => {
+      const module = MODULES[moduleId];
+      return {
+        id: moduleId,
+        label: module.label,
+        question: module.question,
+        slots: module.slots.map((slot) => {
+          const items = itemsOf(moduleId, slot.id);
+          const active = items.filter((item) => item.state === 'active');
+          return {
+            id: slot.id,
+            label: slot.label,
+            cap: slot.cap,
+            shown: active.slice(0, slot.cap).map((item) => ({
+              id: item.id,
+              seq: item.seq,
+              content: item.content,
+              locks: item.locks,
+              source_count: item.sources.length,
+              created_by: item.created_by,
+              created_at: item.created_at,
+            })),
+            below_line: Math.max(0, active.length - slot.cap),
+            done: items.filter((item) => item.state === 'done').length,
+            superseded: items.filter((item) => item.state === 'superseded').length,
+          };
+        }),
+      };
+    }),
+  };
+}
+
+/** Everything stored in one list, for what a card folds away: below the line, history, and what the user deleted. */
+export type SlotItems = {
+  id: string;
+  label: string;
+  cap: number;
+  /** In rank order; those past `cap` are below the line. */
+  active: ModuleItem[];
+  /** Newest first, as are the next two. */
+  done: ModuleItem[];
+  superseded: ModuleItem[];
+  deleted: Array<ModuleItem & { deleted_at: string }>;
+};
+
+/** Every item of one module of a project, whether or not the module is in its template now. Nothing is written. */
+export function getModuleItems(db: DatabaseSync, projectId: string, module: ModuleId): SlotItems[] {
+  const rows = db.prepare(`SELECT ${ITEM_COLUMNS} FROM module_items WHERE project_id = ? AND module = ?`).all(projectId, module) as ItemRow[];
+  const itemsOf = itemsByList(rows);
+  return MODULES[module].slots.map((slot) => {
+    const items = itemsOf(module, slot.id);
+    return {
+      id: slot.id,
+      label: slot.label,
+      cap: slot.cap,
+      active: items.filter((item) => item.state === 'active'),
+      done: items.filter((item) => item.state === 'done'),
+      superseded: items.filter((item) => item.state === 'superseded'),
+      deleted: rows
+        .filter((row) => row.slot === slot.id && row.deleted_at !== null)
+        .map((row) => ({ ...toItem(row), deleted_at: String(row.deleted_at) }))
+        .sort((a, b) => compareText(b.deleted_at, a.deleted_at)),
+    };
+  });
+}

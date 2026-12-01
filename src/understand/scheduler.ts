@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { DomainDeps } from '../domain/types.ts';
 import type { SessionRow } from '../server/sessions-repo.ts';
 import { sessionEffectiveStatus } from '../server/sources-repo.ts';
+import { MAP_MAX_FAILURES, pickSessionMap, runSessionMap } from './chapters.ts';
 import { pickCurateBatch, runCurate } from './curate.ts';
 import { MIN_DIGEST_CHARS, nextWindow, runDigest, skipWindow } from './digest.ts';
 import type { DigestWindow } from './digest.ts';
@@ -41,7 +42,7 @@ export const SESSION_COOLDOWN_MS = 3600000;
 /** Cooldowns the same window may cause at its full size; after that each further one halves the session's window. */
 export const STALL_GRACE_CYCLES = 2;
 
-export type TickResult = 'curated' | 'digested' | 'restaged' | 'skipped' | 'idle' | 'paused' | 'busy';
+export type TickResult = 'curated' | 'digested' | 'mapped' | 'restaged' | 'skipped' | 'idle' | 'paused' | 'busy';
 
 const PAUSE_LABELS: Record<string, string> = {
   rate_limit: '限流（429）',
@@ -81,6 +82,7 @@ type Picked = { window: DigestWindow; force: boolean };
 type Work =
   | { kind: 'curate'; ids: number[]; now: number }
   | { kind: 'digest'; window: DigestWindow; now: number }
+  | { kind: 'map'; key: string }
   | { kind: 'restage'; ids: string[]; now: number }
   | { kind: 'review'; job: ProjectReview; now: number };
 /**
@@ -98,7 +100,8 @@ type SyncMarks = { chunk: number };
 
 /**
  * Decides what the understanding layer does next and does it, one model call at a time: curate a batch of digests,
- * digest a session that is ready (realtime), digest a slice of imported history (backfill), or review the stage of
+ * digest a session that is ready (realtime), bring the map of a digested session up to date, digest a slice of
+ * imported history (backfill), work off the queued backfill of session maps, or review the stage of
  * projects not yet judged under the current stage rules, in that order. Pauses,
  * backoff, failure counts and cooldowns live in memory and start over when the server restarts.
  */
@@ -175,6 +178,7 @@ export class Scheduler {
           if (work.kind === 'curate') this.curateFailed(work.now, work.ids, 'other', message);
           else if (work.kind === 'restage') this.restageFailed(work.now, work.ids, 'other', message);
           else if (work.kind === 'review') reviewFailure(this.db,this.deps.now(),work.job,message,true);
+          else if (work.kind === 'map') this.db.prepare('UPDATE session_maps SET failures=failures+1 WHERE session_key=?').run(work.key);
           else this.digestFailed(work.now, work.window, 'other', message);
           return 'skipped';
         } catch (accountingErr) {
@@ -336,8 +340,14 @@ export class Scheduler {
     const realtime = this.pickRealtime(now);
     if (realtime !== null) return this.digest(now, realtime);
 
+    const dueMap = pickSessionMap(this.db, false);
+    if (dueMap !== null) return this.sessionMap(now, dueMap);
+
     const backfill = this.pickBackfill(now);
     if (backfill !== null) return this.digest(now, backfill);
+
+    const queuedMap = pickSessionMap(this.db, true);
+    if (queuedMap !== null) return this.sessionMap(now, queuedMap);
 
     if (this.restageWaitUntil === null || now >= this.restageWaitUntil) {
       const projects = pickRestageBatch(this.db);
@@ -360,6 +370,22 @@ export class Scheduler {
     if (isPausing(result.kind) && !result.partial) return this.pause(now,result.kind);
     reviewFailure(this.db,this.deps.now(),job,result.message,result.partial || result.kind==='refused');
     return isPausing(result.kind) ? this.pause(now,result.kind) : 'skipped';
+  }
+
+  private async sessionMap(now: number, key: string): Promise<TickResult> {
+    this.work = { kind: 'map', key };
+    this.running = 'digest';
+    const outcome = await runSessionMap(this.db, this.deps, this.runner, key, { model: this.modelsOf().digest });
+    if (outcome.status === 'mapped') {
+      this.backoffMs = BACKOFF_START_MS;
+      this.recovered({ kind: 'digest', key });
+      return 'mapped';
+    }
+    if (isPausing(outcome.kind)) return this.pause(now, outcome.kind);
+    // The failure is counted on the session's map; after `MAP_MAX_FAILURES` it waits for the session's next digest,
+    // which is also the success that makes this error stale.
+    this.setLastError(`会话概要更新失败（${key}，${outcome.kind}）：${outcome.message}；连续 ${MAP_MAX_FAILURES} 次失败后等它的下一份摘要再试`, { kind: 'digest', key });
+    return 'skipped';
   }
 
   private async triage(now: number, question: NonNullable<ReturnType<typeof pickTriage>>): Promise<TickResult> {

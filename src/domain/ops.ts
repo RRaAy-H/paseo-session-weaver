@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { PRIORITIES, STAGES } from '../shared/vocab.ts';
+import { MODULE_IDS } from './modules/definition.ts';
+import { TEMPLATE_IDS } from './modules/templates.ts';
 import type { Actor } from './types.ts';
 
 const Id = z.string().min(1);
@@ -15,6 +17,10 @@ const Stage = z.enum(STAGES);
 const ItemStatus = z.enum(['todo', 'doing', 'done']);
 
 const ProjectItem = z.object({ project: Id, id: Id }).strict();
+
+const Module = z.enum(MODULE_IDS);
+/** A module item's fields. Each list has its own schema, so the operation checks them once it knows the list. */
+const ItemContent = z.record(z.string(), z.unknown());
 
 export const OP_SCHEMAS = {
   mark_checked: z.object({
@@ -53,7 +59,7 @@ export const OP_SCHEMAS = {
     .strict(),
   transition_stage: z.object({ project: Id, stage: Stage, merge_into: Id.optional() }).strict(),
   unlock_field: z
-    .object({ table: z.enum(['projects', 'todos', 'milestones']), id: Id, field: Id })
+    .object({ table: z.enum(['projects', 'todos', 'milestones', 'module_items']), id: Id, field: Id })
     .strict(),
   upsert_milestone: z
     .object({
@@ -121,6 +127,25 @@ export const OP_SCHEMAS = {
       overwrite_locked: z.array(z.enum(['title', 'summary', 'why', 'done_criteria'])).default([]),
     })
     .strict(),
+  /** `rank` is the place the item takes among the active items of its list, 0 being the top; without it, the end. */
+  add_module_item: z.object({ project: Id, module: Module, slot: Id, content: ItemContent, rank: z.int().min(0).optional() }).strict(),
+  /** `content` holds only the fields to change. `sources` replaces the item's sources; without it the operation's evidence is added to them. */
+  edit_module_item: z
+    .object({ project: Id, id: Id, content: ItemContent.optional(), sources: z.array(z.string()).optional() })
+    .strict()
+    .refine((args) => args.content !== undefined || args.sources !== undefined, { message: 'give content or sources' }),
+  /** `ids` become the top of the list in this order; the active items left out keep their order below them. */
+  rank_module_items: z.object({ project: Id, module: Module, slot: Id, ids: z.array(Id).min(1) }).strict(),
+  complete_module_item: ProjectItem,
+  /** `until` is the instant the item stopped holding ("was X until then"); it defaults to when the operation happened. */
+  supersede_module_item: z.object({ project: Id, id: Id, until: Iso.optional() }).strict(),
+  delete_module_item: ProjectItem,
+  /** Deletes every active item below the shown line, in each list of the module. */
+  clear_module_overflow: z.object({ project: Id, module: Module }).strict(),
+  restore_module_item: ProjectItem,
+  set_template: z.object({ project: Id, template: z.enum(TEMPLATE_IDS) }).strict(),
+  set_area: z.object({ project: Id, area: text(40).nullable() }).strict(),
+  set_priority: z.object({ project: Id, priority: Priority.nullable() }).strict(),
 };
 
 export type OpName = keyof typeof OP_SCHEMAS;

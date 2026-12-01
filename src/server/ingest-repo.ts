@@ -201,6 +201,8 @@ export function applyPaseoSnapshot(db: DatabaseSync, src: PaseoSource, push: Sna
       // An older collector does not send the project: what is stored stays.
       if (a.project_name) db.prepare('UPDATE session_sources SET project_name = ? WHERE source_id = ? AND external_id = ?').run(a.project_name, src.sourceId, a.agent_id);
       if (a.workspace) db.prepare('UPDATE session_sources SET workspace = ? WHERE source_id = ? AND external_id = ?').run(JSON.stringify(a.workspace), src.sourceId, a.agent_id);
+      // Written even when absent: a state an older collector no longer refreshes must not outlive `raw_status`.
+      db.prepare('UPDATE session_sources SET agent_state = ? WHERE source_id = ? AND external_id = ?').run(a.state ? JSON.stringify(a.state) : null, src.sourceId, a.agent_id);
       db.prepare(
         `UPDATE session_sources SET identity_note = coalesce(?, CASE WHEN identity_note LIKE 'late_identity_overlap%' THEN identity_note END)
          WHERE source_id = ? AND external_id = ?`,

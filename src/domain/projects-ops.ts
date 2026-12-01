@@ -117,7 +117,8 @@ function transitionStage(ctx: OpContext, args: OpArgs<'transition_stage'>): void
 
 function unlockField(ctx: OpContext, args: OpArgs<'unlock_field'>): void {
   const { table, id, field } = args;
-  if (!LOCKABLE[table].includes(field)) throw new OpRejected('invalid', `${table}.${field} cannot be locked`);
+  // A module item's lockable names depend on its list; one that is not locked is simply left alone below.
+  if (table !== 'module_items' && !LOCKABLE[table].includes(field)) throw new OpRejected('invalid', `${table}.${field} cannot be locked`);
 
   let row: Row;
   if (table === 'projects') {

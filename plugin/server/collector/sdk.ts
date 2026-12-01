@@ -24,8 +24,10 @@ export type AgentSnapshot = {
   status: string;
   archivedAt?: string | null;
   updatedAt: string;
+  lastUserMessageAt?: string | null;
   activeTurn?: { turnId: string; startedAt: string | null } | null;
-  pendingPermissions: unknown[];
+  backgroundWork?: { count: number; runningCount?: number };
+  pendingPermissions: Array<{ kind?: string }>;
   lastError?: string;
   runtimeInfo?: { sessionId: string | null } | null;
   persistence?: { sessionId: string } | null;
@@ -33,7 +35,8 @@ export type AgentSnapshot = {
   availableModes: unknown[];
   labels: Record<string, string>;
   requiresAttention?: boolean;
-  attentionReason?: string | null;
+  attentionReason?: 'finished' | 'error' | 'permission' | null;
+  attentionTimestamp?: string | null;
   providerUnavailable?: boolean;
 };
 

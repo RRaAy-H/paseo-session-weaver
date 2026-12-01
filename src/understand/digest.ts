@@ -417,6 +417,15 @@ export async function runDigest(
     const end = window.turnNumbers.at(-1) ?? null;
     db.prepare('UPDATE sessions SET card=?,card_as_of_turn=? WHERE key=? AND (card_as_of_turn IS NULL OR card_as_of_turn<=?)')
       .run(JSON.stringify(digest.session_state), end, window.sessionKey, end);
+    // The session's map is due again (see chapters.ts), also when no turn was added: the last turn it read may have
+    // gone on since. A session without turns has no map. A digest of live work takes a map the backfill had queued
+    // out of that queue, and gives a map that kept failing a new try.
+    if (end !== null) {
+      const nowIso = deps.now().toISOString();
+      db.prepare(`INSERT INTO session_maps (session_key, due_since, backfill, updated_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(session_key) DO UPDATE SET due_since=coalesce(due_since, excluded.due_since), backfill=min(backfill, excluded.backfill), failures=0`)
+        .run(window.sessionKey, nowIso, window.backfill ? 1 : 0, nowIso);
+    }
     return storeDigest(db, deps, window, {
       json: JSON.stringify(digest),
       model: opts.model,

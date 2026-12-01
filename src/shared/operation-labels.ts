@@ -25,6 +25,17 @@ export const OP_LABEL: Record<string, string> = {
   ignore_session: '不追踪 session',
   revert_event: '撤销',
   apply_merge: '合并（经预览确认）',
+  add_module_item: '新增条目',
+  edit_module_item: '修改条目',
+  rank_module_items: '调整排序',
+  complete_module_item: '标为完成',
+  supersede_module_item: '标为已被取代',
+  delete_module_item: '删除条目',
+  clear_module_overflow: '清空折叠线以下',
+  restore_module_item: '恢复条目',
+  set_template: '设置模板',
+  set_area: '设置领域',
+  set_priority: '设置优先级',
 };
 
 /** The Chinese name of an operation; one we have no name for is shown as the server wrote it. */

@@ -54,6 +54,10 @@ export function migrateSessionIdentity(db: DatabaseSync, fromKey: string, toKey:
   db.prepare('DELETE FROM chunks WHERE session_key = ? AND digest_block_id IS NULL').run(fromKey);
   db.prepare('UPDATE digest_blocks SET session_key = ? WHERE session_key = ?').run(toKey, fromKey);
   db.prepare('UPDATE digests SET session_key = ? WHERE session_key = ?').run(toKey, fromKey);
+  // The map follows unless the target already has one: the target's turns are the ones its chapters cite.
+  if (db.prepare('UPDATE OR IGNORE session_maps SET session_key = ? WHERE session_key = ?').run(toKey, fromKey).changes) {
+    db.prepare('UPDATE session_chapters SET session_key = ? WHERE session_key = ?').run(toKey, fromKey);
+  }
   // Project links and questions follow the session. This is a key rename, not a change to project state, so it is
   // written here directly and logs no event.
   db.prepare('UPDATE OR IGNORE contributions SET session_key = ? WHERE session_key = ?').run(toKey, fromKey);

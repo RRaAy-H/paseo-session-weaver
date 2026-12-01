@@ -5,6 +5,8 @@ import { assignShortIds, parseSessionKey, pendingKey, shortIdSource } from '../s
 import { transaction } from './db.ts';
 
 import { claimContentOwner, reconsiderOwner } from './content-owner.ts';
+import { sessionState } from './session-bucket.ts';
+import type { SessionBucket } from './session-bucket.ts';
 import { migrateSessionIdentity } from './session-identity.ts';
 import {
   endObservation,
@@ -53,6 +55,10 @@ export type SessionRow = {
 export type SessionView = SessionRow & {
   short_id: string;
   effective_status: EffectiveStatus;
+  /** What the session waits for, by Paseo's own rule (see `./session-bucket.ts`), with a short reason and since when. */
+  bucket: SessionBucket;
+  bucket_reason: string | null;
+  bucket_since: string | null;
   chunk_count: number;
   /** Every source's observation of this session (herdr, Paseo), with its freshness and content role. */
   sources: SourceView[];
@@ -351,10 +357,18 @@ function loadViews(db: DatabaseSync, now: Date): SessionView[] {
     .all() as Array<SessionRow & { chunk_count: number }>;
   const shortIds = assignShortIds(rows.map((r) => r.key));
   const ctx = loadStatusContext(db, now);
-  return rows.map((row) => ({
-    ...row,
-    short_id: shortIds.get(row.key)!,
-    effective_status: statusIn(ctx, row, now),
-    sources: ctx.observations.get(row.key) ?? [],
-  }));
+  return rows.map((row) => {
+    const sources = ctx.observations.get(row.key) ?? [];
+    const effective = statusIn(ctx, row, now);
+    const state = sessionState(row, effective, sources);
+    return {
+      ...row,
+      short_id: shortIds.get(row.key)!,
+      effective_status: effective,
+      bucket: state.bucket,
+      bucket_reason: state.reason,
+      bucket_since: state.since,
+      sources,
+    };
+  });
 }

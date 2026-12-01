@@ -61,6 +61,17 @@ export function describeOption(option: BoardQuestion['options'][number], names: 
       break;
     }
     case 'revert_event': effect = 'Undo the selected change'; break;
+    case 'add_module_item': effect = 'Add an item to ' + args.module + ' in ' + project; break;
+    case 'edit_module_item': effect = 'Edit an item in ' + project; break;
+    case 'rank_module_items': effect = 'Reorder ' + args.module + ' in ' + project; break;
+    case 'complete_module_item': effect = 'Mark an item done in ' + project; break;
+    case 'supersede_module_item': effect = 'Mark an item superseded in ' + project; break;
+    case 'delete_module_item': effect = 'Delete an item from ' + project; break;
+    case 'clear_module_overflow': effect = 'Delete the items below the line of ' + args.module + ' in ' + project; break;
+    case 'restore_module_item': effect = 'Restore a deleted item in ' + project; break;
+    case 'set_template': effect = 'Set the template of ' + project + ' to ' + args.template; break;
+    case 'set_area': effect = 'Set the area of ' + project + ' to ' + (args.area ?? 'none'); break;
+    case 'set_priority': effect = 'Set the priority of ' + project + ' to ' + (args.priority ?? 'unset'); break;
   }
   return effect + (option.text_arg ? ' using your answer for ' + (fields[option.text_arg.split('.').at(-1)!] ?? 'the value') : '') + '.';
 }

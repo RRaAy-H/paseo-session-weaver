@@ -44,6 +44,26 @@ export const LeaseResponse = z.object({ lease_epoch: z.number().int().positive()
 export type LeaseResponse = z.infer<typeof LeaseResponse>;
 
 /**
+ * What Paseo's own state bucket is derived from (see server/session-bucket.ts), as the daemon reports it. The center
+ * derives the bucket, so a change of the rule needs no new collector.
+ */
+export const AgentState = z.object({
+  pending_permissions: z.number().int().nonnegative(),
+  /** A pending request is a question to the user rather than a permission to grant. */
+  has_pending_question: z.boolean(),
+  /** Unread: the agent finished, failed or asked, and the user has not opened it since. */
+  requires_attention: z.boolean(),
+  attention_reason: z.enum(['finished', 'error', 'permission']).nullable(),
+  attention_at: z.string().nullable(),
+  last_error: z.string().max(300).nullable(),
+  last_user_message_at: z.string().nullable(),
+  has_active_turn: z.boolean(),
+  /** Background work (shells, sub-agents) still running after the turn ended. */
+  background_running: z.number().int().nonnegative(),
+});
+export type AgentState = z.infer<typeof AgentState>;
+
+/**
  * How the collector sees one agent. `lifecycle`: `live` while listed and not archived; `closed` the daemon closed it
  * (not loaded, not archived); `archived`; `deleted` an exact-id lookup no longer finds it; `excluded` deployment
  * filters stopped tracking it (not an end of the session). `content` says whether its timeline can be read without
@@ -64,6 +84,8 @@ export const AgentObservation = z.object({
   raw_status: z.string().max(50),
   status: LiveStatus,
   attention: z.string().max(200).nullable(),
+  /** Absent from older collectors; the center then falls back to `raw_status` and `attention`. */
+  state: AgentState.optional(),
   lifecycle: z.enum(['live', 'closed', 'archived', 'deleted', 'excluded']),
   content: z.enum(['current', 'catching_up', 'unloaded', 'error', 'paused']),
 });

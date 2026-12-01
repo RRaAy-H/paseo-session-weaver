@@ -35,6 +35,9 @@ const SESSION: EvidenceView['session'] = {
   content_owner: null,
   short_id: '0d67da1f',
   effective_status: 'working',
+  bucket: 'running',
+  bucket_reason: null,
+  bucket_since: null,
   chunk_count: 3,
   sources: [],
 };

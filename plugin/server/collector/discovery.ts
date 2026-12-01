@@ -57,7 +57,8 @@ export function isExcluded(entry: DirectoryEntry, exclude: PaseoCollectorConfig[
 /**
  * Paseo state → PM status (pending permission and error are `blocked`, the raw status is kept alongside; running is
  * working; idle is idle; initializing and anything unknown is unknown) and lifecycle (archived, closed, deleted, or
- * excluded; otherwise live). `content` is the collector's own reading state.
+ * excluded; otherwise live). `state` carries what Paseo's own bucket (needs input, failed, to review, running) is
+ * derived from, unmapped. `content` is the collector's own reading state.
  */
 export function toObservation(
   agent: AgentSnapshot,
@@ -92,6 +93,18 @@ export function toObservation(
     raw_status: String(agent.status).slice(0, 50),
     status,
     attention,
+    state: {
+      pending_permissions: permissions,
+      has_pending_question: agent.pendingPermissions?.some((request) => request.kind === 'question') === true,
+      requires_attention: agent.requiresAttention === true,
+      attention_reason: agent.attentionReason ?? null,
+      attention_at: agent.attentionTimestamp ?? null,
+      last_error: agent.lastError?.slice(0, 300) ?? null,
+      last_user_message_at: agent.lastUserMessageAt ?? null,
+      has_active_turn: agent.activeTurn != null,
+      // The daemon counts every background job as running unless it says how many still are.
+      background_running: agent.backgroundWork?.runningCount ?? agent.backgroundWork?.count ?? 0,
+    },
     lifecycle,
     content,
   };

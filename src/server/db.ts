@@ -647,6 +647,59 @@ CREATE TRIGGER index_turn_items_insert AFTER INSERT ON turn_items BEGIN INSERT I
    ALTER TABLE blockers ADD COLUMN likely_handled_reason TEXT;
    ALTER TABLE blockers ADD COLUMN likely_handled_evidence TEXT;
    ALTER TABLE blockers ADD COLUMN still_blocking_at TEXT;`,
+  // The session layer. `agent_state` is what Paseo reports about an agent, unmapped (JSON, see shared/ingest-v2.ts), so
+  // the center sorts sessions by Paseo's own rule. A session map is a header plus chapters: `as_of_turn` is the last
+  // turn the chapters took in, `due_since` is set while a digest (or the backfill) wants them brought up to date,
+  // `failures` counts rejected updates since the last digest. A chapter's statements are JSON carrying the turns they
+  // rest on; `closed` chapters are never written again (understand/chapters.ts).
+  `ALTER TABLE session_sources ADD COLUMN agent_state TEXT;
+   CREATE TABLE session_maps (
+     session_key TEXT PRIMARY KEY,
+     header TEXT,
+     as_of_turn INTEGER NOT NULL DEFAULT 0,
+     due_since TEXT,
+     backfill INTEGER NOT NULL DEFAULT 0,
+     failures INTEGER NOT NULL DEFAULT 0,
+     updated_at TEXT NOT NULL
+   );
+   CREATE TABLE session_chapters (
+     session_key TEXT NOT NULL,
+     position INTEGER NOT NULL,
+     title TEXT NOT NULL,
+     asked TEXT NOT NULL,
+     outcome TEXT NOT NULL,
+     key_moments TEXT NOT NULL,
+     turn_start INTEGER NOT NULL,
+     turn_end INTEGER NOT NULL,
+     closed INTEGER NOT NULL DEFAULT 0,
+     updated_at TEXT NOT NULL,
+     PRIMARY KEY (session_key, position)
+   );`,
+  // Project modules (see domain/modules). One item of a module is one row: `module` and `slot` name its list, `seq` is
+  // its number in that list, `rank` orders the active ones (a real, so one can be placed between two others without
+  // rewriting them), `content` is JSON checked against the list's schema, `sources` a JSON array of evidence addresses,
+  // `locks` a JSON array of the content fields (and `rank`, `state`) an AI may not change. `ended_at` is when a `done` or
+  // `superseded` item left the active list. A project's `template` picks its modules; `area` is the user's grouping.
+  `ALTER TABLE projects ADD COLUMN template TEXT;
+   ALTER TABLE projects ADD COLUMN area TEXT;
+   CREATE TABLE module_items (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL,
+     module TEXT NOT NULL,
+     slot TEXT NOT NULL,
+     seq INTEGER NOT NULL,
+     rank REAL NOT NULL,
+     content TEXT NOT NULL,
+     state TEXT NOT NULL DEFAULT 'active',
+     ended_at TEXT,
+     sources TEXT NOT NULL DEFAULT '[]',
+     locks TEXT NOT NULL DEFAULT '[]',
+     created_by TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     deleted_at TEXT,
+     vetoed INTEGER NOT NULL DEFAULT 0
+   );
+   CREATE INDEX idx_module_items_list ON module_items(project_id, module, slot, rank);`,
 ];
 
 /** Opens (creating if needed) the central database in WAL mode and applies pending migrations. */

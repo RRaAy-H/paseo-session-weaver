@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { AgentState } from '../shared/ingest-v2.ts';
 import type { LiveStatus } from '../shared/protocol.ts';
 
 // Ingestion sources and their observations of sessions.
@@ -54,6 +55,8 @@ export type SessionSourceRow = {
   live_status: LiveStatus;
   raw_status: string | null;
   attention: string | null;
+  /** JSON of `AgentState`; null for herdr observations and for rows an older collector wrote. */
+  agent_state: string | null;
   lifecycle: ObservationLifecycle;
   end_reason: string | null;
   content_state: string | null;
@@ -75,9 +78,11 @@ export type SourceView = {
   live_status: LiveStatus;
   raw_status: string | null;
   attention: string | null;
+  agent_state: AgentState | null;
   lifecycle: ObservationLifecycle;
   end_reason: string | null;
   last_seen: string | null;
+  status_changed_at: string | null;
   /** The observation is live, its source is alive (and its daemon connected) and it was reported recently. */
   fresh: boolean;
   collector_alive: boolean;
@@ -178,9 +183,11 @@ export function loadStatusContext(db: DatabaseSync, now: Date): StatusContext {
       live_status: o.live_status,
       raw_status: o.raw_status,
       attention: o.attention,
+      agent_state: o.agent_state === null ? null : (JSON.parse(o.agent_state) as AgentState),
       lifecycle: o.lifecycle,
       end_reason: o.end_reason,
       last_seen: o.last_seen,
+      status_changed_at: o.status_changed_at,
       fresh: o.lifecycle === 'live' && health.collectorAlive && health.daemonOk && within(o.last_seen, now),
       collector_alive: health.collectorAlive,
       daemon_status: src?.daemon_status ?? null,

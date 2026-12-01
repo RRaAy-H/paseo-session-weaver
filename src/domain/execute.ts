@@ -5,6 +5,7 @@ import { appendEvent, ChangeSet, netChanges } from './changes.ts';
 import { ITEM_HANDLERS } from './items-ops.ts';
 import { LINK_HANDLERS } from './links-ops.ts';
 import { MERGE_HANDLERS } from './merge.ts';
+import { MODULE_HANDLERS } from './modules/ops.ts';
 import { EVIDENCE_RE, OP_SCHEMAS } from './ops.ts';
 import type { OpInput, OpName } from './ops.ts';
 import { enqueueProjectReviews } from './project-reviews.ts';
@@ -47,6 +48,7 @@ export const HANDLERS: Partial<Record<OpName, Handler>> = {
   ...ITEM_HANDLERS,
   ...LINK_HANDLERS,
   ...MERGE_HANDLERS,
+  ...MODULE_HANDLERS,
   ...REVERT_HANDLERS,
 };
 

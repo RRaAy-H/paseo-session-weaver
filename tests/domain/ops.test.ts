@@ -25,6 +25,17 @@ const MINIMAL: Record<OpName, unknown> = {
   ignore_session: { session: 'claude:abc' },
   revert_event: { event_id: 1 },
   apply_merge: { preview: 'mp_1', source: 'p_1', target: 'p_2', mode: 'project', sessions: [] },
+  add_module_item: { project: 'p_1', module: 'now_next', slot: 'now', content: { text: 'ship it' } },
+  edit_module_item: { project: 'p_1', id: 'mi_1', content: { text: 'ship it today' } },
+  rank_module_items: { project: 'p_1', module: 'now_next', slot: 'now', ids: ['mi_1'] },
+  complete_module_item: { project: 'p_1', id: 'mi_1' },
+  supersede_module_item: { project: 'p_1', id: 'mi_1' },
+  delete_module_item: { project: 'p_1', id: 'mi_1' },
+  clear_module_overflow: { project: 'p_1', module: 'now_next' },
+  restore_module_item: { project: 'p_1', id: 'mi_1' },
+  set_template: { project: 'p_1', template: 'build' },
+  set_area: { project: 'p_1', area: null },
+  set_priority: { project: 'p_1', priority: 'P1' },
 };
 
 const OPS = Object.keys(OP_SCHEMAS) as OpName[];

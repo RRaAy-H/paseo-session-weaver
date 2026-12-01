@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-export type DomainTable = 'projects' | 'milestones' | 'todos' | 'decisions' | 'blockers' | 'contributions' | 'sessions';
+export type DomainTable = 'projects' | 'milestones' | 'todos' | 'decisions' | 'blockers' | 'contributions' | 'sessions' | 'module_items';
 
 /** One row's net effect inside an operation. `before` is `null` for an insert; otherwise only the changed columns. */
 export type Change = {
@@ -23,6 +23,7 @@ const PRIMARY_KEY: Record<DomainTable, string> = {
   blockers: 'id',
   contributions: 'id',
   sessions: 'key',
+  module_items: 'id',
 };
 
 function primaryKeyOf(table: DomainTable): string {
@@ -250,4 +251,12 @@ export function readLocks(row: Record<string, unknown>): string[] {
 export function addLocks(row: Record<string, unknown>, fields: string[]): string {
   const merged = new Set([...readLocks(row), ...fields].filter((f) => LOCKABLE_FIELDS.has(f)));
   return JSON.stringify([...merged].sort());
+}
+
+/**
+ * New `locks` JSON text for a module item: existing locks plus `fields`. Its lockable names are the fields of its
+ * list's content plus `rank` and `state`, so they are not limited to `LOCKABLE`.
+ */
+export function addItemLocks(row: Record<string, unknown>, fields: string[]): string {
+  return JSON.stringify([...new Set([...readLocks(row), ...fields])].sort());
 }

@@ -394,6 +394,29 @@ test('the Paseo collector and its SDK are loaded only by collect-paseo, so the h
   expect(readFileSync(new URL('../scripts/build-collector.sh', import.meta.url), 'utf8')).toMatch(/--external @getpaseo\/client/);
 });
 
+test('backfill-session-maps queues at most the given number of sessions and needs a limit', async () => {
+  const { startCenter, config, PaseoWriter, agent, event } = await import('./helpers/center.ts');
+  const dbPath = join(dir, 'maps.db');
+  const configPath = join(dir, 'maps.json');
+  writeFileSync(configPath, JSON.stringify({ ...config, dbPath }));
+  const center = startCenter(dbPath);
+  try {
+    const writer = new PaseoWriter(center);
+    await writer.lease();
+    await writer.snapshot([agent('first'), agent('second')]);
+    for (const id of ['first', 'second']) await writer.batch(writer.batchBody(id, null, { epoch: 'epoch-1', seq: 1 }, [event('msg:' + id, 1)]));
+    const queued = () => center.db.prepare('SELECT count(*) AS n FROM session_maps WHERE backfill=1 AND due_since IS NOT NULL').get();
+
+    expect((await run(['backfill-session-maps', '--config', configPath])).code).toBe(2);
+    expect((await run(['backfill-session-maps', '--config', configPath, '--limit', '1'])).code).toBe(0);
+    expect(queued()).toEqual({ n: 1 });
+    expect((await run(['backfill-session-maps', '--config', configPath, '--limit', '5'])).stdout).toContain('已排入 1 个会话');
+    expect(queued()).toEqual({ n: 2 });
+  } finally {
+    center.close();
+  }
+});
+
 test('rebuild-index restores the same session turns on repeated runs', async () => {
   const { startCenter, config, PaseoWriter, agent, event } = await import('./helpers/center.ts');
   const dbPath = join(dir, 'index.db');

@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { ContextAddressError, parseAddress } from '../context/address.ts';
 import { markOverviewRead, readOverview, readSession, readTurn, ISOLATED_TEXT, REFUSAL_NOTE, resolveSession } from '../context/read.ts';
+import { getSessionMap } from '../context/session-map.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import type { SourceConfig } from '../server/coverage.ts';
 import { searchContext } from '../server/search.ts';
@@ -14,6 +15,7 @@ import type { ToolDef } from '../understand/tool-def.ts';
 import { defineTool } from './define-tool.ts';
 
 const OVERVIEW_SECTION_CHARS = 330;
+const MOMENT_LABEL = { decision: '决定', result: '结果', failure: '失败', pivot: '转向' };
 
 function formatBytes(bytes: number): string {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -71,7 +73,7 @@ export function sessionTools(db: DatabaseSync, deps: DomainDeps, background: boo
     defineTool(
       {
         name: background ? 'get_session' : 'pm_get_session',
-        description: '按 session 地址或短 ID 查看回合大纲，每行末尾是回合地址。可用 before 向前翻页，再将回合地址交给 pm_get_turn。',
+        description: '按 session 地址或短 ID 查看会话概要（目标、状态、下一步和各章节，每条陈述后面是它依据的回合地址），其后是回合大纲。先读概要，要细节再将回合地址交给 pm_get_turn；可用 before 向前翻页。',
         input: {
           session: z.string().min(1),
           before: z.number().int().positive().optional(),
@@ -83,7 +85,23 @@ export function sessionTools(db: DatabaseSync, deps: DomainDeps, background: boo
         if (addr.kind !== 'session') throw new ContextAddressError('需要 session 地址');
         const s = readSession(db, deps.now(), addr.session, args, background);
         const lines = [`${s.title} · ${s.machine} · ${s.status} · ${s.projects.join('、') || '未归属'} · ${s.address}`];
-        if (s.card)
+        const map = getSessionMap(db, deps.now(), s.key);
+        const cited = (label: string, statement: { text: string; sources: string[] }) => `${label}：${oneLine(statement.text)} · ${statement.sources.join(' ')}`;
+        if (map.header) {
+          lines.push(cited('目标', map.header.goal), cited('状态', map.header.state));
+          if (map.header.next) lines.push(cited('下一步', map.header.next));
+        }
+        for (const c of map.chapters) {
+          lines.push(
+            `第 ${c.position} 章 · ${oneLine(c.title)} · ${c.started_at ?? '?'}–${c.ended_at ?? '?'}${c.closed ? '' : ' · 未结束'} · ${c.first_turn} 至 ${c.last_turn}`,
+            '  ' + cited('要求', c.asked),
+            '  ' + cited('结果', c.outcome),
+            ...c.key_moments.map((m) => `  - ${MOMENT_LABEL[m.kind]}：${oneLine(m.text)} · ${m.turn}`),
+          );
+        }
+        if (map.chapters.length && map.turns > map.as_of_turn) lines.push(`概要截至回合 ${map.as_of_turn}，之后的 ${map.turns - map.as_of_turn} 回合只在下面的大纲里 · ${s.address}`);
+        // The card is the older, unsourced form of the header; it stays for sessions that have no map yet.
+        if (s.card && !map.header)
           lines.push(
             `目标：${s.card.goal} · 状态：${s.card.state} · 等待：${s.card.waiting_on ?? '—'} · 下一步：${s.card.next ?? '—'} · 备注：${s.card.note ?? '—'} · 截至回合 ${s.card_as_of_turn ?? '—'}，落后 ${s.card_lag ?? '—'} · ${s.address}`,
           );

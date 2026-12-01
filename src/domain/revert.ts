@@ -1,4 +1,4 @@
-import { addLocks, entityKey, LOCKABLE, parseEntityKey, readRow } from './changes.ts';
+import { addItemLocks, addLocks, entityKey, LOCKABLE, parseEntityKey, readRow } from './changes.ts';
 import type { DomainTable, Row } from './changes.ts';
 import type { Handler, OpContext } from './execute.ts';
 import type { OpArgs, OpName } from './ops.ts';
@@ -40,6 +40,7 @@ function userDependents(ctx: OpContext, table: DomainTable, id: string): string[
           { table: 'decisions', where: "project_id = ? AND created_by = 'user'" },
           { table: 'blockers', where: "project_id = ? AND created_by = 'user'" },
           { table: 'contributions', where: "project_id = ? AND actor = 'user'" },
+          { table: 'module_items', where: "project_id = ? AND created_by = 'user'" },
         ]
       : table === 'milestones'
         ? [{ table: 'todos', where: "milestone_id = ? AND created_by = 'user'" }]
@@ -110,8 +111,19 @@ function revertEvent(ctx: OpContext, args: OpArgs<'revert_event'>): void {
       const restored = Object.keys(before).filter((col) => col !== NOT_RESTORED);
       for (const col of restored) patch[col] = before[col] as string | number | null;
       if (veto) {
-        const locked = restored.filter((col) => lockableFields(table).includes(col));
-        if (locked.length > 0) patch.locks = addLocks(row, locked);
+        if (table === 'module_items') {
+          // A module item is locked by content field: the ones the undone change had written, plus its rank or state.
+          const fields: string[] = restored.filter((col) => col === 'rank' || col === 'state');
+          if (typeof before.content === 'string') {
+            const undone = JSON.parse(String(row.content)) as Columns;
+            const back = JSON.parse(before.content) as Columns;
+            fields.push(...Object.keys(undone).filter((key) => JSON.stringify(undone[key]) !== JSON.stringify(back[key])));
+          }
+          if (fields.length > 0) patch.locks = addItemLocks(row, fields);
+        } else {
+          const locked = restored.filter((col) => lockableFields(table).includes(col));
+          if (locked.length > 0) patch.locks = addLocks(row, locked);
+        }
         const deletedAt = Object.hasOwn(patch, 'deleted_at') ? patch.deleted_at : row.deleted_at;
         if (typeof deletedAt === 'string') patch.vetoed = 1;
         // Undoing an AI's retirement of a blocker (cleared, or judged likely handled) is the user saying it still

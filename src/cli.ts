@@ -26,6 +26,7 @@ const DEFAULT_SERVER = 'http://localhost:7718';
 const USAGE = `Usage:
   agent-pm server --config <path>                      run the central server
   agent-pm rebuild-index --config <path>               rebuild stored context indexes
+  agent-pm backfill-session-maps --config <path> --limit <n>   queue session maps for <n> more existing sessions
   agent-pm collect --config <path>                     run the collector on this machine
   agent-pm collect-paseo --config <path>               run a Paseo collector for one daemon (node 26)
   agent-pm sessions [--server <url>] [--machine <m>]   list sessions known to the central server
@@ -57,6 +58,21 @@ export async function main(argv: string[], io: Io): Promise<number> {
             rebuildSearchIndex(db);
           });
           io.stdout('索引重建完成\n');
+        } finally {
+          db.close();
+        }
+        return 0;
+      }
+      case 'backfill-session-maps': {
+        const { config, limit } = parseOptions(args, { config: { type: 'string' }, limit: { type: 'string' } });
+        const count = Number(limit);
+        if (!config || !Number.isInteger(count) || count < 1) throw new UsageError(`${command} requires --config <path> and --limit <n>`);
+        const { loadServerConfig } = await import('./server/config.ts');
+        const { openDb } = await import('./server/db.ts');
+        const { queueMapBackfill } = await import('./understand/chapters.ts');
+        const db = openDb(loadServerConfig(config).dbPath);
+        try {
+          io.stdout(`已排入 ${queueMapBackfill(db, new Date(), count)} 个会话，由中心逐个生成概要\n`);
         } finally {
           db.close();
         }
