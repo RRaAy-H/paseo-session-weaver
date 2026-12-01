@@ -20,9 +20,12 @@ const path: ModuleDefinition = {
   id: 'path',
   label: 'Path',
   question: 'Which outcomes make it up, and how far is each?',
-  slots: [{ id: 'outcomes', label: 'Outcomes', cap: 7, isHardCap: true, statusField: 'status', fields: Outcome, headline: 'title', refers: { field: 'depends_on', slot: 'outcomes' } }],
+  slots: [{
+    id: 'outcomes', label: 'Outcomes', cap: 7, statusField: 'status', settled: ['done', 'dropped'], fields: Outcome, headline: 'title',
+    refers: { field: 'depends_on', slot: 'outcomes' },
+  }],
   guidance: {
-    belongs: '项目由哪几个成果组成，最多 7 个。每个成果的标题写成达到后的状态，配一句完成标准，标明状态和它依赖的成果。可以并行，也可以汇合。成果做完了就把状态改成 done，留在原位。',
+    belongs: '项目由哪几个成果组成。每个成果的标题写成达到后的状态，配一句完成标准，标明状态和它依赖的成果。可以并行，也可以汇合。成果做完了就把状态改成 done，留在原位。页面显示排在最前的 7 个还没完成的成果（计划或进行中），做完和放弃的不占名额，所以把最要紧的未完成成果排在前面。',
     excludes: '不写任务和步骤（归 Now / Next）；不写备选方案和分叉（归 Options）；不写假设和走不通的尝试（归 Hypotheses）。',
     example: { outcomes: [{ title: '导入支持十万行表格', done_when: '十万行的样例在两分钟内导入完成。', status: 'doing', depends_on: [] }] },
   },
@@ -60,9 +63,9 @@ const hypotheses: ModuleDefinition = {
   id: 'hypotheses',
   label: 'Hypotheses',
   question: 'What are we trying to find out?',
-  slots: [{ id: 'hypotheses', label: 'Hypotheses', cap: 5, statusField: 'status', fields: Hypothesis, headline: 'statement' }],
+  slots: [{ id: 'hypotheses', label: 'Hypotheses', cap: 5, statusField: 'status', settled: ['supported', 'refuted', 'dropped'], fields: Hypothesis, headline: 'statement' }],
   guidance: {
-    belongs: '正在验证的假设：一句话的假设、用什么度量、状态和目前最强的一条证据。结论出来后只改状态，条目留在原位；未决的排在前面。',
+    belongs: '正在验证的假设：一句话的假设、用什么度量、状态和目前最强的一条证据。结论出来后只改状态，条目留在原位。页面显示排在最前的 5 条未决的假设，有了结论或放弃的不占名额。',
     excludes: '不写实验的过程和数字（归 Experiments）；不写待办；不把同一个假设换个说法再写一条。',
     example: { hypotheses: [{ statement: '把批大小加倍不会降低验证集准确率。', metric: '验证集准确率', status: 'open', strongest_evidence: '两次小规模运行的差距都在误差范围内。' }] },
   },

@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 
 import { writeAreas } from '../../src/domain/modules/ops.ts';
-import { getModuleItems } from '../../src/domain/modules/read.ts';
-import { stewardTools } from '../../src/mcp/base-tools.ts';
 import { readTools } from '../../src/mcp/read-tools.ts';
 import type { ToolDef, ToolOutput } from '../../src/understand/tool-def.ts';
-import { lastEvent, NOW, row, setup } from '../domain/helpers.ts';
+import { NOW, setup } from '../domain/helpers.ts';
 import type { Setup } from '../domain/helpers.ts';
 
 let t: Setup;
@@ -14,7 +12,7 @@ let tools: ToolDef[];
 beforeEach(() => {
   t = setup();
   t.db.prepare("INSERT INTO machines (label, last_heartbeat, collector_version) VALUES ('laptop', ?, 'test')").run(NOW);
-  tools = [...readTools(t.db, t.deps, 'local', undefined, 'en'), ...stewardTools(t.db, t.deps)];
+  tools = readTools(t.db, t.deps, 'local', undefined, 'en');
 });
 
 afterEach(() => {
@@ -158,7 +156,7 @@ describe('the layered reads', () => {
       `- deleted by the user 2026-10-29 12:00 · Drop. · ai:curator 2026-10-29 · ${dropped} · s:aaaa1111#c1`,
       `Next [next] · shows 5 · fields text* · ${p}/now_next`,
     ]);
-    expect((await lines('pm_module', { module: `${p}/path` }))[1]).toBe(`Outcomes [outcomes] · shows 7 and holds no more · fields title*, done_when, status, depends_on · ${p}/path`);
+    expect((await lines('pm_module', { module: `${p}/path` }))[1]).toBe(`Outcomes [outcomes] · shows 7 open and all done, dropped · fields title*, done_when, status, depends_on · ${p}/path`);
     expect(await call('pm_module', { module: 'now_next' })).toMatchObject({ isError: true });
     expect(await call('pm_module', { module: `${p}/inbox` })).toMatchObject({ isError: true });
     expect(await call('pm_module', { module: 'p_missing/now_next' })).toMatchObject({ isError: true });
@@ -197,42 +195,6 @@ describe('the layered reads', () => {
   });
 });
 
-describe('what each caller may write', () => {
-  test('a work agent gets the reads and one write, pm_report; the item writes exist only for the steward', () => {
-    const forAgents = readTools(t.db, t.deps).map((tool) => tool.name);
-    expect(forAgents.filter((name) => /add|edit|rank|complete|delete|restore|clear|report/.test(name))).toEqual(['pm_report']);
-    expect(stewardTools(t.db, t.deps).map((tool) => tool.name)).toEqual(['pm_add_item', 'pm_edit_item', 'pm_rank_items', 'pm_complete_item']);
-  });
-
-  test('the steward adds, edits, ranks and completes as ai:steward, and the event says so', async () => {
-    const p = project('Importer', 'build');
-    const given = { sources: ['s:aaaa1111#c1'], reason: 'The user asked for it.' };
-    const added = await call('pm_add_item', { module: `${p}/now_next`, list: 'next', content: { text: 'Add an error report.' }, ...given });
-    const { id } = t.db.prepare('SELECT id FROM module_items').get() as { id: string };
-    expect(added).toEqual({ text: `applied · event:${lastEvent(t.db).id} · ${id} · ${p}/now_next` });
-    expect(row(t.db, 'module_items', id)).toMatchObject({ created_by: 'ai:steward', sources: '["s:aaaa1111#c1"]', locks: '[]' });
-    expect(lastEvent(t.db)).toMatchObject({ actor: 'ai:steward', op: 'add_module_item', reason: 'The user asked for it.', evidence: '["s:aaaa1111#c1"]' });
-
-    expect((await call('pm_edit_item', { item: id, content: { text: 'Add a downloadable error report.' }, ...given })).text).toMatch(/^applied · /);
-    const second = add(p, 'now_next', 'next', { text: 'Second.' });
-    expect((await call('pm_rank_items', { module: `${p}/now_next`, list: 'next', ids: [second], ...given })).text).toMatch(/^applied · /);
-    expect((await call('pm_complete_item', { item: id, ...given })).text).toMatch(/^applied · /);
-    const [, next] = getModuleItems(t.db, p, 'now_next');
-    expect(next.active.map((item) => item.id)).toEqual([second]);
-    expect(next.done).toMatchObject([{ id, content: { text: 'Add a downloadable error report.' } }]);
-    expect(t.db.prepare("SELECT DISTINCT actor FROM events WHERE op LIKE '%module_item%' AND actor <> 'ai:curator'").all()).toEqual([{ actor: 'ai:steward' }]);
-  });
-
-  test('the steward is held to what the user set: no change to a locked field, no bringing back what the user deleted, no write without a source', async () => {
-    const p = project('Importer', 'build');
-    const given = { sources: ['s:aaaa1111#c1'], reason: 'r' };
-    const mine = t.user('add_module_item', { project: p, module: 'now_next', slot: 'now', content: { text: 'Mine.' } }).id;
-    expect(await call('pm_edit_item', { item: mine, content: { text: 'Changed.' }, ...given })).toMatchObject({ isError: true, text: expect.stringContaining('rejected · not_allowed') });
-    t.user('delete_module_item', { project: p, id: mine });
-    expect(await call('pm_add_item', { module: `${p}/now_next`, list: 'now', content: { text: 'Mine.' }, ...given })).toMatchObject({ isError: true, text: expect.stringContaining('rejected · vetoed') });
-    expect(await call('pm_complete_item', { item: mine, ...given })).toMatchObject({ isError: true, text: expect.stringContaining('rejected · vetoed') });
-    expect(await call('pm_add_item', { module: `${p}/now_next`, list: 'now', content: { text: 'Other.' }, sources: [], reason: 'r' })).toMatchObject({ isError: true });
-    expect(await call('pm_edit_item', { item: 'mi_missing', content: { text: 'x' }, ...given })).toMatchObject({ isError: true });
-    expect(row(t.db, 'module_items', mine)).toMatchObject({ content: '{"text":"Mine."}', deleted_at: NOW });
-  });
+test('nothing served over MCP writes a module: the one write is pm_report, which only files a report', () => {
+  expect(tools.map((tool) => tool.name).filter((name) => /add|edit|rank|complete|delete|restore|clear|report/.test(name))).toEqual(['pm_report']);
 });

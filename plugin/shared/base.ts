@@ -40,8 +40,12 @@ export const baseHome = read('home', scope, z.object({
   closed: count,
 }));
 
-const boardItem = z.object({ id, seq: z.int(), content, locks: texts, source_count: count, created_by: text, created_at: text });
-/** One project's page: its modules in template order, each list with the items it shows and counts of the rest. `null`: no such project. */
+const boardItem = z.object({ id, seq: z.int(), content, locks: texts, settled: z.boolean(), source_count: count, created_by: text, created_at: text });
+/**
+ * One project's page: its modules in template order, each list with the items it shows and counts of the rest. A list
+ * whose items carry a status (Path, Hypotheses) shows every `settled` item besides the `cap` open ones. `null`: no such
+ * project.
+ */
 export const baseProject = read('project', z.strictObject({ id, language }), z.object({
   project: z.object({
     id, title: text, stage: z.enum(STAGES), priority, priority_locked: z.boolean(), template: template.nullable(),
@@ -67,11 +71,11 @@ const moduleItem = z.object({
   created_by: text, created_at: text,
 });
 /**
- * Everything stored in one module, list by list: active items in rank order (those past `cap` are below the line),
- * then done, superseded, archived, and what the user deleted and may restore. `null`: no such project.
+ * Everything stored in one module, list by list: active items in rank order (`below_line` holds the ids of those
+ * below the line), then done, superseded, archived, and what the user deleted and may restore. `null`: no such project.
  */
 export const baseModule = read('module', z.strictObject({ project: id, module: moduleId }), z.object({
-  id, label: text, cap: z.int(), active: moduleItem.array(), done: moduleItem.array(), superseded: moduleItem.array(), archived: moduleItem.array(),
+  id, label: text, cap: z.int(), active: moduleItem.array(), below_line: texts, done: moduleItem.array(), superseded: moduleItem.array(), archived: moduleItem.array(),
   deleted: moduleItem.extend({ deleted_at: text }).array(),
 }).array().nullable());
 
@@ -144,11 +148,16 @@ const MODULE_OPS = [
   'add_module_item', 'edit_module_item', 'rank_module_items', 'complete_module_item', 'supersede_module_item', 'delete_module_item',
   'clear_module_overflow', 'restore_module_item', 'set_template', 'set_area', 'set_priority',
 ] as const;
-/** The user's own changes to modules and to a project's area, template and priority; `unlock_field` only for a module item's field. */
+/**
+ * The user's own changes to modules and to a project's area, template and priority. `unlock_field` only for a module
+ * item's field; `revert_event` only for an event that changed nothing but module items and those three settings
+ * (anyone's event, and a revert can be reverted), refused with `not_allowed` otherwise.
+ */
 export const baseOperate = defineRpc({
   name: 'base.operate',
   input: z.discriminatedUnion('op', [
     z.strictObject({ op: z.literal('unlock_field'), args: z.strictObject({ table: z.literal('module_items'), id, field: id }) }),
+    z.strictObject({ op: z.literal('revert_event'), args: OP_SCHEMAS.revert_event }),
     ...MODULE_OPS.map((op) => z.strictObject({ op: z.literal(op), args: OP_SCHEMAS[op] })),
   ]),
   output: operation,

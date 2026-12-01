@@ -331,31 +331,49 @@ test('lists without a status of their own finish an item by moving it to history
   }
 });
 
-test('Path holds at most seven outcomes: an eighth is refused for everyone until the user deletes or merges one', () => {
-  const p = project('build');
-  const ids = Array.from({ length: 7 }, (_, n) => outcome(p, 'ai', `Outcome ${n + 1} ships`).id);
-  for (const by of ['user', 'ai'] as const) {
-    const r = outcome(p, by, 'One more ships');
-    expect(r).toMatchObject({ status: 'rejected', code: 'not_allowed' });
-    expect(r.message).toContain('the user must delete or merge one first');
-  }
-  expect(order(p, 'path', 'outcomes')).toHaveLength(7);
-
-  t.user('delete_module_item', { project: p, id: ids[6] });
-  const eighth = outcome(p, 'ai', 'One more ships');
-  expect(eighth).toMatchObject({ status: 'applied' });
-  expect(t.user('restore_module_item', { project: p, id: ids[6] })).toMatchObject({ status: 'rejected', code: 'not_allowed' });
-  // A done outcome still exists, so it still counts; a superseded one made room.
-  t.ai('edit_module_item', { project: p, id: ids[0], content: { status: 'done' } });
-  expect(outcome(p, 'user', 'Yet another ships')).toMatchObject({ status: 'rejected', code: 'not_allowed' });
-  t.user('supersede_module_item', { project: p, id: ids[1] });
-  expect(outcome(p, 'user', 'Yet another ships')).toMatchObject({ status: 'applied' });
-});
-
-test('no other list has a hard cap', () => {
+test('no list refuses an item for being full, Path included: what is past the cap sits below the line', () => {
   const p = project('build');
   for (let n = 1; n <= 12; n++) aiAdds(p, `step ${n}`, { slot: 'next' });
   expect(order(p, 'now_next', 'next')).toHaveLength(12);
+
+  const ids = Array.from({ length: 7 }, (_, n) => outcome(p, 'ai', `Outcome ${n + 1} ships`).id);
+  for (const by of ['user', 'ai'] as const) expect(outcome(p, by, `One more by ${by} ships`)).toMatchObject({ status: 'applied' });
+  expect(slotOnBoard(p, 'path', 'outcomes')).toMatchObject({ cap: 7, below_line: 2 });
+  t.user('delete_module_item', { project: p, id: ids[6] });
+  expect(t.user('restore_module_item', { project: p, id: ids[6] })).toMatchObject({ status: 'applied' });
+  expect(order(p, 'path', 'outcomes')).toHaveLength(9);
+});
+
+test('in a list with a status the cap counts the items still open: settled ones keep their place and are always shown', () => {
+  const p = project('build');
+  const ids = Array.from({ length: 10 }, (_, n) => outcome(p, 'ai', `Outcome ${n + 1} ships`).id);
+  t.ai('edit_module_item', { project: p, id: ids[0], content: { status: 'done' } });
+  t.ai('edit_module_item', { project: p, id: ids[9], content: { status: 'dropped' } });
+  // A dependency may point at an outcome that is finished or below the line; its id is returned as it is.
+  t.ai('edit_module_item', { project: p, id: ids[1], content: { depends_on: [ids[0], ids[8]] } });
+
+  const outcomes = slotOnBoard(p, 'path', 'outcomes');
+  expect(outcomes.shown.map((entry) => [entry.id, entry.settled])).toEqual([
+    [ids[0], true], ...ids.slice(1, 8).map((id) => [id, false]), [ids[9], true],
+  ]);
+  expect(outcomes).toMatchObject({ below_line: 1, done: 0 });
+  expect(outcomes.shown[1].content.depends_on).toEqual([ids[0], ids[8]]);
+  expect(getModuleItems(t.db, p, 'path')[0]).toMatchObject({ cap: 7, below_line: [ids[8]] });
+  expect(getProjectBoard(t.db, new Date(NOW), p)!.position).toBe('1 of 9 outcomes done');
+
+  // Clearing below the line removes the open outcome past the seventh, never a settled one.
+  expect(t.user('clear_module_overflow', { project: p, module: 'path' })).toMatchObject({ status: 'applied' });
+  expect(item(ids[8])).toMatchObject({ deleted_at: NOW });
+  expect(order(p, 'path', 'outcomes')).toHaveLength(9);
+});
+
+test('Hypotheses follow the same rule: resolved ones are shown beside the five open ones', () => {
+  const p = project('research');
+  const ids = Array.from({ length: 7 }, (_, n) =>
+    t.ai('add_module_item', { project: p, module: 'hypotheses', slot: 'hypotheses', content: { statement: `Hypothesis ${n + 1} holds.`, metric: 'accuracy', status: n < 1 ? 'refuted' : 'open' } }).id);
+  const hypotheses = slotOnBoard(p, 'hypotheses', 'hypotheses');
+  expect(hypotheses.shown.map((entry) => entry.id)).toEqual(ids.slice(0, 6));
+  expect(hypotheses).toMatchObject({ cap: 5, below_line: 1 });
 });
 
 test('a list of one that already holds an item takes no second one from an AI, which is told to edit it; the user may replace it', () => {

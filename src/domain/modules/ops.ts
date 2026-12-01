@@ -11,7 +11,7 @@ import { EVIDENCE_RE } from '../ops.ts';
 import type { OpArgs, OpName } from '../ops.ts';
 import { loadProject } from '../projects-ops.ts';
 import { OpRejected } from '../types.ts';
-import { line } from './definition.ts';
+import { foldLine, line } from './definition.ts';
 import type { ModuleId, SlotDefinition } from './definition.ts';
 import { MODULES, modulesOf, slotOf } from './templates.ts';
 import type { TemplateId } from './templates.ts';
@@ -43,10 +43,10 @@ function loadItem(ctx: OpContext, projectId: string, id: string): Row {
 }
 
 /** The active items of a list, top first. */
-function activeItems(ctx: OpContext, list: List): Array<{ id: string; rank: number; locks: string }> {
+function activeItems(ctx: OpContext, list: List): Array<{ id: string; rank: number; locks: string; content: string }> {
   return ctx.db
-    .prepare(`SELECT id, rank, locks FROM module_items WHERE ${IN_LIST} AND state = 'active' AND deleted_at IS NULL ORDER BY rank, seq`)
-    .all(list.project, list.module, list.slot) as Array<{ id: string; rank: number; locks: string }>;
+    .prepare(`SELECT id, rank, locks, content FROM module_items WHERE ${IN_LIST} AND state = 'active' AND deleted_at IS NULL ORDER BY rank, seq`)
+    .all(list.project, list.module, list.slot) as Array<{ id: string; rank: number; locks: string; content: string }>;
 }
 
 function parseContent(slot: SlotDefinition, content: Content): Content {
@@ -149,13 +149,6 @@ function refuseRepeat(ctx: OpContext, list: List, slot: SlotDefinition, content:
   }
 }
 
-/** The one hard limit: a list whose cap also bounds how many active items exist (Path's outcomes) takes no more when full. */
-function checkRoom(list: List, slot: SlotDefinition, held: number): void {
-  if (slot.isHardCap && held >= slot.cap) {
-    throw new OpRejected('not_allowed', `${list.module}.${slot.id} holds at most ${slot.cap} items and has ${held}: the user must delete or merge one first`);
-  }
-}
-
 function addItem(ctx: OpContext, args: OpArgs<'add_module_item'>): { id: string } {
   const project = loadProject(ctx, args.project);
   // Items of a module outside the template would be stored but never shown.
@@ -171,7 +164,6 @@ function addItem(ctx: OpContext, args: OpArgs<'add_module_item'>): { id: string 
   const active = activeItems(ctx, list);
   let rank = 0;
   if (!args.archived) {
-    checkRoom(list, slot, active.length);
     // A list of one holds a single statement that changes over time: a second one would only push the first out of sight.
     if (ctx.ai && slot.cap === 1 && active.length > 0) {
       throw new OpRejected('conflict', `${list.module}.${slot.id} holds one item and has it: edit ${active[0].id} instead of adding another`);
@@ -286,8 +278,10 @@ function deleteItems(ctx: OpContext, ids: string[]): void {
 
 function clearOverflow(ctx: OpContext, args: OpArgs<'clear_module_overflow'>): void {
   loadProject(ctx, args.project);
-  deleteItems(ctx, MODULES[args.module].slots.flatMap((slot) =>
-    activeItems(ctx, { project: args.project, module: args.module, slot: slot.id }).slice(slot.cap).map((item) => item.id)));
+  deleteItems(ctx, MODULES[args.module].slots.flatMap((slot) => {
+    const active = activeItems(ctx, { project: args.project, module: args.module, slot: slot.id });
+    return foldLine(slot, active.map((item) => ({ id: item.id, content: JSON.parse(item.content) as Content }))).below.map((item) => item.id);
+  }));
 }
 
 function restoreItem(ctx: OpContext, args: OpArgs<'restore_module_item'>): void {
@@ -297,9 +291,7 @@ function restoreItem(ctx: OpContext, args: OpArgs<'restore_module_item'>): void 
   const list: List = { project: args.project, module: row.module as ModuleId, slot: String(row.slot) };
   const active = activeItems(ctx, list);
   // A deleted item comes back as it was; an archived one comes back into the list, at its end.
-  const isDeleted = row.deleted_at !== null;
-  if (isDeleted ? row.state === 'active' : row.state === 'archived') checkRoom(list, loadSlot(list.module, list.slot), active.length);
-  if (isDeleted) ctx.changes.update('module_items', args.id, { deleted_at: null, vetoed: 0 });
+  if (row.deleted_at !== null) ctx.changes.update('module_items', args.id, { deleted_at: null, vetoed: 0 });
   else if (row.state === 'archived') ctx.changes.update('module_items', args.id, { state: 'active', ended_at: null, rank: (active.at(-1)?.rank ?? -1) + 1 });
 }
 

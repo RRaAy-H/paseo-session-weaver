@@ -3,7 +3,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 
 import { getEvidence } from '../domain/evidence.ts';
-import { execute } from '../domain/execute.ts';
 import { MODULE_IDS } from '../domain/modules/definition.ts';
 import type { Language, ModuleId } from '../domain/modules/definition.ts';
 import { briefing, homeLines, USER_READER } from '../domain/modules/home.ts';
@@ -12,7 +11,6 @@ import { readAreas } from '../domain/modules/ops.ts';
 import { getModuleItems, getProjectBoard, listBoardSessions } from '../domain/modules/read.ts';
 import type { BoardSession, Health, SessionCounts } from '../domain/modules/read.ts';
 import { MODULES, slotOf, TEMPLATES } from '../domain/modules/templates.ts';
-import type { OpName } from '../domain/ops.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import type { SessionBucket } from '../server/session-bucket.ts';
 import { minute, oneLine } from '../understand/render.ts';
@@ -22,9 +20,7 @@ import { defineTool } from './define-tool.ts';
 // The base over MCP, one layer per tool so a reader goes down a step at a time: the briefing, the home lines, one
 // project's board, one module, then the session map (`pm_get_session`) and the turns under it. Every line ends in what
 // the next tool takes. Labels are English, as on the board; sentences the code writes follow the reader's language.
-
-/** The actor of what the user's own assistant writes: an AI under every rule of the operation layer, and not the curator. */
-export const STEWARD_ACTOR = 'ai:steward';
+// Nothing here writes: the one model that writes modules is the collection workflow (understand/module-fill.ts).
 
 const HEALTH: Record<Health, string> = { needs_you: 'needs you', moving: 'moving', quiet: 'quiet' };
 const BUCKET: Record<SessionBucket, string> = { needs_input: 'needs input', failed: 'failed', review: 'to review', running: 'running', done: 'idle' };
@@ -45,6 +41,12 @@ function itemText(module: ModuleId, slot: string, content: Record<string, unknow
     .filter(([field, value]) => field !== headline && value !== null && !(Array.isArray(value) && value.length === 0))
     .map(([field, value]) => `${field}: ${Array.isArray(value) ? value.join(', ') : String(value)}`);
   return [String(content[headline]), ...others].map(oneLine).join(' · ');
+}
+
+/** How many a list shows: its cap, which in a list with settled statuses counts only the items still open. */
+function shows(module: ModuleId, slot: string): string {
+  const { cap, settled } = slotOf(module, slot)!;
+  return settled ? `shows ${cap} open and all ${settled.join(', ')}` : `shows ${cap}`;
 }
 
 /** `<project id>/<module id>`, the address a board line gives a module. */
@@ -171,7 +173,7 @@ export function baseTools(db: DatabaseSync, deps: DomainDeps, language: Language
               ...(slot.superseded > 0 ? [`${slot.superseded} superseded`] : []),
               ...(slot.archived > 0 ? [`${slot.archived} archived`] : []),
             ];
-            lines.push(`  ${[`${slot.label} [${slot.id}]`, `shows ${slot.cap}`, ...folded].join(' · ')} · ${address}`);
+            lines.push(`  ${[`${slot.label} [${slot.id}]`, shows(module.id, slot.id), ...folded].join(' · ')} · ${address}`);
             for (const item of slot.shown) {
               lines.push(`  - ${itemText(module.id, slot.id, item.content)}${item.locks.length > 0 ? ` · locked ${item.locks.join(', ')}` : ''} · sources ${item.source_count} · ${item.id}`);
             }
@@ -198,9 +200,9 @@ export function baseTools(db: DatabaseSync, deps: DomainDeps, language: Language
         for (const list of getModuleItems(db, named.project, named.module)) {
           const slot = slotOf(named.module, list.id)!;
           const fields = Object.keys(slot.fields.shape).map((field) => (field === slot.headline ? `${field}*` : field));
-          lines.push(`${list.label} [${list.id}] · shows ${list.cap}${slot.isHardCap ? ' and holds no more' : ''} · fields ${fields.join(', ')} · ${args.module}`);
+          lines.push(`${list.label} [${list.id}] · ${shows(named.module, list.id)} · fields ${fields.join(', ')} · ${args.module}`);
           const states = [
-            ...list.active.map((item, index) => ({ item, state: index < list.cap ? 'shown' : 'below the line' })),
+            ...list.active.map((item) => ({ item, state: list.below_line.includes(item.id) ? 'below the line' : 'shown' })),
             ...list.done.map((item) => ({ item, state: `done ${minute(String(item.ended_at))}` })),
             ...list.superseded.map((item) => ({ item, state: `superseded, held until ${minute(String(item.ended_at))}` })),
             ...list.archived.map((item) => ({ item, state: 'archived' })),
@@ -248,77 +250,6 @@ export function baseTools(db: DatabaseSync, deps: DomainDeps, language: Language
         }
         const [chunk] = source.chunks;
         return { text: [`${chunk.kind === 'report' ? 'report' : 'excerpt'} · ${chunk.ts_end ?? '?'} · ${from}`, chunk.text, ...(chunk.truncated ? ['(cut: the text is longer)'] : [])].join('\n') };
-      },
-    ),
-  ];
-}
-
-const WRITE_INPUT = {
-  sources: z.array(z.string()).min(1).describe('what this rests on: addresses you read with these tools (a chapter s:…#c3, a turn s:…#12, chunk:<id>, event:<id>)'),
-  reason: z.string().describe('one sentence: why'),
-};
-const MODULE_INPUT = { module: z.string().describe('<project id>/<module id>, as the lines of pm_board end'), list: z.string().describe('the list id, in brackets on its line') };
-
-/**
- * The writes of the user's own assistant: add, edit, rank, complete, each run as `STEWARD_ACTOR` through the operation
- * layer, so the user's locks, deletions and caps hold. Deleting, clearing and restoring are the user's alone and have
- * no tool. A work agent gets none of these: its one write is `pm_report`.
- */
-export function stewardTools(db: DatabaseSync, deps: DomainDeps): ToolDef[] {
-  const apply = (op: OpName, module: { project: string; module: ModuleId }, args: Record<string, unknown>, given: { sources: string[]; reason: string }): ToolOutput => {
-    const result = execute(db, deps, { op, args: { project: module.project, ...args }, actor: STEWARD_ACTOR, reason: given.reason, evidence: given.sources });
-    if (result.status !== 'applied') return { text: result.status === 'rejected' ? `rejected · ${result.code}: ${result.message}` : `not applied: ${result.status}`, isError: true };
-    const parts = result.event_id === null ? ['unchanged'] : ['applied', `event:${result.event_id}`];
-    return { text: `${[...parts, ...(result.id ? [result.id] : [])].join(' · ')} · ${module.project}/${module.module}` };
-  };
-  const moduleOf = (item: string): { project: string; module: ModuleId } | undefined =>
-    db.prepare('SELECT project_id AS project, module FROM module_items WHERE id = ?').get(item) as { project: string; module: ModuleId } | undefined;
-  const noItem = (item: string): ToolOutput => ({ text: `item ${item} not found; item ids end the lines of pm_board and pm_module`, isError: true });
-
-  return [
-    defineTool(
-      {
-        name: 'pm_add_item',
-        description:
-          '在一个模块的列表里新增一条。先用 pm_module 看这个列表的字段和已有条目：同一件事已经有条目就用 pm_edit_item 改它。content 按列表的字段填；rank 是它排在第几（0 最前），不给就排最后。不能删除、清空或恢复条目：那只有用户能做。',
-        input: { ...MODULE_INPUT, content: z.record(z.string(), z.unknown()), rank: z.int().min(0).optional(), ...WRITE_INPUT },
-      },
-      ({ module, list, content, rank, ...given }) => {
-        const named = parseModuleAddress(module);
-        return named === null ? NOT_A_MODULE : apply('add_module_item', named, { module: named.module, slot: list, content, ...(rank === undefined ? {} : { rank }) }, given);
-      },
-    ),
-    defineTool(
-      {
-        name: 'pm_edit_item',
-        description: '修改一条已有的条目。content 只填要改的字段；用户锁定的字段不能改。带状态字段的列表（如 Path 的成果）做完了改状态字段。',
-        input: { item: z.string().describe('an item id, as the item lines of pm_board and pm_module give'), content: z.record(z.string(), z.unknown()), ...WRITE_INPUT },
-      },
-      ({ item, content, ...given }) => {
-        const module = moduleOf(item);
-        return module === undefined ? noItem(item) : apply('edit_module_item', module, { id: item, content }, given);
-      },
-    ),
-    defineTool(
-      {
-        name: 'pm_rank_items',
-        description: '调整一个列表的顺序：ids 里的条目按给出的顺序排到最前，没列出的保持原有顺序跟在后面。用户排过的条目之间的先后不能改。',
-        input: { ...MODULE_INPUT, ids: z.array(z.string()).min(1), ...WRITE_INPUT },
-      },
-      ({ module, list, ids, ...given }) => {
-        const named = parseModuleAddress(module);
-        return named === null ? NOT_A_MODULE : apply('rank_module_items', named, { module: named.module, slot: list, ids }, given);
-      },
-    ),
-    defineTool(
-      {
-        name: 'pm_complete_item',
-        description: '把一条做完的条目标为完成，移进历史。带状态字段的列表不能用它，用 pm_edit_item 改状态字段。',
-        input: { item: z.string().describe('an item id, as the item lines of pm_board and pm_module give'), ...WRITE_INPUT },
-      },
-      ({ item, ...given }) => {
-        const module = moduleOf(item);
-        return module === undefined ? noItem(item) : apply('complete_module_item', module, { id: item }, given);
       },
     ),
   ];

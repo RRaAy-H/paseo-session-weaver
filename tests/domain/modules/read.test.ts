@@ -257,7 +257,7 @@ test("a project's board lists its template's modules in order, each list with wh
   const [nowList, nextList] = board.modules[2].slots;
   expect(nowList).toMatchObject({ id: 'now', label: 'Now', cap: 3, below_line: 3, done: 1, superseded: 1, archived: 0 });
   expect(nowList.shown.map((entry) => entry.content.text)).toEqual(['mine', 'c', 'd']);
-  expect(nowList.shown[0]).toEqual({ id: mine, seq: 8, content: { text: 'mine' }, locks: ['text'], source_count: 2, created_by: 'user', created_at: NOW });
+  expect(nowList.shown[0]).toEqual({ id: mine, seq: 8, content: { text: 'mine' }, locks: ['text'], settled: false, source_count: 2, created_by: 'user', created_at: NOW });
   expect(nowList.shown[1]).toMatchObject({ locks: [], source_count: 1, created_by: 'ai:curator' });
   expect(nextList).toEqual({ id: 'next', label: 'Next', cap: 5, shown: [], below_line: 0, done: 0, superseded: 0, archived: 0 });
   expect(board.modules[1].slots).toEqual([]);

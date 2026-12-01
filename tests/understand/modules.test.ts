@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 
 import { getModuleItems, getProjectBoard } from '../../src/domain/modules/read.ts';
 import type { ModuleId } from '../../src/domain/modules/definition.ts';
-import { readTools } from '../../src/mcp/read-tools.ts';
 import { inEnglish } from '../../src/server/center.ts';
 import type { LlmCall, LlmResult, LlmRunner } from '../../src/understand/llm.ts';
 import { FILL_CHAPTERS, FILL_MAX_REJECTIONS, pickFills, runModuleFill } from '../../src/understand/module-fill.ts';
@@ -304,11 +303,11 @@ describe('filling a module', () => {
     expect(prompt).not.toContain('<record');
   });
 
-  test('a list with a status of its own, a hard cap, or room for one says so', async () => {
+  test('a list with a status of its own says so, and which statuses take none of its places', async () => {
     const p = await routed();
     const { runner, calls } = model(() => undefined);
     await runModuleFill(t.db, t.deps, runner, p, 'path', { model: MODEL });
-    expect(calls[0].prompt).toContain('- 列表 `outcomes`（界面上叫 Outcomes）：显示前 7 条；最多只能有 7 条，满了就不能再加；状态字段 status：条目留在原位，做完了改它');
+    expect(calls[0].prompt).toContain('- 列表 `outcomes`（界面上叫 Outcomes）：显示前 7 条；状态字段 status：条目留在原位，做完了改它；状态是 done、dropped 的条目始终显示，不占这 7 条的名额');
     expect(calls[0].prompt).toContain('    - status：planned | doing | done | dropped，必填。计划、进行、完成、放弃');
     expect(calls[0].prompt).toContain('    - depends_on：数组，最多 7 项，每项最长 60 个字符，可省略。');
   });
@@ -370,7 +369,7 @@ describe('filling a module', () => {
     expect(texts(p, 'goal', 'objective')).toEqual(['一条命令导入。']);
   });
 
-  test('the rules of the lists reach the model as rejections: no completing in place, one sentence of status, a full Path', async () => {
+  test('the rules of the lists reach the model as rejections: no completing in place, one sentence of status; an eighth outcome is taken', async () => {
     const p = await routed();
     const outcomes = Array.from({ length: 7 }, (_, n) => t.ai('add_module_item', { project: p, module: 'path', slot: 'outcomes', content: { title: `Outcome ${n + 1} ships`, done_when: 'x', status: 'planned' } }).id);
     const replies: string[] = [];
@@ -381,7 +380,7 @@ describe('filling a module', () => {
     });
     await runModuleFill(t.db, t.deps, path.runner, p, 'path', { model: MODEL });
     expect(replies[0]).toContain('change status instead of marking one done');
-    expect(replies[1]).toContain('the user must delete or merge one first');
+    expect(JSON.parse(replies[1])).toMatchObject({ status: 'applied' });
     expect(JSON.parse(replies[2])).toMatchObject({ status: 'applied' });
 
     const first = t.ai('add_module_item', { project: p, module: 'status', slot: 'sentence', content: { text: '导入已合并。' } }).id;
@@ -455,92 +454,6 @@ describe('filling a module', () => {
     expect(pickFills(t.db)).toEqual([{ project: p, module: 'path' }]);
     await runModuleFill(t.db, t.deps, model(() => undefined).runner, p, 'path', { model: MODEL });
     expect(pickFills(t.db)).toEqual([{ project: p, module: 'status' }]);
-  });
-});
-
-// ---- reports -----------------------------------------------------------------------------------------------------
-
-describe('reports from work agents', () => {
-  /** Files a report the way a work agent does, through `pm_report`; returns the address a module item cites. */
-  async function report(text: string, hints: { project_hint?: string; session_hint?: string } = {}): Promise<{ id: number; address: string }> {
-    const before = (t.db.prepare('SELECT coalesce(max(id), 0) AS id FROM chunks').get() as { id: number }).id;
-    await readTools(t.db, t.deps).find((tool) => tool.name === 'pm_report')!.handler({ text, ...hints });
-    const { id } = t.db.prepare("SELECT id FROM chunks WHERE kind = 'report' AND id > ?").get(before) as { id: number };
-    return { id, address: `chunk:${id}` };
-  }
-
-  test('the stage counts an agent reports for a Pipeline project become its stages, with the report as their source', async () => {
-    const p = project('pipeline', 'Hiring');
-    const filed = await report('初筛: 8\n技术面: 3\n已发 offer: 1', { project_hint: p });
-    expect(pickRoutingProjects(t.db)).toEqual([p]);
-
-    const router = model(async (tools) => {
-      expect((await tools.route_chapters({ routes: [{ chapter: filed.address, modules: ['pipeline'] }], looks_like: null })).text).toBe('已接受。');
-    });
-    expect(await runChapterRouting(t.db, t.deps, router.runner, p, { model: MODEL })).toEqual({ status: 'routed', chapters: 1, modules: ['pipeline'], remaining: false });
-    expect(router.calls[0].prompt).toContain(`<report address="${filed.address}" time="${NOW.slice(0, 16)}">项目提示：${p} 初筛: 8 技术面: 3 已发 offer: 1</report>`);
-    expect(pending(p, 'pipeline')).toEqual({ pending: [{ report: filed.id }], due: true });
-    expect(pickRoutingProjects(t.db)).toEqual([]);
-
-    const filler = model(async (tools) => {
-      for (const [name, count] of [['初筛', 8], ['技术面', 3], ['已发 offer', 1]]) {
-        expect((await tools.add_item({ list: 'stages', content: { name, count }, sources: [filed.address], reason: '上报的各阶段数量' })).isError).toBeFalsy();
-      }
-    });
-    expect(await runModuleFill(t.db, t.deps, filler.runner, p, 'pipeline', { model: MODEL })).toEqual({ status: 'filled', applied: 3, rejected: 0, cited: [filed.address], called: true });
-    expect(filler.calls[0].prompt).toContain(`<report address="${filed.address}"`);
-    expect(filler.calls[0].system).toContain('pm_report');
-
-    const [stages] = getModuleItems(t.db, p, 'pipeline');
-    expect(stages.active.map((item) => [item.content.name, item.content.count, item.sources, item.created_by])).toEqual([
-      ['初筛', 8, [filed.address], 'ai:curator'],
-      ['技术面', 3, [filed.address], 'ai:curator'],
-      ['已发 offer', 1, [filed.address], 'ai:curator'],
-    ]);
-    expect(getProjectBoard(t.db, t.deps.now(), p)!.position).toBe('12 in flight');
-    expect(lastEvent(t.db)).toMatchObject({ actor: 'ai:curator', evidence: JSON.stringify([filed.address]), occurred_at: NOW });
-    expect(pending(p, 'pipeline')).toEqual({ pending: [], due: false });
-  });
-
-  test('a report that names no project goes to the projects of its session, read next to that session’s chapters', async () => {
-    const p = project('pipeline', 'Hiring');
-    session(S, 3, p);
-    chapter(1, 1, 3);
-    const filed = await report('技术面: 4', { session_hint: 'abcd1234' });
-
-    const router = model((tools) => void tools.route_chapters({ routes: [{ chapter: 's:abcd1234#c1', modules: [] }, { chapter: filed.address, modules: ['pipeline'] }], looks_like: null }));
-    expect(await runChapterRouting(t.db, t.deps, router.runner, p, { model: MODEL })).toMatchObject({ status: 'routed', chapters: 2, modules: ['pipeline'] });
-    expect(router.calls[0].prompt).toContain('<chapter address="s:abcd1234#c1"');
-    expect(router.calls[0].prompt).toContain(`<report address="${filed.address}" session="session ${S}"`);
-    expect(pending(p, 'pipeline')).toEqual({ pending: [{ report: filed.id }], due: true });
-  });
-
-  test('a report that names a project goes only there, and one nobody can place goes to no module', async () => {
-    const mine = project('pipeline', 'Hiring');
-    const other = project('pipeline', 'Sales leads');
-    session(S, 3, mine);
-    await report('线索: 20', { session_hint: 'abcd1234', project_hint: 'sales leads' });
-    expect(pickRoutingProjects(t.db)).toEqual([other]);
-    await report('不知道是哪个项目的进展');
-    await report('也对不上号', { project_hint: 'No such project' });
-    expect(pickRoutingProjects(t.db)).toEqual([other]);
-  });
-
-  test('a routing must place every report of its batch once, as it must every chapter', async () => {
-    const p = project('pipeline', 'Hiring');
-    const filed = await report('初筛: 8', { project_hint: p });
-    const replies: string[] = [];
-    const router = model(async (tools) => {
-      replies.push((await tools.route_chapters({ routes: [], looks_like: null })).text);
-      replies.push((await tools.route_chapters({ routes: [{ chapter: filed.address, modules: ['pipeline'] }, { chapter: 'chunk:999', modules: [] }], looks_like: null })).text);
-      replies.push((await tools.route_chapters({ routes: [{ chapter: filed.address, modules: [] }], looks_like: null })).text);
-    });
-    expect(await runChapterRouting(t.db, t.deps, router.runner, p, { model: MODEL })).toMatchObject({ status: 'routed', modules: [] });
-    expect(replies[0]).toContain(`${filed.address} 必须出现一次`);
-    expect(replies[1]).toContain('chunk:999 不是这一批里的章节');
-    expect(replies[2]).toBe('已接受。');
-    expect(pending(p, 'pipeline')).toBeUndefined();
-    expect(pickRoutingProjects(t.db)).toEqual([]);
   });
 });
 

@@ -222,9 +222,33 @@ test('The user adds, deletes and restores module items through base.operate, and
   expect(await call('operate', { op: 'edit_module_item', args: { project, id: 'mi_missing', content: { text: 'x' } } })).toMatchObject({ status: 'rejected', code: 'not_found' });
 });
 
+test('The user undoes a model’s change to a module and a change of a project setting, and can undo the undo.', async () => {
+  const added = curator('add_module_item', { project, module: 'now_next', slot: 'now', content: { text: 'Not wanted' } });
+  const undone = await call('operate', { op: 'revert_event', args: { event_id: added.event_id } });
+  expect(undone).toMatchObject({ status: 'applied' });
+  expect(center.db.prepare('SELECT deleted_at, vetoed FROM module_items WHERE id=?').get(added.id!)).toEqual({ deleted_at: center.now.toISOString(), vetoed: 1 });
+  expect(await call('operate', { op: 'revert_event', args: { event_id: undone.event_id } })).toMatchObject({ status: 'applied' });
+  expect(center.db.prepare('SELECT deleted_at FROM module_items WHERE id=?').get(added.id!)).toEqual({ deleted_at: null });
+
+  const ranked = await call('operate', { op: 'set_priority', args: { project, priority: 'P0' } });
+  expect(await call('operate', { op: 'revert_event', args: { event_id: ranked.event_id } })).toMatchObject({ status: 'applied' });
+  expect(center.db.prepare('SELECT priority FROM projects WHERE id=?').get(project)).toEqual({ priority: null });
+  expect(await call('operate', { op: 'revert_event', args: { event_id: 987654 } })).toMatchObject({ status: 'rejected', code: 'not_found' });
+});
+
+test('base.operate undoes nothing of the old ledger: not a task, not a project’s brief, not its creation.', async () => {
+  const task = user('upsert_todo', { project, title: 'Review' });
+  const brief = user('update_project', { project, fields: { title: 'Renamed', priority: 'P1' } });
+  const created = center.db.prepare("SELECT id FROM events WHERE op='create_project'").get()!;
+  for (const event_id of [task.event_id, brief.event_id, created.id]) {
+    expect(await call('operate', { op: 'revert_event', args: { event_id } }), String(event_id)).toMatchObject({ status: 'rejected', code: 'not_allowed' });
+  }
+  expect(center.db.prepare('SELECT title FROM projects WHERE id=?').get(project)).toEqual({ title: 'Renamed' });
+  expect(center.db.prepare("SELECT count(*) AS n FROM events WHERE op='revert_event'").get()).toEqual({ n: 0 });
+});
+
 test.each([
   ['an old-board operation', { op: 'upsert_todo', args: { project, title: 'Review' } }],
-  ['undoing an event', { op: 'revert_event', args: { event_id: 1 } }],
   ['unlocking a project field', { op: 'unlock_field', args: { table: 'projects', id: project, field: 'title' } }],
   ['arguments the operation does not take', { op: 'set_priority', args: { project, priority: 'P0', stage: 'build' } }],
 ])('base.operate does not take %s.', async (_, input) => {
@@ -274,9 +298,6 @@ test('While the center is not running a read answers with the reason.', async ()
   expect(await call('home', { language: 'en' })).toEqual({ reason: 'The center is not ready yet.' });
 });
 
-test('Citation labels name a chapter by its session and title, and a report even when no session filed it.', async () => {
-  const report = center.db.prepare(`INSERT INTO chunks (session_key, kind, offset_start, offset_end, text, backfill) VALUES ('report:inbox', 'report', 1, 1, 'Applied: 4', 0)`).run().lastInsertRowid;
-  expect(citationLabels(center.db, [address + '#c1', address + '#c9', 'chunk:' + report])).toEqual({
-    [address + '#c1']: 'Importer work · First import', ['chunk:' + report]: 'Report ' + report,
-  });
+test('Citation labels name a chapter by its session and its title.', async () => {
+  expect(citationLabels(center.db, [address + '#c1', address + '#c9'])).toEqual({ [address + '#c1']: 'Importer work · First import' });
 });

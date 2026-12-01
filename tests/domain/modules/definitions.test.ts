@@ -57,10 +57,13 @@ test("Goal's criteria are called Healthy when in a template that never ends, and
   expect(slotLabel(slotOf('goal', 'objective')!, 'operations')).toBe('Goal');
 });
 
-test('the lists whose items carry their own status are Path, Hypotheses and Readiness checks; only Path has a hard cap', () => {
+test('the lists whose items carry their own status are Path, Hypotheses and Readiness checks; in the first two a status settles an item', () => {
   const withStatus = slots.filter(({ slot }) => slot.statusField !== undefined).map(({ module, slot }) => `${module}.${slot.id}:${slot.statusField}`);
   expect(withStatus).toEqual(['path.outcomes:status', 'hypotheses.hypotheses:status', 'readiness.checks:passing']);
-  expect(slots.filter(({ slot }) => slot.isHardCap).map(({ module, slot }) => `${module}.${slot.id}`)).toEqual(['path.outcomes']);
+  expect(Object.fromEntries(slots.filter(({ slot }) => slot.settled).map(({ module, slot }) => [`${module}.${slot.id}`, slot.settled]))).toEqual({
+    'path.outcomes': ['done', 'dropped'],
+    'hypotheses.hypotheses': ['supported', 'refuted', 'dropped'],
+  });
 });
 
 test('Sessions stores nothing, and Status stores only its sentence', () => {

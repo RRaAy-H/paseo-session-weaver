@@ -41,8 +41,7 @@ test('The main Claude agent has an exact allowlist for files, coordination and t
   const flags = z.object({ agent: z.string(), agents: z.string() }).parse(args);
   const profiles = z.record(z.string(), z.object({ tools: z.array(z.string()) })).parse(JSON.parse(flags.agents));
   const boardTools = ['pm_overview', 'pm_get_brief', 'pm_get_project', 'pm_timeline', 'pm_search', 'pm_list_sessions', 'pm_get_session',
-    'pm_get_turn', 'pm_read_raw', 'pm_report', 'pm_briefing', 'pm_home', 'pm_board', 'pm_module', 'pm_get_source',
-    'pm_add_item', 'pm_edit_item', 'pm_rank_items', 'pm_complete_item'];
+    'pm_get_turn', 'pm_read_raw', 'pm_briefing', 'pm_home', 'pm_board', 'pm_module', 'pm_get_source'];
   expect(profiles[flags.agent].tools.sort()).toEqual(['Read', 'Glob', 'Grep',
     ...['list_hosts', 'list_workspaces', 'list_agents', 'get_agent_status', 'get_agent_activity', 'send_agent_prompt', 'create_agent'].map(name => 'mcp__paseo__' + name),
     ...['paseo', 'agent-pm'].flatMap(server => boardTools.map(name => 'mcp__' + server + '__' + name))].sort());
@@ -56,7 +55,7 @@ test('Only the first opening consumes the steward cursor and appends a dated sna
   const first = await openSteward(request, board);
   expect(first?.appendSystemPrompt?.[0]).toBe('existing');
   expect(first?.appendSystemPrompt?.join('\n')).toContain('Portfolio snapshot at ' + center.now.toISOString());
-  expect(first?.appendSystemPrompt?.join('\n')).toContain('Before answering each new question, call pm_overview');
+  expect(first?.appendSystemPrompt?.join('\n')).toContain('Before answering each new question, call pm_briefing, then go down one layer at a time');
   expect(first?.appendSystemPrompt?.at(-1)).toContain('Coverage');
   expect(first?.appendSystemPrompt?.join(' ')).toContain('in English');
   const before = center.db.prepare("SELECT * FROM reader_cursors WHERE reader='steward'").get();
@@ -68,12 +67,11 @@ test('Only the first opening consumes the steward cursor and appends a dated sna
   expect(next?.appendSystemPrompt?.join('\n')).toContain('Chart: [label](address) = 3');
   expect(center.db.prepare("SELECT * FROM reader_cursors WHERE reader='steward'").get()).toEqual(before);
 });
-test.each(['create', 'resume', 'refresh'] as const)('A %s opening attaches exactly the board reads, the layered reads and the four item writes.', async reason => {
+test.each(['create', 'resume', 'refresh'] as const)('A %s opening attaches exactly the board tools and the layered reads, and nothing that writes a module.', async reason => {
   const launch = await openSteward({ ...request, reason }, board);
   expect(launch?.env).toMatchObject({ ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' });
   expect(launch?.tools.map(t => t.name).sort()).toEqual(['pm_overview','pm_get_brief','pm_get_project','pm_timeline','pm_search',
-    'pm_list_sessions','pm_get_session','pm_get_turn','pm_read_raw','pm_report','pm_briefing','pm_home','pm_board','pm_module','pm_get_source',
-    'pm_add_item','pm_edit_item','pm_rank_items','pm_complete_item'].sort());
+    'pm_list_sessions','pm_get_session','pm_get_turn','pm_read_raw','pm_briefing','pm_home','pm_board','pm_module','pm_get_source'].sort());
 });
 test.each(['create', 'resume', 'refresh'] as const)('The %s turn tool returns the same explicit evidence as external MCP.', async reason => {
   const writer = new PaseoWriter(center); await writer.lease();

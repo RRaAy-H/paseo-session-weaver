@@ -30,6 +30,9 @@ type BaseOptions = {
 };
 type Change = { home: boolean; projects: string[]; sessions: string[] };
 
+/** The columns of a project an event of the base may hold: the three settings, and what the user's write of one carries along. */
+const PROJECT_SETTINGS = ['template', 'area', 'priority', 'locks', 'user_touched'];
+
 // The same lookup the board uses to open a session's agent in Paseo.
 const agentObservation = `SELECT o.external_id AS agentId, s.server_id AS serverId FROM session_sources o
   JOIN ingest_sources s USING(source_id) JOIN sessions session ON session.key=o.session_key
@@ -117,6 +120,17 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
 
   server.handle(baseOperate, async ({ op, args }) => {
     const { db, deps } = await options.writer();
+    if (op === 'revert_event') {
+      // Undo reaches as far as this surface writes; an event of the old ledger is undone where that is shown. An event
+      // that does not exist is left to the operation to refuse.
+      const event = db.prepare('SELECT after FROM events WHERE id = ?').get(args.event_id) as { after: string } | undefined;
+      const changed = Object.entries(JSON.parse(event?.after ?? '{}') as Record<string, Record<string, unknown>>);
+      const isOfBase = changed.every(([entity, columns]) =>
+        entity.startsWith('module_items:') || (entity.startsWith('projects:') && Object.keys(columns).every((column) => PROJECT_SETTINGS.includes(column))));
+      if (!isOfBase) {
+        return { status: 'rejected' as const, code: 'not_allowed', message: `event ${args.event_id} changed more than module items and a project's template, area and priority` };
+      }
+    }
     return executeUserOperation(db, deps, op, args);
   });
   server.handle(baseAreasWrite, async ({ areas }) => {

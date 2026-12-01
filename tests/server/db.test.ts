@@ -158,7 +158,7 @@ test('lookup indexes exist', () => {
     expect(indexColumns(db, 'contributions')).toEqual(['project_id']);
     expect(indexColumns(db, 'todos')).toEqual(['project_id']);
     expect(indexColumns(db, 'milestones')).toEqual(['project_id']);
-    expect(indexColumns(db, 'chunks')).toEqual(['digest_block_id', 'digested,session_key', 'report_project,session_key']);
+    expect(indexColumns(db, 'chunks')).toEqual(['digest_block_id', 'digested,session_key']);
     expect(indexColumns(db, 'digests')).toEqual(['curated']);
   } finally {
     db.close();

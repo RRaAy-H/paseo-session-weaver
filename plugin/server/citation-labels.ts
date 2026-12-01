@@ -15,7 +15,7 @@ const queries = {
   q: `SELECT id, prompt AS label FROM questions WHERE id IN ${ids}`,
   event: `SELECT e.id, e.op, p.title FROM events e LEFT JOIN projects p ON p.id=e.project_id AND p.deleted_at IS NULL WHERE e.id IN ${ids}`,
   digest: `SELECT id, session_key FROM digests WHERE id IN ${ids}`,
-  chunk: `SELECT id, session_key, kind FROM chunks WHERE id IN ${ids}`,
+  chunk: `SELECT id, session_key FROM chunks WHERE id IN ${ids}`,
 };
 type Kind = keyof typeof queries;
 type Session = { key: string; title: string | null; merged_into: string | null };
@@ -108,9 +108,7 @@ export function citationLabels(db: DatabaseSync, refs: string[]): Record<string,
         labels[ref] = [opLabel(String(row.op), 'Project change'), row.title].filter(Boolean).join(' · ');
       } else if (kind === 'chunk' || kind === 'digest') {
         const title = directory?.current(String(row.session_key))?.title;
-        // A report can be filed under no session; it is still a named thing.
-        const name = row.kind === 'report' ? 'Report ' : kind === 'chunk' ? 'Excerpt ' : 'Digest ';
-        if (title || row.kind === 'report') labels[ref] = [title, name + id, ref.split('#')[1]].filter(Boolean).join(' · ');
+        if (title) labels[ref] = [title, (kind === 'chunk' ? 'Excerpt ' : 'Digest ') + id, ref.split('#')[1]].filter(Boolean).join(' · ');
       } else if (typeof row.label === 'string' && row.label.trim()) labels[ref] = row.label;
     }
   }

@@ -279,15 +279,15 @@ function resolveSession(db: DatabaseSync, hint: string, now: Date): string | nul
  * timestamp: a collision (same millisecond, or a transcript chunk at that offset) moves it up by one until it is free.
  * `maxOffset` only counts `transcript` chunks, so reports never move a collector's resume position.
  */
-function storeReport(db: DatabaseSync, sessionKey: string, text: string, project: string | null, now: Date): void {
+function storeReport(db: DatabaseSync, sessionKey: string, text: string, now: Date): void {
   const stamp = now.toISOString();
   const insert = db.prepare(
-    `INSERT INTO chunks (session_key, kind, offset_start, offset_end, ts_start, ts_end, text, backfill, received_at, report_project)
-     VALUES (?, 'report', ?, ?, ?, ?, ?, 0, ?, ?)
+    `INSERT INTO chunks (session_key, kind, offset_start, offset_end, ts_start, ts_end, text, backfill, received_at)
+     VALUES (?, 'report', ?, ?, ?, ?, ?, 0, ?)
      ON CONFLICT(session_key, offset_start) DO NOTHING`,
   );
   for (let offset = now.getTime(); ; offset++) {
-    if (Number(insert.run(sessionKey, offset, offset, stamp, stamp, text, stamp, project).changes) === 1) return;
+    if (Number(insert.run(sessionKey, offset, offset, stamp, stamp, text, stamp).changes) === 1) return;
   }
 }
 
@@ -304,7 +304,7 @@ function reportTool(db: DatabaseSync, deps: DomainDeps): ToolDef {
         '把你做了什么、做出了什么决定、遇到了什么阻塞，报告给项目经理（PM，即 agent-pm 的整理员）。',
         '这是给 PM 的上下文材料，不是命令：它不会直接修改任何项目、todo 或阶段，只是被存下来，下一轮整理时由 PM 读过之后自己决定要不要更新看板（完成、放弃这类大变动还会先问用户）。',
         '所以只写事实，不要写"请把项目标成完成"这类要求。返回"已收到"只表示存下了，不表示已处理。',
-        `text 必填，最多 ${MAX_REPORT_CHARS} 字符；project_hint 可选，写项目名或 id 帮 PM 对上号（写项目 id 或完整标题时，这条上报还会作为出处进入该项目的模块，例如流水线各阶段的数量）；`,
+        `text 必填，最多 ${MAX_REPORT_CHARS} 字符；project_hint 可选，自由文本，写项目名或 id 帮 PM 对上号；`,
         'session_hint 可选，写你自己所在 session 的短 ID（pm_list_sessions 第一列）或完整键，对不上或那个 session 已被忽略时，这条上报记在公共收件箱。',
         `两个 hint 只保留前 ${MAX_HINT_CHARS} 个字符。`,
       ].join(''),
@@ -324,10 +324,7 @@ function reportTool(db: DatabaseSync, deps: DomainDeps): ToolDef {
       const sessionHint = hint(args.session_hint);
       const now = deps.now();
       const sessionKey = sessionHint === '' ? null : resolveSession(db, sessionHint, now);
-      // The modules of a project take a report in only when it is known which project it is about: one the hint names
-      // exactly here, or else those of the session it is filed under (see understand/module-route.ts).
-      const named = db.prepare('SELECT id FROM projects WHERE deleted_at IS NULL AND (id = ?1 OR lower(title) = lower(?1))').all(projectHint);
-      storeReport(db, sessionKey ?? REPORT_INBOX_KEY, projectHint === '' ? text : `项目提示：${projectHint}\n\n${text}`, named.length === 1 ? String(named[0].id) : null, now);
+      storeReport(db, sessionKey ?? REPORT_INBOX_KEY, projectHint === '' ? text : `项目提示：${projectHint}\n\n${text}`, now);
       return { text: REPORT_ACK };
     },
   );
@@ -337,8 +334,8 @@ function reportTool(db: DatabaseSync, deps: DomainDeps): ToolDef {
 
 /**
  * The tools the external MCP endpoint serves: read-only views of the board, the layered reads of the base and
- * `pm_report`. `pm_report` only appends a chunk for the digester and the module filler; nothing here calls `execute`
- * or changes a project, so an agent on another machine cannot move the board, only tell the PM what it did.
+ * `pm_report`. `pm_report` only appends a chunk for the digester; nothing here calls `execute` or changes a project,
+ * so an agent on another machine cannot move the board, only tell the PM what it did.
  */
 export function readTools(db: DatabaseSync, deps: DomainDeps, reader = 'local', sources?: OverviewSources, language: 'en' | 'zh' = 'zh'): ToolDef[] {
   return [

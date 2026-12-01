@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { listSessions } from '../../server/sessions-repo.ts';
 import { readLocks } from '../changes.ts';
 import type { Priority, Stage } from '../types.ts';
+import { foldLine, isSettled } from './definition.ts';
 import type { ItemState, ItemsOf, Language, ModuleId, ModuleItem } from './definition.ts';
 import type { SessionBucket } from '../../server/session-bucket.ts';
 import { MODULES, modulesOf, positionOf, slotLabel } from './templates.ts';
@@ -193,6 +194,8 @@ export type BoardItem = {
   content: Record<string, unknown>;
   /** The fields (and `rank`, `state`) the user set, which an AI may not change. */
   locks: string[];
+  /** Its status says it is finished or given up: it is shown without taking one of the list's `cap` places. */
+  settled: boolean;
   source_count: number;
   created_by: string;
   created_at: string;
@@ -202,9 +205,9 @@ export type BoardSlot = {
   id: string;
   label: string;
   cap: number;
-  /** The first `cap` active items. */
+  /** The active items above the line, in rank order: the first `cap` that are not settled, and every settled one. */
   shown: BoardItem[];
-  /** Active items below the shown line. */
+  /** Active items below the line: those not settled past the first `cap`. */
   below_line: number;
   done: number;
   superseded: number;
@@ -281,21 +284,22 @@ export function getProjectBoard(db: DatabaseSync, now: Date, id: string, languag
         question: module.question,
         slots: module.slots.map((slot) => {
           const items = itemsOf(moduleId, slot.id);
-          const active = items.filter((item) => item.state === 'active');
+          const { shown, below } = foldLine(slot, items.filter((item) => item.state === 'active'));
           return {
             id: slot.id,
             label: slotLabel(slot, project.template),
             cap: slot.cap,
-            shown: active.slice(0, slot.cap).map((item) => ({
+            shown: shown.map((item) => ({
               id: item.id,
               seq: item.seq,
               content: item.content,
               locks: item.locks,
+              settled: isSettled(slot, item.content),
               source_count: item.sources.length,
               created_by: item.created_by,
               created_at: item.created_at,
             })),
-            below_line: Math.max(0, active.length - slot.cap),
+            below_line: below.length,
             done: items.filter((item) => item.state === 'done').length,
             superseded: items.filter((item) => item.state === 'superseded').length,
             archived: items.filter((item) => item.state === 'archived').length,
@@ -311,8 +315,10 @@ export type SlotItems = {
   id: string;
   label: string;
   cap: number;
-  /** In rank order; those past `cap` are below the line. */
+  /** In rank order. */
   active: ModuleItem[];
+  /** The ids of the active items below the line (see `foldLine`). */
+  below_line: string[];
   /** Newest first, as are the next three. */
   done: ModuleItem[];
   superseded: ModuleItem[];
@@ -327,11 +333,13 @@ export function getModuleItems(db: DatabaseSync, projectId: string, module: Modu
   const itemsOf = itemsByList(rows);
   return MODULES[module].slots.map((slot) => {
     const items = itemsOf(module, slot.id);
+    const active = items.filter((item) => item.state === 'active');
     return {
       id: slot.id,
       label: slotLabel(slot, template),
       cap: slot.cap,
-      active: items.filter((item) => item.state === 'active'),
+      active,
+      below_line: foldLine(slot, active).below.map((item) => item.id),
       done: items.filter((item) => item.state === 'done'),
       superseded: items.filter((item) => item.state === 'superseded'),
       archived: items.filter((item) => item.state === 'archived'),

@@ -41,15 +41,18 @@ export type SlotDefinition = {
   label: string;
   /** The label in a template that never ends, where "done" does not apply: Goal's criteria read "Healthy when". */
   labelWhenOngoing?: string;
-  /** How many active items are shown. More may be stored: the rest sit below the line. */
+  /** How many active items are shown. More may be stored, and none is refused for the list being full: the rest sit below the line. */
   cap: number;
-  /** The cap is also the most active items that may exist (Path's outcomes, the one list where it is). */
-  isHardCap?: boolean;
   /**
    * The field that says how far an item is. Such items stay in place and only that field changes: they are never
    * marked done into history, which would say the same thing a second way.
    */
   statusField?: string;
+  /**
+   * The values of `statusField` that settle an item (done, dropped). A settled item keeps its place and is always
+   * shown, taking none of the `cap` places: those go to the items still open.
+   */
+  settled?: string[];
   /** One item's fields. Every key is always present in stored content; optional ones hold `null`. */
   fields: z.ZodObject;
   /** The field that names an item in one line: an AI's add is compared on it against live items and tombstones. */
@@ -71,6 +74,22 @@ export type ModuleDefinition = {
   /** Progress modules only: where the project stands, for its home line. `null` while there is nothing to say. */
   position?: (itemsOf: ItemsOf, now: Date, language: Language) => string | null;
 };
+
+export function isSettled(slot: SlotDefinition, content: Record<string, unknown>): boolean {
+  return slot.statusField !== undefined && slot.settled !== undefined && slot.settled.includes(String(content[slot.statusField]));
+}
+
+/** A list's active items, given in rank order, on either side of the fold line: `cap` counts the ones that are not settled. */
+export function foldLine<Item extends { content: Record<string, unknown> }>(slot: SlotDefinition, active: Item[]): { shown: Item[]; below: Item[] } {
+  const shown: Item[] = [];
+  const below: Item[] = [];
+  let open = 0;
+  for (const item of active) {
+    if (isSettled(slot, item.content) || ++open <= slot.cap) shown.push(item);
+    else below.push(item);
+  }
+  return { shown, below };
+}
 
 // A model's structured output cannot enforce lengths, so these limits are what the operations check.
 const SENTENCE_CHARS = 200;

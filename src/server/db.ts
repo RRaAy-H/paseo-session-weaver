@@ -752,19 +752,6 @@ CREATE TRIGGER index_turn_items_insert AFTER INSERT ON turn_items BEGIN INSERT I
      filled_at TEXT,
      PRIMARY KEY (project_id, module)
    );`,
-  // Reports as material for the modules (understand/module-route.ts). `report_project` is the project a `pm_report`
-  // named, when its hint was a live project's id or exact title; without it the report goes to the projects of the
-  // session it was filed under. `report_routes` is which reports a project's routing has read. The index holds all the
-  // search for unread reports needs, so it never reads the transcript chunks. `module_fills.pending` now also holds
-  // reports: {report}.
-  `ALTER TABLE chunks ADD COLUMN report_project TEXT;
-   CREATE INDEX chunks_reports ON chunks(report_project, session_key) WHERE kind = 'report';
-   CREATE TABLE report_routes (
-     project_id TEXT NOT NULL,
-     chunk_id INTEGER NOT NULL,
-     routed_at TEXT NOT NULL,
-     PRIMARY KEY (project_id, chunk_id)
-   );`,
 ];
 
 /** Opens (creating if needed) the central database in WAL mode and applies pending migrations. */
