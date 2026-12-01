@@ -36,7 +36,7 @@ export function registerBaseScreens(
     screen(SCREENS.record, 'Record', RecordScreen),
     ...registerSessionMap(client),
     client.addCommandCenterItem({
-      id: 'open-base', title: 'Open Task Manager (new)', context: 'global', icon: 'Columns3', onSelect: ({ openScreen }) => openScreen({ screenId: SCREENS.home }),
+      id: 'open-base', title: 'Open Task Manager', context: 'global', icon: 'Columns3', onSelect: ({ openScreen }) => openScreen({ screenId: SCREENS.home }),
     }),
   ];
 }
