@@ -730,6 +730,28 @@ CREATE TRIGGER index_turn_items_insert AFTER INSERT ON turn_items BEGIN INSERT I
      has_user=EXISTS (SELECT 1 FROM turn_items i JOIN source_events e ON e.id=i.latest_event WHERE i.session_key=turns.session_key AND i.n=turns.n AND e.kind='user')
    WHERE (session_key, n) IN (SELECT session_key, n FROM replayed_turns);
    DROP TABLE replayed_turns;`,
+  // Filling the modules (understand/module-fill.ts). `chapter_routes` is which version of a session chapter a project's
+  // routing has read (`signature`: closed, or open with its key moments), so a chapter is routed again only when it
+  // closes or gains a key moment. `module_fills.pending` is a JSON array of the chapters ({session_key, position})
+  // routed to a module and not yet filled in; `due_since` is set while there is work for it. `template_remark` is a
+  // model's note (JSON: template, reason, at) that the project now looks like another kind.
+  `ALTER TABLE projects ADD COLUMN template_remark TEXT;
+   CREATE TABLE chapter_routes (
+     project_id TEXT NOT NULL,
+     session_key TEXT NOT NULL,
+     position INTEGER NOT NULL,
+     signature TEXT NOT NULL,
+     routed_at TEXT NOT NULL,
+     PRIMARY KEY (project_id, session_key, position)
+   );
+   CREATE TABLE module_fills (
+     project_id TEXT NOT NULL,
+     module TEXT NOT NULL,
+     pending TEXT NOT NULL DEFAULT '[]',
+     due_since TEXT,
+     filled_at TEXT,
+     PRIMARY KEY (project_id, module)
+   );`,
 ];
 
 /** Opens (creating if needed) the central database in WAL mode and applies pending migrations. */

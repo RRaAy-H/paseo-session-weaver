@@ -6,8 +6,14 @@ export const MODULE_IDS = [
 ] as const;
 export type ModuleId = (typeof MODULE_IDS)[number];
 
-/** `done` and `superseded` items have left the active list and are kept as history. */
-export type ItemState = 'active' | 'done' | 'superseded';
+/**
+ * Everything but `active` has left the list and is kept as history: `done` was finished, `superseded` stopped holding,
+ * `archived` was set aside unfinished (what the old board carried over and nobody picked up).
+ */
+export type ItemState = 'active' | 'done' | 'superseded' | 'archived';
+
+/** The language of the sentences code writes (positions, the briefing). What they quote stays in the project's own. */
+export type Language = 'en' | 'zh';
 
 /** A stored item that is not deleted, as positions and reads see it. */
 export type ModuleItem<Content = Record<string, unknown>> = {
@@ -15,7 +21,7 @@ export type ModuleItem<Content = Record<string, unknown>> = {
   /** Its number within its list, in the order items were added; never reused, so `H2` keeps meaning the same item. */
   seq: number;
   state: ItemState;
-  /** When it left the active list: completion for `done`, the instant it held until for `superseded`. */
+  /** When it left the active list; for `superseded`, the instant it held until. */
   ended_at: string | null;
   content: Content;
   sources: string[];
@@ -25,7 +31,7 @@ export type ModuleItem<Content = Record<string, unknown>> = {
   created_at: string;
 };
 
-/** One project's items of a list: active ones in rank order, then done, then superseded. */
+/** One project's items of a list: active ones in rank order, then the history. */
 export type ItemsOf = (module: ModuleId, slot: string) => ModuleItem[];
 
 /** A list inside a module, such as Now and Next. */
@@ -33,8 +39,17 @@ export type SlotDefinition = {
   id: string;
   /** English, shown above the list. */
   label: string;
+  /** The label in a template that never ends, where "done" does not apply: Goal's criteria read "Healthy when". */
+  labelWhenOngoing?: string;
   /** How many active items are shown. More may be stored: the rest sit below the line. */
   cap: number;
+  /** The cap is also the most active items that may exist (Path's outcomes, the one list where it is). */
+  isHardCap?: boolean;
+  /**
+   * The field that says how far an item is. Such items stay in place and only that field changes: they are never
+   * marked done into history, which would say the same thing a second way.
+   */
+  statusField?: string;
   /** One item's fields. Every key is always present in stored content; optional ones hold `null`. */
   fields: z.ZodObject;
   /** The field that names an item in one line: an AI's add is compared on it against live items and tombstones. */
@@ -54,13 +69,24 @@ export type ModuleDefinition = {
   /** For the model that fills it, in Chinese: what belongs, what does not, and one example per list. */
   guidance: { belongs: string; excludes: string; example: Record<string, Array<Record<string, unknown>>> };
   /** Progress modules only: where the project stands, for its home line. `null` while there is nothing to say. */
-  position?: (itemsOf: ItemsOf, now: Date) => string | null;
+  position?: (itemsOf: ItemsOf, now: Date, language: Language) => string | null;
 };
 
 // A model's structured output cannot enforce lengths, so these limits are what the operations check.
 const SENTENCE_CHARS = 200;
 const PHRASE_CHARS = 60;
-const TITLE_WORDS = 8;
+const TITLE_CHARS = 80;
+/** A title holds eight words of Latin text or sixteen Chinese characters: a word counts as two characters. */
+export const TITLE_MAX_WORDS = 8;
+export const TITLE_MAX_CJK_CHARS = 16;
+
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+
+/** A title's length in Chinese characters: each CJK character is one, each other word two. */
+export function titleLength(title: string): number {
+  const words = title.replace(CJK, ' ').split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
+  return (title.match(CJK)?.length ?? 0) + words * (TITLE_MAX_CJK_CHARS / TITLE_MAX_WORDS);
+}
 
 /** Prose on one line: trimmed, not empty, at most `max` characters. */
 export function line(max: number): z.ZodString {
@@ -69,8 +95,7 @@ export function line(max: number): z.ZodString {
 
 export const sentence = line(SENTENCE_CHARS);
 export const phrase = line(PHRASE_CHARS);
-/** Words are counted by whitespace, which says nothing about Chinese, so the character limit is the one that binds there. */
-export const title = phrase.refine((text) => text.split(/\s+/).length <= TITLE_WORDS, `at most ${TITLE_WORDS} words`);
+export const title = line(TITLE_CHARS).refine((text) => titleLength(text) <= TITLE_MAX_CJK_CHARS, `at most ${TITLE_MAX_WORDS} words or ${TITLE_MAX_CJK_CHARS} CJK characters (a word counts as two characters)`);
 export const day = z.iso.date();
 export const instant = z.iso.datetime();
 export const itemId = z.string().min(1).max(PHRASE_CHARS);
@@ -80,14 +105,26 @@ export const Line = z.strictObject({ text: sentence.describe('一句话') });
 export type LineContent = z.infer<typeof Line>;
 
 const DAY_MS = 86_400_000;
-const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const WEEKDAYS: Record<Language, string[]> = {
+  en: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+  zh: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+};
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/** How long `ms` is, in the largest unit that fits: `40 分钟`, `2 小时`, `9 天`. */
-export function elapsed(ms: number): string {
+type TimeUnit = 'minute' | 'hour' | 'day';
+const ZH_UNITS: Record<TimeUnit, string> = { minute: '分钟', hour: '小时', day: '天' };
+
+/** `count` with its unit: `1 hour`, `9 days`; Chinese units do not inflect. */
+export function counted(count: number, unit: TimeUnit, language: Language): string {
+  return language === 'en' ? `${count} ${unit}${count === 1 ? '' : 's'}` : `${count} ${ZH_UNITS[unit]}`;
+}
+
+/** How long `ms` is, in the largest unit that fits: `40 minutes`, `2 hours`, `9 days`. */
+export function elapsed(ms: number, language: Language): string {
   const minutes = Math.floor(ms / 60_000);
-  if (minutes < 60) return `${minutes} 分钟`;
-  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} 小时`;
-  return `${Math.floor(ms / DAY_MS)} 天`;
+  if (minutes < 60) return counted(minutes, 'minute', language);
+  if (minutes < 48 * 60) return counted(Math.floor(minutes / 60), 'hour', language);
+  return counted(Math.floor(ms / DAY_MS), 'day', language);
 }
 
 /** Whole days from the reader's today to the calendar day `date`; negative when it has passed. */
@@ -96,10 +133,12 @@ export function daysUntil(date: string, now: Date): number {
   return Math.round((Date.parse(date) - today) / DAY_MS);
 }
 
-export function monthDay(date: string): string {
-  return `${Number(date.slice(5, 7))} 月 ${Number(date.slice(8, 10))} 日`;
+export function monthDay(date: string, language: Language): string {
+  const month = Number(date.slice(5, 7));
+  const dayOfMonth = Number(date.slice(8, 10));
+  return language === 'en' ? `${MONTHS[month - 1]} ${dayOfMonth}` : `${month} 月 ${dayOfMonth} 日`;
 }
 
-export function weekday(date: string): string {
-  return WEEKDAYS[new Date(date).getUTCDay()];
+export function weekday(date: string, language: Language): string {
+  return WEEKDAYS[language][new Date(date).getUTCDay()];
 }

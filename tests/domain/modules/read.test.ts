@@ -155,7 +155,7 @@ test('a home line carries health, position, the sentence, the next step, session
     template: 'build',
     area: '公司',
     health: 'moving',
-    position: '2 个成果完成 1 个，正在做 Importer handles big files',
+    position: '1 of 2 outcomes done, working on Importer handles big files',
     sentence: '导入已合并，在排查大文件超时。',
     next_step: '先补上回归测试。',
     sessions: { needs_input: 0, failed: 0, review: 0, running: 1, done: 0 },
@@ -242,29 +242,50 @@ test("a project's board lists its template's modules in order, each list with wh
   session('claude:wait0001', { status: 'blocked', project: p });
 
   const board = getProjectBoard(t.db, now, p)!;
-  expect(board.project).toEqual({ id: p, title: 'Importer', stage: 'idea', priority: 'P1', priority_locked: true, template: 'build', area: null });
-  expect(board).toMatchObject({ health: 'needs_you', position: '1 个成果完成 0 个，正在做 Importer ships', updated_at: NOW, sessions: { needs_input: 1 } });
+  expect(board.project).toEqual({ id: p, title: 'Importer', stage: 'idea', priority: 'P1', priority_locked: true, template: 'build', template_remark: null, area: null });
+  expect(board).toMatchObject({ health: 'needs_you', position: '0 of 1 outcomes done, working on Importer ships', updated_at: NOW, sessions: { needs_input: 1 } });
+  expect(getProjectBoard(t.db, now, p, 'zh')!.position).toBe('1 个成果完成 0 个，正在做 Importer ships');
   expect(board.modules.map((module) => [module.id, module.question])).toEqual([
     ['status', 'How is it going?'],
-    ['goal', 'What are we doing, why, and when is it done?'],
-    ['now_next', 'What is in progress, and what comes after?'],
     ['sessions', 'Which sessions are waiting for me, and which are running?'],
+    ['now_next', 'What is in progress, and what comes after?'],
     ['path', 'Which outcomes make it up, and how far is each?'],
     ['decisions', 'What was decided, and why?'],
+    ['goal', 'What are we doing, why, and when is it done?'],
   ]);
 
   const [nowList, nextList] = board.modules[2].slots;
-  expect(nowList).toMatchObject({ id: 'now', label: 'Now', cap: 3, below_line: 3, done: 1, superseded: 1 });
+  expect(nowList).toMatchObject({ id: 'now', label: 'Now', cap: 3, below_line: 3, done: 1, superseded: 1, archived: 0 });
   expect(nowList.shown.map((entry) => entry.content.text)).toEqual(['mine', 'c', 'd']);
   expect(nowList.shown[0]).toEqual({ id: mine, seq: 8, content: { text: 'mine' }, locks: ['text'], source_count: 2, created_by: 'user', created_at: NOW });
   expect(nowList.shown[1]).toMatchObject({ locks: [], source_count: 1, created_by: 'ai:curator' });
-  expect(nextList).toEqual({ id: 'next', label: 'Next', cap: 5, shown: [], below_line: 0, done: 0, superseded: 0 });
-  expect(board.modules[3].slots).toEqual([]);
+  expect(nextList).toEqual({ id: 'next', label: 'Next', cap: 5, shown: [], below_line: 0, done: 0, superseded: 0, archived: 0 });
+  expect(board.modules[1].slots).toEqual([]);
+});
+
+test("a project that never ends reads Healthy when where the others read Done when, over the same stored items", () => {
+  const p = project('Backups', { template: 'build' });
+  const id = add(p, 'goal', 'done_criteria', { text: '每晚备份成功并能恢复。' });
+  const criteria = () => getProjectBoard(t.db, now, p)!.modules.find((module) => module.id === 'goal')!.slots.find((slot) => slot.id === 'done_criteria')!;
+  expect(criteria()).toMatchObject({ label: 'Done when', shown: [{ id }] });
+  t.user('set_template', { project: p, template: 'operations' });
+  expect(criteria()).toMatchObject({ label: 'Healthy when', shown: [{ id }] });
+  expect(getModuleItems(t.db, p, 'goal').find((slot) => slot.id === 'done_criteria')!.label).toBe('Healthy when');
+});
+
+test("the board carries a model's remark that the project looks like another kind, until the project is that kind", () => {
+  const p = project('Backups', { template: 'build' });
+  expect(getProjectBoard(t.db, now, p)!.project.template_remark).toBeNull();
+  const remark = { template: 'operations', reason: '搭建已完成，现在只在维护。', at: NOW };
+  t.db.prepare('UPDATE projects SET template_remark = ? WHERE id = ?').run(JSON.stringify(remark), p);
+  expect(getProjectBoard(t.db, now, p)!.project.template_remark).toEqual(remark);
+  t.user('set_template', { project: p, template: 'operations' });
+  expect(getProjectBoard(t.db, now, p)!.project.template_remark).toBeNull();
 });
 
 test('a project with no template shows the four common modules; a missing project has no board', () => {
   const p = project('Idea');
-  expect(getProjectBoard(t.db, now, p)!.modules.map((module) => module.id)).toEqual(['status', 'goal', 'now_next', 'sessions']);
+  expect(getProjectBoard(t.db, now, p)!.modules.map((module) => module.id)).toEqual(['status', 'sessions', 'now_next', 'goal']);
   expect(getProjectBoard(t.db, now, p)).toMatchObject({ position: null, health: 'moving' });
   expect(getProjectBoard(t.db, now, 'p_missing')).toBeNull();
 });
@@ -316,14 +337,29 @@ test('the briefing ranks sessions that need you, then changed positions, then Fo
 
   const brief = briefing(t.db, now, {});
   expect(brief.items).toEqual([
-    { kind: 'needs_you', project_id: waitingP0, sentence: '「Importer」有 2 个会话在等你：1 个等输入、1 个失败，最久的等了 5 小时', at: ago(5) },
-    { kind: 'needs_you', project_id: waitingP2, sentence: '「Docs」的会话「title of claude:docs0001」在等你输入，已经 30 小时', at: ago(30) },
-    { kind: 'needs_you', project_id: null, sentence: '没有归入项目的会话「title of claude:free0001」在等你输入，已经 40 小时', at: ago(40) },
-    { kind: 'position_changed', project_id: changedP1, sentence: '「Exporter」现在是：1 个成果完成 0 个，正在做 Exporter ships', at: NOW },
-    { kind: 'quiet', project_id: quietP0, sentence: '「Search」已经 12 天没有动静', at: ago(24 * 12) },
-    { kind: 'quiet', project_id: quietP1, sentence: '「Billing」已经 10 天没有动静', at: ago(24 * 10) },
+    { kind: 'needs_you', project_id: waitingP0, sentence: 'Importer has 2 sessions waiting for you: 1 awaiting input, 1 failed; the longest has waited 5 hours.', at: ago(5) },
+    { kind: 'needs_you', project_id: waitingP2, sentence: 'The session "title of claude:docs0001" in Docs needs your input and has waited 30 hours.', at: ago(30) },
+    { kind: 'needs_you', project_id: null, sentence: 'The session "title of claude:free0001", in no project, needs your input and has waited 40 hours.', at: ago(40) },
+    { kind: 'position_changed', project_id: changedP1, sentence: 'Exporter is now at: 0 of 1 outcomes done, working on Exporter ships.', at: NOW },
+    { kind: 'quiet', project_id: quietP0, sentence: 'Search has been quiet for 12 days.', at: ago(24 * 12) },
+    { kind: 'quiet', project_id: quietP1, sentence: 'Billing has been quiet for 10 days.', at: ago(24 * 10) },
   ]);
   expect(brief.omitted).toBe(0);
+  expect(briefing(t.db, now, {}, 'zh').items.map((entry) => entry.sentence)).toEqual([
+    '「Importer」有 2 个会话在等你：1 个等输入、1 个失败，最久的等了 5 小时',
+    '「Docs」的会话「title of claude:docs0001」在等你输入，已经 30 小时',
+    '没有归入项目的会话「title of claude:free0001」在等你输入，已经 40 小时',
+    '「Exporter」现在是：1 个成果完成 0 个，正在做 Exporter ships',
+    '「Search」已经 12 天没有动静',
+    '「Billing」已经 10 天没有动静',
+  ]);
+});
+
+test('several sessions of no project that wait for you make one briefing sentence', () => {
+  session('claude:free0001', { status: 'blocked', changedHoursAgo: 4 });
+  session('claude:free0002', { status: 'blocked', changedHoursAgo: 2 });
+  expect(briefing(t.db, now, {}).items.map((entry) => entry.sentence)).toEqual(['Outside any project, 2 sessions are waiting for you: 2 awaiting input; the longest has waited 4 hours.']);
+  expect(briefing(t.db, now, {}, 'zh').items.map((entry) => entry.sentence)).toEqual(['没有归入项目的会话里有 2 个在等你：2 个等输入，最久的等了 4 小时']);
 });
 
 test('a position counts as changed only since the reader last visited, and says what it was', () => {
@@ -332,15 +368,15 @@ test('a position counts as changed only since the reader last visited, and says 
   add(p, 'path', 'outcomes', outcome('Importer ships'));
   const changed = (reader?: string) => briefing(t.db, now, { reader }).items.filter((entry) => entry.kind === 'position_changed');
 
-  expect(changed()).toMatchObject([{ sentence: '「Importer」现在是：2 个成果完成 0 个，正在做 Schema is agreed' }]);
+  expect(changed()).toMatchObject([{ sentence: 'Importer is now at: 0 of 2 outcomes done, working on Schema is agreed.' }]);
   const seen = briefing(t.db, now, {});
   markOverviewRead(t.db, 'local', now, seen.through_event_id);
   expect(changed()).toEqual([]);
 
   t.ai('edit_module_item', { project: p, id: first, content: { status: 'done' } });
-  t.ai('complete_module_item', { project: p, id: first });
-  expect(changed()).toMatchObject([{ project_id: p, sentence: '「Importer」从“2 个成果完成 0 个，正在做 Schema is agreed”变成了“2 个成果完成 1 个”' }]);
-  expect(changed('voice')).toMatchObject([{ sentence: '「Importer」现在是：2 个成果完成 1 个' }]);
+  expect(changed()).toMatchObject([{ project_id: p, sentence: 'Importer went from "0 of 2 outcomes done, working on Schema is agreed" to "1 of 2 outcomes done".' }]);
+  expect(changed('voice')).toMatchObject([{ sentence: 'Importer is now at: 1 of 2 outcomes done.' }]);
+  expect(briefing(t.db, now, {}, 'zh').items).toMatchObject([{ sentence: '「Importer」从“2 个成果完成 0 个，正在做 Schema is agreed”变成了“2 个成果完成 1 个”' }]);
 });
 
 test('an edit that leaves the position as it was is not news, and neither is a change the user undid', () => {
@@ -348,8 +384,8 @@ test('an edit that leaves the position as it was is not news, and neither is a c
   const first = add(p, 'path', 'outcomes', outcome('Schema is agreed', 'doing'));
   markOverviewRead(t.db, 'local', now);
   t.ai('edit_module_item', { project: p, id: first, content: { done_when: '双方签字。' } });
-  const done = t.ai('complete_module_item', { project: p, id: first });
-  t.user('revert_event', { event_id: done.event_id });
+  const done = t.ai('edit_module_item', { project: p, id: first, content: { status: 'done' } });
+  expect(t.user('revert_event', { event_id: done.event_id })).toMatchObject({ status: 'applied' });
   expect(briefing(t.db, now, {}).items).toEqual([]);
 });
 
@@ -360,7 +396,7 @@ test('a reader with no earlier visit hears only about the positions that changed
   t.setNow(NOW);
   expect(briefing(t.db, now, {}).items).toEqual([]);
   add(p, 'path', 'outcomes', outcome('Importer ships'));
-  expect(briefing(t.db, now, {}).items).toMatchObject([{ kind: 'position_changed', sentence: '「Importer」从“1 个成果完成 0 个，正在做 Schema is agreed”变成了“2 个成果完成 0 个，正在做 Schema is agreed”' }]);
+  expect(briefing(t.db, now, {}).items).toMatchObject([{ kind: 'position_changed', sentence: 'Importer went from "0 of 1 outcomes done, working on Schema is agreed" to "0 of 2 outcomes done, working on Schema is agreed".' }]);
 });
 
 test('the briefing keeps to its limit and says how many it left out', () => {
@@ -368,7 +404,7 @@ test('the briefing keeps to its limit and says how many it left out', () => {
   const brief = briefing(t.db, now, {});
   expect(brief.items).toHaveLength(BRIEFING_LIMIT);
   expect(brief.omitted).toBe(2);
-  expect(brief.items[0].sentence).toBe(`「Quiet ${BRIEFING_LIMIT + 2}」已经 ${10 + BRIEFING_LIMIT + 2} 天没有动静`);
+  expect(brief.items[0].sentence).toBe(`Quiet ${BRIEFING_LIMIT + 2} has been quiet for ${10 + BRIEFING_LIMIT + 2} days.`);
 });
 
 test('a closed project is in the briefing only when one of its sessions needs you', () => {

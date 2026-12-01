@@ -2,8 +2,9 @@ import { expect, test } from 'vitest';
 import { z } from 'zod';
 
 import { MODULE_IDS } from '../../../src/domain/modules/definition.ts';
-import type { ItemState, ItemsOf } from '../../../src/domain/modules/definition.ts';
-import { COMMON_MODULE_IDS, MODULES, positionOf, slotOf, TEMPLATE_IDS, TEMPLATES } from '../../../src/domain/modules/templates.ts';
+import type { ItemState, ItemsOf, Language } from '../../../src/domain/modules/definition.ts';
+import { MODULES, modulesOf, positionOf, slotLabel, slotOf, TEMPLATE_IDS, TEMPLATES } from '../../../src/domain/modules/templates.ts';
+import type { TemplateId } from '../../../src/domain/modules/templates.ts';
 import { NOW } from '../helpers.ts';
 
 const now = new Date(NOW); // a Thursday
@@ -33,28 +34,33 @@ test('there are twelve modules, each defined once under its own id', () => {
   for (const id of MODULE_IDS) expect(MODULES[id].id, id).toBe(id);
 });
 
-test('each of the six templates starts with the four common modules and has at most six', () => {
-  expect(TEMPLATE_IDS).toHaveLength(6);
-  expect(COMMON_MODULE_IDS).toEqual(['status', 'goal', 'now_next', 'sessions']);
-  for (const id of TEMPLATE_IDS) {
-    const { modules } = TEMPLATES[id];
-    expect(modules.slice(0, 4), id).toEqual(COMMON_MODULE_IDS);
-    expect(modules.length, id).toBeGreaterThan(4);
-    expect(modules.length, id).toBeLessThanOrEqual(6);
-    expect(new Set(modules).size, id).toBe(modules.length);
-  }
+test('every template is Status, Sessions, Now / Next, its progress modules, then Goal, and has at most six', () => {
+  expect(Object.fromEntries(TEMPLATE_IDS.map((id) => [id, TEMPLATES[id].modules]))).toEqual({
+    build: ['status', 'sessions', 'now_next', 'path', 'decisions', 'goal'],
+    research: ['status', 'sessions', 'now_next', 'hypotheses', 'experiments', 'goal'],
+    decision: ['status', 'sessions', 'now_next', 'options', 'goal'],
+    pipeline: ['status', 'sessions', 'now_next', 'pipeline', 'goal'],
+    operations: ['status', 'sessions', 'now_next', 'readiness', 'goal'],
+    recurring: ['status', 'sessions', 'now_next', 'cadence', 'goal'],
+  });
+  expect(modulesOf(null)).toEqual(['status', 'sessions', 'now_next', 'goal']);
 });
 
-test('the templates use the progress modules the design assigns them', () => {
-  const progress = Object.fromEntries(TEMPLATE_IDS.map((id) => [id, TEMPLATES[id].modules.slice(4)]));
-  expect(progress).toEqual({
-    build: ['path', 'decisions'],
-    research: ['hypotheses', 'experiments'],
-    decision: ['options'],
-    pipeline: ['pipeline'],
-    operations: ['readiness'],
-    recurring: ['cadence'],
-  });
+test("Goal's criteria are called Healthy when in a template that never ends, and Done when in the others", () => {
+  const criteria = slotOf('goal', 'done_criteria')!;
+  const label = (template: TemplateId | null): string => slotLabel(criteria, template);
+  expect(TEMPLATE_IDS.map((id) => [id, label(id)])).toEqual([
+    ['build', 'Done when'], ['research', 'Done when'], ['decision', 'Done when'], ['pipeline', 'Done when'],
+    ['operations', 'Healthy when'], ['recurring', 'Healthy when'],
+  ]);
+  expect(label(null)).toBe('Done when');
+  expect(slotLabel(slotOf('goal', 'objective')!, 'operations')).toBe('Goal');
+});
+
+test('the lists whose items carry their own status are Path, Hypotheses and Readiness checks; only Path has a hard cap', () => {
+  const withStatus = slots.filter(({ slot }) => slot.statusField !== undefined).map(({ module, slot }) => `${module}.${slot.id}:${slot.statusField}`);
+  expect(withStatus).toEqual(['path.outcomes:status', 'hypotheses.hypotheses:status', 'readiness.checks:passing']);
+  expect(slots.filter(({ slot }) => slot.isHardCap).map(({ module, slot }) => `${module}.${slot.id}`)).toEqual(['path.outcomes']);
 });
 
 test('Sessions stores nothing, and Status stores only its sentence', () => {
@@ -120,12 +126,14 @@ test('a sentence is one line of at most 200 characters, trimmed', () => {
   expect(fields.safeParse({ text: '   ' }).success).toBe(false);
 });
 
-test('an outcome title is at most eight words and sixty characters', () => {
+test('an outcome title is at most eight words, which is sixteen Chinese characters', () => {
   const { fields } = slotOf('path', 'outcomes')!;
   const outcome = { done_when: 'It imports.', status: 'planned' };
   expect(fields.safeParse({ ...outcome, title: 'one two three four five six seven eight' }).success).toBe(true);
   expect(fields.safeParse({ ...outcome, title: 'one two three four five six seven eight nine' }).success).toBe(false);
-  expect(fields.safeParse({ ...outcome, title: '字'.repeat(61) }).success).toBe(false);
+  expect(fields.safeParse({ ...outcome, title: '字'.repeat(16) }).success).toBe(true);
+  expect(fields.safeParse({ ...outcome, title: '字'.repeat(17) }).success).toBe(false);
+  expect(fields.safeParse({ ...outcome, title: '导入 handles 十万行 rows' }).success).toBe(true);
   expect(fields.safeParse({ ...outcome, title: 'Importer ships', status: 'blocked' }).success).toBe(false);
 });
 
@@ -157,25 +165,31 @@ test('every list schema can be handed to a model as JSON Schema', () => {
 
 // ---- positions ---------------------------------------------------------------------------------------------------
 
+/** A project's position in both languages: `[English, Chinese]`. */
+function positions(template: TemplateId | null, itemsOf: ItemsOf): Array<string | null> {
+  return (['en', 'zh'] as Language[]).map((language) => positionOf(template, itemsOf, now, language));
+}
+
 const outcome = (title: string, status: string): Record<string, unknown> => ({ title, done_when: 'x', status, depends_on: [] });
 
-test('Path counts the outcomes that are finished and names the one in progress', () => {
+test('Path counts the outcomes whose status is done and names the one in progress', () => {
   const itemsOf = project({
     'path/outcomes': [
       { content: outcome('Importer handles big files', 'doing') },
       { content: outcome('Errors are downloadable', 'planned') },
       { content: outcome('Schema is agreed', 'done') },
-      { content: outcome('Parser is written', 'planned'), state: 'done' },
-      { content: outcome('Sample data exists', 'done'), state: 'done' },
+      { content: outcome('Parser is written', 'done') },
+      { content: outcome('Sample data exists', 'done') },
       { content: outcome('Legacy format is read', 'dropped') },
       { content: outcome('Old plan', 'planned'), state: 'superseded' },
     ],
   });
-  expect(positionOf('build', itemsOf, now)).toBe('5 个成果完成 3 个，正在做 Importer handles big files');
+  expect(positions('build', itemsOf)).toEqual(['3 of 5 outcomes done, working on Importer handles big files', '5 个成果完成 3 个，正在做 Importer handles big files']);
 });
 
 test('Path without an outcome in progress says only the count', () => {
-  expect(positionOf('build', project({ 'path/outcomes': [{ content: outcome('A', 'planned') }, { content: outcome('B', 'done') }] }), now)).toBe('2 个成果完成 1 个');
+  const itemsOf = project({ 'path/outcomes': [{ content: outcome('A', 'planned') }, { content: outcome('B', 'done') }] });
+  expect(positions('build', itemsOf)).toEqual(['1 of 2 outcomes done', '2 个成果完成 1 个']);
 });
 
 const hypothesis = (status: string): Record<string, unknown> => ({ statement: 's', metric: 'accuracy', status, strongest_evidence: null });
@@ -187,12 +201,17 @@ test('Research names the first open hypothesis by its number and the best run ag
     'experiments/baseline': [{ content: run(71.2) }],
     'experiments/best': [{ content: run(73) }],
   });
-  expect(positionOf('research', itemsOf, now)).toBe('H2 未决，最好结果比基线 +1.8%');
+  expect(positions('research', itemsOf)).toEqual(['H2 open, best run +1.8% over baseline', 'H2 未决，最好结果比基线 +1.8%']);
 });
 
 test('Research shows a best run below the baseline as a loss, and a best run alone as its value', () => {
-  expect(positionOf('research', project({ 'experiments/baseline': [{ content: run(10, null) }], 'experiments/best': [{ content: run(9.7, null) }] }), now)).toBe('最好结果比基线 -0.3');
-  expect(positionOf('research', project({ 'hypotheses/hypotheses': [{ content: hypothesis('refuted'), seq: 4 }], 'experiments/best': [{ content: run(73) }] }), now)).toBe('H4 否定，最好结果 73%');
+  const worse = project({ 'experiments/baseline': [{ content: run(10, null) }], 'experiments/best': [{ content: run(9.7, null) }] });
+  expect(positions('research', worse)).toEqual(['best run -0.3 over baseline', '最好结果比基线 -0.3']);
+  const alone = project({ 'hypotheses/hypotheses': [{ content: hypothesis('refuted'), seq: 4 }], 'experiments/best': [{ content: run(73) }] });
+  expect(positions('research', alone)).toEqual(['H4 refuted, best run 73%', 'H4 否定，最好结果 73%']);
+  // A baseline in another metric or unit is no yardstick for the best run.
+  const apart = project({ 'experiments/baseline': [{ content: { ...run(6.1, '点'), metric: 'points over the index' } }], 'experiments/best': [{ content: run(22.1) }] });
+  expect(positions('research', apart)).toEqual(['best run 22.1%', '最好结果 22.1%']);
 });
 
 const option = (title: string): Record<string, unknown> => ({ title, pros: [], cons: [] });
@@ -202,9 +221,10 @@ test('Decision counts the open options and says when they are due', () => {
     'options/options': [{ content: option('Self-hosted queue'), id: 'mi_a' }, { content: option('Managed queue'), id: 'mi_b' }, { content: option('No queue'), id: 'mi_c' }],
     'options/deadline': [{ content: { due: '2026-12-05' } }],
   };
-  expect(positionOf('decision', project(lists), now)).toBe('3 个选项，未定，12 月 5 日到期');
-  expect(positionOf('decision', project({ 'options/options': lists['options/options'] }), now)).toBe('3 个选项，未定');
-  expect(positionOf('decision', project({ ...lists, 'options/choice': [{ content: { chosen: 'mi_b', reason: 'r' } }] }), now)).toBe('已定：Managed queue');
+  expect(positions('decision', project(lists))).toEqual(['3 options, undecided, due Dec 5', '3 个选项，未定，12 月 5 日到期']);
+  expect(positions('decision', project({ 'options/options': lists['options/options'] }))).toEqual(['3 options, undecided', '3 个选项，未定']);
+  const decided = project({ ...lists, 'options/choice': [{ content: { chosen: 'mi_b', reason: 'r' } }] });
+  expect(positions('decision', decided)).toEqual(['Decided: Managed queue', '已定：Managed queue']);
 });
 
 test('Pipeline sums the items in flight and reports the longest stall', () => {
@@ -214,34 +234,35 @@ test('Pipeline sums the items in flight and reports the longest stall', () => {
     { content: { name: 'Hired', count: 20, terminal: true } },
   ];
   const stuck = [{ content: { item: 'a', stage: 'Interview', since: '2026-10-25' } }, { content: { item: 'b', stage: 'Screening', since: '2026-10-20' } }];
-  expect(positionOf('pipeline', project({ 'pipeline/stages': stages, 'pipeline/stuck': stuck }), now)).toBe('12 条在途，最久的 9 天');
-  expect(positionOf('pipeline', project({ 'pipeline/stages': stages }), now)).toBe('12 条在途');
+  expect(positions('pipeline', project({ 'pipeline/stages': stages, 'pipeline/stuck': stuck }))).toEqual(['12 in flight, longest stuck 9 days', '12 条在途，最久的 9 天']);
+  expect(positions('pipeline', project({ 'pipeline/stages': stages }))).toEqual(['12 in flight', '12 条在途']);
 });
 
 test('Operations counts passing checks and dates them by the one verified longest ago', () => {
   const check = (passing: boolean, hoursAgo: number) => ({ content: { name: 'n', passing, verified_at: new Date(now.getTime() - hoursAgo * 3_600_000).toISOString() } });
   const checks = [check(false, 1), ...Array.from({ length: 8 }, () => check(true, 1)), check(true, 2)];
-  expect(positionOf('operations', project({ 'readiness/checks': checks }), now)).toBe('10 项通过 9 项，2 小时前验证');
+  expect(positions('operations', project({ 'readiness/checks': checks }))).toEqual(['9 of 10 checks passing, verified 2 hours ago', '10 项通过 9 项，2 小时前验证']);
+  expect(positionOf('operations', project({ 'readiness/checks': [check(true, 1)] }), now, 'en')).toBe('1 of 1 checks passing, verified 1 hour ago');
 });
 
 test('Recurring says when the next one is due and whether the last was on time', () => {
   const schedule = (nextDue: string) => [{ content: { period: '每周', next_due: nextDue } }];
   const delivered = (onTime: boolean) => [{ content: { delivered_on: '2026-10-23', on_time: onTime, note: null } }];
-  expect(positionOf('recurring', project({ 'cadence/schedule': schedule('2026-10-30'), 'cadence/last_delivery': delivered(true) }), now)).toBe('周五到期，上期按时');
-  expect(positionOf('recurring', project({ 'cadence/schedule': schedule('2026-10-29'), 'cadence/last_delivery': delivered(false) }), now)).toBe('今天到期，上期逾期');
-  expect(positionOf('recurring', project({ 'cadence/schedule': schedule('2026-10-26') }), now)).toBe('已逾期 3 天');
-  expect(positionOf('recurring', project({ 'cadence/schedule': schedule('2026-12-05') }), now)).toBe('12 月 5 日到期');
+  expect(positions('recurring', project({ 'cadence/schedule': schedule('2026-10-30'), 'cadence/last_delivery': delivered(true) }))).toEqual(['Due Friday, last one on time', '周五到期，上期按时']);
+  expect(positions('recurring', project({ 'cadence/schedule': schedule('2026-10-29'), 'cadence/last_delivery': delivered(false) }))).toEqual(['Due today, last one late', '今天到期，上期逾期']);
+  expect(positions('recurring', project({ 'cadence/schedule': schedule('2026-10-26') }))).toEqual(['3 days overdue', '已逾期 3 天']);
+  expect(positions('recurring', project({ 'cadence/schedule': schedule('2026-12-05') }))).toEqual(['Due Dec 5', '12 月 5 日到期']);
 });
 
 test('a project with nothing in its progress module, or with no template, has no position', () => {
-  for (const id of TEMPLATE_IDS) expect(positionOf(id, project({}), now), id).toBeNull();
-  expect(positionOf(null, project({ 'path/outcomes': [{ content: outcome('A', 'doing') }] }), now)).toBeNull();
+  for (const id of TEMPLATE_IDS) expect(positions(id, project({})), id).toEqual([null, null]);
+  expect(positions(null, project({ 'path/outcomes': [{ content: outcome('A', 'doing') }] }))).toEqual([null, null]);
 });
 
-test('items that left the active list do not count in a position that reads the current state', () => {
+test('items that left the active list do not count in a position', () => {
   const itemsOf = project({
     'pipeline/stages': [{ content: { name: 'Screening', count: 5, terminal: false } }, { content: { name: 'Old stage', count: 9, terminal: false }, state: 'superseded' }],
-    'pipeline/stuck': [{ content: { item: 'a', stage: 'Screening', since: '2026-10-01' }, state: 'done' }],
+    'pipeline/stuck': [{ content: { item: 'a', stage: 'Screening', since: '2026-10-01' }, state: 'done' }, { content: { item: 'b', stage: 'Screening', since: '2026-09-01' }, state: 'archived' }],
   });
-  expect(positionOf('pipeline', itemsOf, now)).toBe('5 条在途');
+  expect(positions('pipeline', itemsOf)).toEqual(['5 in flight', '5 条在途']);
 });

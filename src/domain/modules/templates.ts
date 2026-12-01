@@ -1,5 +1,5 @@
 import { COMMON_MODULES } from './common.ts';
-import type { ItemsOf, ModuleDefinition, ModuleId, SlotDefinition } from './definition.ts';
+import type { ItemsOf, Language, ModuleDefinition, ModuleId, SlotDefinition } from './definition.ts';
 import { PROGRESS_MODULES } from './progress.ts';
 
 export const MODULES = Object.fromEntries([...COMMON_MODULES, ...PROGRESS_MODULES].map((module) => [module.id, module])) as Record<ModuleId, ModuleDefinition>;
@@ -17,28 +17,37 @@ export type TemplateDefinition = {
   modules: ModuleId[];
 };
 
-/** A project that has no template yet shows these, which every template starts with. */
-export const COMMON_MODULE_IDS: ModuleId[] = COMMON_MODULES.map((module) => module.id);
+/** The page order: how it is going and who waits first, the work in the middle, the goal (which rarely changes) last. */
+function page(...progress: ModuleId[]): ModuleId[] {
+  return ['status', 'sessions', 'now_next', ...progress, 'goal'];
+}
 
 export const TEMPLATES: Record<TemplateId, TemplateDefinition> = {
-  build: { id: 'build', label: 'Build', ends: true, modules: [...COMMON_MODULE_IDS, 'path', 'decisions'] },
-  research: { id: 'research', label: 'Research', ends: true, modules: [...COMMON_MODULE_IDS, 'hypotheses', 'experiments'] },
-  decision: { id: 'decision', label: 'Decision', ends: true, modules: [...COMMON_MODULE_IDS, 'options'] },
-  pipeline: { id: 'pipeline', label: 'Pipeline', ends: true, modules: [...COMMON_MODULE_IDS, 'pipeline'] },
-  operations: { id: 'operations', label: 'Operations', ends: false, modules: [...COMMON_MODULE_IDS, 'readiness'] },
-  recurring: { id: 'recurring', label: 'Recurring', ends: false, modules: [...COMMON_MODULE_IDS, 'cadence'] },
+  build: { id: 'build', label: 'Build', ends: true, modules: page('path', 'decisions') },
+  research: { id: 'research', label: 'Research', ends: true, modules: page('hypotheses', 'experiments') },
+  decision: { id: 'decision', label: 'Decision', ends: true, modules: page('options') },
+  pipeline: { id: 'pipeline', label: 'Pipeline', ends: true, modules: page('pipeline') },
+  operations: { id: 'operations', label: 'Operations', ends: false, modules: page('readiness') },
+  recurring: { id: 'recurring', label: 'Recurring', ends: false, modules: page('cadence') },
 };
 
+/** A project that has no template yet shows the four modules every template has. */
 export function modulesOf(template: TemplateId | null): ModuleId[] {
-  return template === null ? COMMON_MODULE_IDS : TEMPLATES[template].modules;
+  return template === null ? page() : TEMPLATES[template].modules;
 }
 
 export function slotOf(module: ModuleId, slot: string): SlotDefinition | undefined {
   return MODULES[module].slots.find((candidate) => candidate.id === slot);
 }
 
+/** What a list is called in a project of this template. */
+export function slotLabel(slot: SlotDefinition, template: TemplateId | null): string {
+  const isOngoing = template !== null && !TEMPLATES[template].ends;
+  return isOngoing && slot.labelWhenOngoing !== undefined ? slot.labelWhenOngoing : slot.label;
+}
+
 /** Where a project stands: the position of the first module of its template that has one. */
-export function positionOf(template: TemplateId | null, itemsOf: ItemsOf, now: Date): string | null {
+export function positionOf(template: TemplateId | null, itemsOf: ItemsOf, now: Date, language: Language): string | null {
   const module = modulesOf(template).map((id) => MODULES[id]).find((candidate) => candidate.position !== undefined);
-  return module?.position ? module.position(itemsOf, now) : null;
+  return module?.position ? module.position(itemsOf, now, language) : null;
 }

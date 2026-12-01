@@ -67,6 +67,10 @@ function slotOnBoard(p: string, module: ModuleId, slot: string) {
   return getProjectBoard(t.db, new Date(NOW), p)!.modules.find((m) => m.id === module)!.slots.find((s) => s.id === slot)!;
 }
 
+function revert(r: Result): void {
+  expect(t.user('revert_event', { event_id: r.event_id })).toMatchObject({ status: 'applied' });
+}
+
 /** A session `claude:abcd1234` with turn `n` that ended at `endedAt`; its address is `s:abcd1234#n`. */
 function addTurn(n: number, endedAt: string): void {
   t.db.prepare("INSERT OR IGNORE INTO sessions (key, agent_kind, machine, ignored, first_seen, last_seen) VALUES ('claude:abcd1234', 'claude', 'laptop', 0, ?, ?)").run(NOW, NOW);
@@ -289,6 +293,109 @@ test('a superseded item keeps what it said and until when', () => {
   expect(was).toMatchObject({ id, ended_at: '2026-10-20T00:00:00.000Z', content: { decision: '导入在请求里同步执行。' } });
 });
 
+test('items that carry their own status stay in place: marking one done is refused, changing the status is the way', () => {
+  const p = project('build');
+  const shipped = outcome(p, 'ai', 'Importer ships').id;
+  for (const by of ['user', 'ai'] as const) {
+    const r = t[by]('complete_module_item', { project: p, id: shipped });
+    expect(r).toMatchObject({ status: 'rejected', code: 'invalid' });
+    expect(r.message).toContain('change status');
+  }
+  expect(t.ai('edit_module_item', { project: p, id: shipped, content: { status: 'done' } })).toMatchObject({ status: 'applied' });
+  expect(item(shipped)).toMatchObject({ state: 'active', ended_at: null });
+  expect(slotOnBoard(p, 'path', 'outcomes')).toMatchObject({ shown: [{ id: shipped, content: { status: 'done' } }], done: 0 });
+  // Replacing an outcome by another is not finishing it, so that still moves it to history.
+  expect(t.ai('supersede_module_item', { project: p, id: shipped })).toMatchObject({ status: 'applied' });
+
+  const research = project('research');
+  const claim = t.ai('add_module_item', { project: research, module: 'hypotheses', slot: 'hypotheses', content: { statement: '批大小加倍不降准确率。', metric: '验证集准确率', status: 'open' } }).id;
+  expect(t.ai('complete_module_item', { project: research, id: claim })).toMatchObject({ status: 'rejected', code: 'invalid' });
+
+  const operations = project('operations');
+  const check = t.ai('add_module_item', { project: operations, module: 'readiness', slot: 'checks', content: { name: '每晚备份成功', passing: true, verified_at: NOW } }).id;
+  const refused = t.ai('complete_module_item', { project: operations, id: check });
+  expect(refused).toMatchObject({ status: 'rejected', code: 'invalid' });
+  expect(refused.message).toContain('change passing');
+});
+
+test('lists without a status of their own finish an item by moving it to history', () => {
+  const build = project('build');
+  const decided = t.ai('add_module_item', { project: build, module: 'decisions', slot: 'decisions', content: { decision: '导入走后台队列。', reason: '大文件会超时。', decided_on: '2026-10-20' } }).id;
+  const recurring = project('recurring');
+  const todo = t.ai('add_module_item', { project: recurring, module: 'cadence', slot: 'checklist', content: { text: '汇总本周进展。' } }).id;
+  const pipeline = project('pipeline');
+  const stuck = t.ai('add_module_item', { project: pipeline, module: 'pipeline', slot: 'stuck', content: { item: '第三位候选人没约上。', stage: '技术面', since: '2026-10-20' } }).id;
+  for (const [p, id] of [[build, userAdds(build, '排查超时')], [build, decided], [recurring, todo], [pipeline, stuck]]) {
+    expect(t.ai('complete_module_item', { project: p, id })).toMatchObject({ status: 'applied' });
+    expect(item(id).state).toBe('done');
+  }
+});
+
+test('Path holds at most seven outcomes: an eighth is refused for everyone until the user deletes or merges one', () => {
+  const p = project('build');
+  const ids = Array.from({ length: 7 }, (_, n) => outcome(p, 'ai', `Outcome ${n + 1} ships`).id);
+  for (const by of ['user', 'ai'] as const) {
+    const r = outcome(p, by, 'One more ships');
+    expect(r).toMatchObject({ status: 'rejected', code: 'not_allowed' });
+    expect(r.message).toContain('the user must delete or merge one first');
+  }
+  expect(order(p, 'path', 'outcomes')).toHaveLength(7);
+
+  t.user('delete_module_item', { project: p, id: ids[6] });
+  const eighth = outcome(p, 'ai', 'One more ships');
+  expect(eighth).toMatchObject({ status: 'applied' });
+  expect(t.user('restore_module_item', { project: p, id: ids[6] })).toMatchObject({ status: 'rejected', code: 'not_allowed' });
+  // A done outcome still exists, so it still counts; a superseded one made room.
+  t.ai('edit_module_item', { project: p, id: ids[0], content: { status: 'done' } });
+  expect(outcome(p, 'user', 'Yet another ships')).toMatchObject({ status: 'rejected', code: 'not_allowed' });
+  t.user('supersede_module_item', { project: p, id: ids[1] });
+  expect(outcome(p, 'user', 'Yet another ships')).toMatchObject({ status: 'applied' });
+});
+
+test('no other list has a hard cap', () => {
+  const p = project('build');
+  for (let n = 1; n <= 12; n++) aiAdds(p, `step ${n}`, { slot: 'next' });
+  expect(order(p, 'now_next', 'next')).toHaveLength(12);
+});
+
+test('a list of one that already holds an item takes no second one from an AI, which is told to edit it; the user may replace it', () => {
+  const p = project('build');
+  const where = { module: 'status' as const, slot: 'sentence' };
+  const first = aiAdds(p, '导入已合并。', where);
+  const again = t.ai('add_module_item', addArgs(p, '在排查大文件超时。', where));
+  expect(again).toMatchObject({ status: 'rejected', code: 'conflict' });
+  expect(again.message).toContain(`edit ${first}`);
+  expect(t.ai('edit_module_item', { project: p, id: first, content: { text: '在排查大文件超时。' } })).toMatchObject({ status: 'applied' });
+
+  const replacement = t.user('add_module_item', addArgs(p, '排查完了，等评审。', { ...where, rank: 0 }));
+  expect(replacement).toMatchObject({ status: 'applied' });
+  expect(slotOnBoard(p, 'status', 'sentence')).toMatchObject({ shown: [{ id: replacement.id }], below_line: 1 });
+
+  t.user('delete_module_item', { project: p, id: first });
+  t.user('complete_module_item', { project: p, id: replacement.id });
+  expect(t.ai('add_module_item', addArgs(p, '评审通过。', where))).toMatchObject({ status: 'applied' });
+});
+
+test('an item can be filed straight into history as archived, and the user restores it to the end of its list', () => {
+  const p = project('build');
+  aiAdds(p, 'a', { slot: 'next' });
+  const old = t.ai('add_module_item', { ...(addArgs(p, '旧看板留下的任务', { slot: 'next' }) as object), archived: true });
+  expect(old).toMatchObject({ status: 'applied' });
+  expect(item(old.id)).toMatchObject({ state: 'archived', ended_at: NOW });
+  expect(order(p, 'now_next', 'next')).toEqual(['a']);
+  expect(slotOnBoard(p, 'now_next', 'next')).toMatchObject({ archived: 1, done: 0, below_line: 0 });
+  expect(getModuleItems(t.db, p, 'now_next')[1].archived.map((entry) => entry.id)).toEqual([old.id]);
+  expect(t.ai('complete_module_item', { project: p, id: old.id })).toMatchObject({ status: 'rejected', code: 'invalid' });
+
+  expect(t.ai('restore_module_item', { project: p, id: old.id })).toMatchObject({ status: 'rejected', code: 'user_only' });
+  const restored = t.user('restore_module_item', { project: p, id: old.id });
+  expect(restored).toMatchObject({ status: 'applied' });
+  expect(item(old.id)).toMatchObject({ state: 'active', ended_at: null });
+  expect(order(p, 'now_next', 'next')).toEqual(['a', '旧看板留下的任务']);
+  revert(restored);
+  expect(item(old.id)).toMatchObject({ state: 'archived', ended_at: NOW });
+});
+
 // ---- what only the user may do -----------------------------------------------------------------------------------
 
 test('an AI may never delete, clear below the line, restore, or file a project under an area', () => {
@@ -328,6 +435,27 @@ test('a deleted item may come back on a new fact: a source from a conversation a
   expect(again).toMatchObject({ status: 'applied' });
   expect(again.id).not.toBe(id);
   expect(item(id).deleted_at).toBe(NOW);
+});
+
+test('a chapter is a source: one whose last turn is after the deletion is a new fact, an older one is not', () => {
+  const p = project();
+  const id = aiAdds(p, 'Ship the importer');
+  addTurn(1, EARLIER);
+  addTurn(2, LATER);
+  const chapter = t.db.prepare(
+    `INSERT INTO session_chapters (session_key, position, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
+     VALUES ('claude:abcd1234', ?, 't', '{}', '{}', '[]', ?, ?, ?, ?)`,
+  );
+  chapter.run(1, 1, 1, 1, NOW);
+  chapter.run(2, 2, 2, 0, NOW);
+  t.user('delete_module_item', { project: p, id });
+
+  expect(t.ai('add_module_item', addArgs(p, 'Ship the importer', {}), { evidence: ['s:abcd1234#c1'] })).toMatchObject({ status: 'rejected', code: 'vetoed' });
+  expect(t.ai('add_module_item', addArgs(p, 'Ship the importer', {}), { evidence: ['s:abcd1234#c9'] })).toMatchObject({ status: 'rejected', code: 'vetoed' });
+  const again = t.ai('add_module_item', addArgs(p, 'Ship the importer', {}), { evidence: ['s:abcd1234#c2'] });
+  expect(again).toMatchObject({ status: 'applied' });
+  expect(sources(again.id)).toEqual(['s:abcd1234#c2']);
+  expect(t.ai('add_module_item', addArgs(p, 'Something else', {}), { evidence: ['s:abcd1234#chapter2'] })).toMatchObject({ status: 'rejected', code: 'missing_evidence' });
 });
 
 test('the user may add again what they deleted', () => {
@@ -420,10 +548,10 @@ test('switching the template keeps the old modules stored, and switching back sh
   const shipped = outcome(p, 'ai', 'Importer ships').id;
   aiAdds(p, '排查大文件超时');
   const modules = (): string[] => getProjectBoard(t.db, new Date(NOW), p)!.modules.map((module) => module.id);
-  expect(modules()).toEqual(['status', 'goal', 'now_next', 'sessions', 'path', 'decisions']);
+  expect(modules()).toEqual(['status', 'sessions', 'now_next', 'path', 'decisions', 'goal']);
 
   expect(t.user('set_template', { project: p, template: 'operations' })).toMatchObject({ status: 'applied' });
-  expect(modules()).toEqual(['status', 'goal', 'now_next', 'sessions', 'readiness']);
+  expect(modules()).toEqual(['status', 'sessions', 'now_next', 'readiness', 'goal']);
   expect(order(p)).toEqual(['排查大文件超时']);
   expect(item(shipped)).toMatchObject({ state: 'active', deleted_at: null });
   expect(order(p, 'path', 'outcomes')).toEqual(['Importer ships']);
@@ -471,9 +599,6 @@ test('a model sets the priority of a project until the user does, which locks it
 
 // ---- undoing each operation --------------------------------------------------------------------------------------
 
-function revert(r: Result): void {
-  expect(t.user('revert_event', { event_id: r.event_id })).toMatchObject({ status: 'applied' });
-}
 
 test("undoing an AI's add deletes the item for good: the AI may not add it again", () => {
   const p = project();

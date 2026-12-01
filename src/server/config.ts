@@ -49,6 +49,11 @@ export const ServerConfig = z
          * and cited evidence to TypeSafe). Without it, the curator's model decides them.
          */
         jevKeyFile: z.string().min(1).optional(),
+        /**
+         * Keep the project modules up to date from session chapters (templates, routing, filling). Off until the
+         * projects have been migrated to modules: turned on before that, it would hand out templates on its own.
+         */
+        fillModules: z.boolean().optional(),
       })
       .optional(),
   })
@@ -89,7 +94,7 @@ export type ServerConfig = z.infer<typeof ServerConfig>;
 export const DEFAULT_DIGEST_MODEL = 'claude-haiku-5-5';
 export const DEFAULT_CURATE_MODEL = 'claude-sonnet-5-5';
 
-export type UnderstandingSettings = { enabled: boolean; digestModel: string; curateModel: string; oauthTokenFile?: string };
+export type UnderstandingSettings = { enabled: boolean; digestModel: string; curateModel: string; oauthTokenFile?: string; fillModules: boolean };
 
 /** The `understanding` block with its defaults filled in: enabled, Haiku digests, Sonnet curation. */
 export function understandingSettings(config: ServerConfig): UnderstandingSettings {
@@ -99,6 +104,7 @@ export function understandingSettings(config: ServerConfig): UnderstandingSettin
     digestModel: u.digestModel ?? DEFAULT_DIGEST_MODEL,
     curateModel: u.curateModel ?? DEFAULT_CURATE_MODEL,
     oauthTokenFile: u.oauthTokenFile,
+    fillModules: u.fillModules ?? false,
   };
 }
 

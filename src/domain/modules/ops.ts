@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 
 import { z } from 'zod';
 
-import { ContextAddressError } from '../../context/address.ts';
+import { ContextAddressError, parseChapterAddress } from '../../context/address.ts';
 import { resolveSession } from '../../context/read.ts';
 import { addItemLocks, addLocks, readLocks, readRow } from '../changes.ts';
 import type { Row } from '../changes.ts';
@@ -97,19 +97,26 @@ function checkReferences(ctx: OpContext, list: List, slot: SlotDefinition, conte
   }
 }
 
-/** When the conversation a source points at happened; `null` for a source that is not a turn, chunk or digest we hold. */
+/**
+ * When the conversation a source points at happened; `null` for a source that is not a turn, chapter, chunk or digest
+ * we hold. A chapter counts by its last turn: one still being written is as new as what was last said in it.
+ */
 function sourceTime(db: DatabaseSync, source: string): number | null {
   const turn = /^s:([^\s#]+)#([1-9]\d*)$/.exec(source);
+  const chapter = parseChapterAddress(source);
   let row: { at: string | null } | undefined;
-  if (turn) {
+  if (turn || chapter) {
     let key: string;
     try {
-      key = resolveSession(db, turn[1]).key;
+      key = resolveSession(db, turn ? turn[1] : chapter!.session).key;
     } catch (error) {
       if (error instanceof ContextAddressError) return null;
       throw error;
     }
-    row = db.prepare('SELECT coalesce(ts_end, ts_start) AS at FROM turns WHERE session_key = ? AND n = ?').get(key, Number(turn[2])) as typeof row;
+    const at = 'SELECT coalesce(ts_end, ts_start) AS at FROM turns WHERE session_key = ?1 AND n = ';
+    row = (turn
+      ? db.prepare(`${at}?2`).get(key, Number(turn[2]))
+      : db.prepare(`${at}(SELECT turn_end FROM session_chapters WHERE session_key = ?1 AND position = ?2)`).get(key, chapter!.chapter)) as typeof row;
   } else {
     const stored = /^(chunk|digest):([1-9]\d*)/.exec(source);
     if (!stored) return null;
@@ -142,6 +149,13 @@ function refuseRepeat(ctx: OpContext, list: List, slot: SlotDefinition, content:
   }
 }
 
+/** The one hard limit: a list whose cap also bounds how many active items exist (Path's outcomes) takes no more when full. */
+function checkRoom(list: List, slot: SlotDefinition, held: number): void {
+  if (slot.isHardCap && held >= slot.cap) {
+    throw new OpRejected('not_allowed', `${list.module}.${slot.id} holds at most ${slot.cap} items and has ${held}: the user must delete or merge one first`);
+  }
+}
+
 function addItem(ctx: OpContext, args: OpArgs<'add_module_item'>): { id: string } {
   const project = loadProject(ctx, args.project);
   // Items of a module outside the template would be stored but never shown.
@@ -153,17 +167,25 @@ function addItem(ctx: OpContext, args: OpArgs<'add_module_item'>): { id: string 
   const content = parseContent(slot, args.content);
   checkSources(ctx.evidence);
   checkReferences(ctx, list, slot, content, null);
-  if (ctx.ai) refuseRepeat(ctx, list, slot, content);
 
   const active = activeItems(ctx, list);
-  const at = Math.min(args.rank ?? active.length, active.length);
-  const above = active[at - 1]?.rank;
-  const below = active[at]?.rank;
-  let rank = above === undefined ? (below === undefined ? 0 : below - 1) : below === undefined ? above + 1 : (above + below) / 2;
-  if (rank === above || rank === below) {
-    // Halving the same gap again and again runs out of precision: renumber the list, leaving place `at` free.
-    active.forEach((item, index) => ctx.changes.update('module_items', item.id, { rank: index < at ? index : index + 1 }));
-    rank = at;
+  let rank = 0;
+  if (!args.archived) {
+    checkRoom(list, slot, active.length);
+    // A list of one holds a single statement that changes over time: a second one would only push the first out of sight.
+    if (ctx.ai && slot.cap === 1 && active.length > 0) {
+      throw new OpRejected('conflict', `${list.module}.${slot.id} holds one item and has it: edit ${active[0].id} instead of adding another`);
+    }
+    if (ctx.ai) refuseRepeat(ctx, list, slot, content);
+    const at = Math.min(args.rank ?? active.length, active.length);
+    const above = active[at - 1]?.rank;
+    const below = active[at]?.rank;
+    rank = above === undefined ? (below === undefined ? 0 : below - 1) : below === undefined ? above + 1 : (above + below) / 2;
+    if (rank === above || rank === below) {
+      // Halving the same gap again and again runs out of precision: renumber the list, leaving place `at` free.
+      active.forEach((item, index) => ctx.changes.update('module_items', item.id, { rank: index < at ? index : index + 1 }));
+      rank = at;
+    }
   }
 
   const id = ctx.deps.newId('mi');
@@ -178,7 +200,8 @@ function addItem(ctx: OpContext, args: OpArgs<'add_module_item'>): { id: string 
     seq: last + 1,
     rank,
     content: JSON.stringify(content),
-    state: 'active',
+    state: args.archived ? 'archived' : 'active',
+    ended_at: args.archived ? ctx.occurredAt : null,
     sources: JSON.stringify([...new Set(ctx.evidence)]),
     // The fields a user gave are theirs; an AI's item starts unlocked.
     locks: ctx.ai ? '[]' : addItemLocks({}, Object.keys(args.content)),
@@ -242,6 +265,10 @@ function endItem(ctx: OpContext, args: { project: string; id: string }, state: '
   const row = loadItem(ctx, args.project, args.id);
   if (row.state === state) return;
   if (row.state !== 'active') throw new OpRejected('invalid', `item ${args.id} is already ${String(row.state)}`);
+  const slot = loadSlot(row.module as ModuleId, String(row.slot));
+  if (state === 'done' && slot.statusField !== undefined) {
+    throw new OpRejected('invalid', `items of ${String(row.module)}.${slot.id} stay in place: change ${slot.statusField} instead of marking one done`);
+  }
   // The lock is set when the user undoes an AI's earlier attempt: what was known then may not end the item again.
   if (ctx.ai && readLocks(row).includes('state')) {
     throw new OpRejected('not_allowed', `the user put item ${args.id} back in the active list; an AI may not take it out again`);
@@ -267,7 +294,13 @@ function restoreItem(ctx: OpContext, args: OpArgs<'restore_module_item'>): void 
   loadProject(ctx, args.project);
   const row = readRow(ctx.db, 'module_items', args.id);
   if (!row || row.project_id !== args.project) throw new OpRejected('not_found', `item ${args.id} not found in project ${args.project}`);
-  ctx.changes.update('module_items', args.id, { deleted_at: null, vetoed: 0 });
+  const list: List = { project: args.project, module: row.module as ModuleId, slot: String(row.slot) };
+  const active = activeItems(ctx, list);
+  // A deleted item comes back as it was; an archived one comes back into the list, at its end.
+  const isDeleted = row.deleted_at !== null;
+  if (isDeleted ? row.state === 'active' : row.state === 'archived') checkRoom(list, loadSlot(list.module, list.slot), active.length);
+  if (isDeleted) ctx.changes.update('module_items', args.id, { deleted_at: null, vetoed: 0 });
+  else if (row.state === 'archived') ctx.changes.update('module_items', args.id, { state: 'active', ended_at: null, rank: (active.at(-1)?.rank ?? -1) + 1 });
 }
 
 function setTemplate(ctx: OpContext, args: OpArgs<'set_template'>): void {

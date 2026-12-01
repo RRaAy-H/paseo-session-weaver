@@ -22,3 +22,16 @@ export function formatAddress(address: Address): string {
   if (address.kind === 'turn') return session + '#' + address.turn;
   return session + '#' + address.turn + '.' + address.item;
 }
+
+/**
+ * A chapter of a session's map: `s:<short>#c<position>`. It is not an `Address`: everything that reads one expects a
+ * turn after `#`, and a chapter is opened as a session map, not as a turn.
+ */
+export function chapterAddress(session: string, position: number): string {
+  return `s:${session}#c${position}`;
+}
+
+export function parseChapterAddress(text: string): { session: string; chapter: number } | null {
+  const parts = /^s:([^\s#]+)#c([1-9]\d*)$/.exec(text);
+  return parts ? { session: parts[1], chapter: Number(parts[2]) } : null;
+}

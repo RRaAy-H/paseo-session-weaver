@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { ModuleId } from '../domain/modules/definition.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import type { SessionRow } from '../server/sessions-repo.ts';
 import { sessionEffectiveStatus } from '../server/sources-repo.ts';
@@ -12,6 +13,8 @@ import { pickProjectReview, reviewDigestDependency, reviewFailure, runProjectRev
 import type { ProjectReview } from './project-review.ts';
 import { markStageReviewed, pickRestageBatch, runRestage } from './restage.ts';
 import { llmDecider, pickTriage, runTriage } from './decider.ts';
+import { pickFills, runModuleFill } from './module-fill.ts';
+import { pickRoutingProjects, pickTemplateProjects, runChapterRouting, runTemplatePick } from './module-route.ts';
 import type { Decider } from './decider.ts';
 import type { SchedulerStatus } from './status.ts';
 
@@ -42,7 +45,7 @@ export const SESSION_COOLDOWN_MS = 3600000;
 /** Cooldowns the same window may cause at its full size; after that each further one halves the session's window. */
 export const STALL_GRACE_CYCLES = 2;
 
-export type TickResult = 'curated' | 'digested' | 'mapped' | 'restaged' | 'skipped' | 'idle' | 'paused' | 'busy';
+export type TickResult = 'curated' | 'digested' | 'mapped' | 'filled' | 'restaged' | 'skipped' | 'idle' | 'paused' | 'busy';
 
 const PAUSE_LABELS: Record<string, string> = {
   rate_limit: '限流（429）',
@@ -83,8 +86,11 @@ type Work =
   | { kind: 'curate'; ids: number[]; now: number }
   | { kind: 'digest'; window: DigestWindow; now: number }
   | { kind: 'map'; key: string }
+  | { kind: 'module'; job: ModuleJob; now: number }
   | { kind: 'restage'; ids: string[]; now: number }
   | { kind: 'review'; job: ProjectReview; now: number };
+/** One step of keeping a project's modules up to date; `key` is what its failures and cooldown are counted under. */
+type ModuleJob = { key: string; project: string } & ({ step: 'template' } | { step: 'route' } | { step: 'fill'; module: ModuleId });
 /**
  * A session whose window keeps failing: the window's first chunk, how many cooldowns it has caused, and the cap its
  * windows are cut to once those pass `STALL_GRACE_CYCLES` (unset until then).
@@ -100,9 +106,10 @@ type SyncMarks = { chunk: number };
 
 /**
  * Decides what the understanding layer does next and does it, one model call at a time: curate a batch of digests,
- * digest a session that is ready (realtime), bring the map of a digested session up to date, digest a slice of
- * imported history (backfill), work off the queued backfill of session maps, or review the stage of
- * projects not yet judged under the current stage rules, in that order. Pauses,
+ * digest a session that is ready (realtime), bring the map of a digested session up to date, take one step of keeping
+ * the project modules up to date (when that is switched on), digest a slice of imported history (backfill), work off
+ * the queued backfill of session maps, or review the stage of projects not yet judged under the current stage rules,
+ * in that order. Pauses,
  * backoff, failure counts and cooldowns live in memory and start over when the server restarts.
  */
 export class Scheduler {
@@ -111,6 +118,7 @@ export class Scheduler {
   private readonly runner: LlmRunner;
   private readonly modelsOf: () => { digest: string; curate: string; restage?: string };
   private readonly decider: Decider;
+  private readonly fillModules: boolean;
 
   private inFlight: Promise<TickResult> | null = null;
   private running: 'digest' | 'curate' | 'restage' | null = null;
@@ -143,6 +151,7 @@ export class Scheduler {
     runner: LlmRunner,
     models: { digest: string; curate: string; restage?: string } | (() => { digest: string; curate: string; restage?: string }),
     decider?: Decider,
+    options: { fillModules?: boolean } = {},
   ) {
     this.db = db;
     this.deps = deps;
@@ -150,6 +159,7 @@ export class Scheduler {
     this.modelsOf = typeof models === 'function' ? models : () => models;
     // Without one configured (Jev), the curator's model decides.
     this.decider = decider ?? llmDecider(db, deps, runner, () => this.modelsOf().curate);
+    this.fillModules = options.fillModules ?? false;
   }
 
   /**
@@ -179,6 +189,7 @@ export class Scheduler {
           else if (work.kind === 'restage') this.restageFailed(work.now, work.ids, 'other', message);
           else if (work.kind === 'review') reviewFailure(this.db,this.deps.now(),work.job,message,true);
           else if (work.kind === 'map') this.db.prepare('UPDATE session_maps SET failures=failures+1 WHERE session_key=?').run(work.key);
+          else if (work.kind === 'module') this.moduleFailed(work.now, work.job, 'other', message);
           else this.digestFailed(work.now, work.window, 'other', message);
           return 'skipped';
         } catch (accountingErr) {
@@ -344,6 +355,9 @@ export class Scheduler {
     const dueMap = pickSessionMap(this.db, false);
     if (dueMap !== null) return this.sessionMap(now, dueMap);
 
+    const moduleJob = this.fillModules ? this.pickModuleJob(now) : null;
+    if (moduleJob !== null) return this.moduleStep(now, moduleJob);
+
     const backfill = this.pickBackfill(now);
     if (backfill !== null) return this.digest(now, backfill);
 
@@ -387,6 +401,51 @@ export class Scheduler {
     // which is also the success that makes this error stale.
     this.setLastError(`会话概要更新失败（${key}，${outcome.kind}）：${outcome.message}；连续 ${MAP_MAX_FAILURES} 次失败后等它的下一份摘要再试`, { kind: 'digest', key });
     return 'skipped';
+  }
+
+  /**
+   * The next step for the modules: give a project its template, route a project's new chapters, or fill a module that
+   * is due, in that order, skipping what is cooling down after failures.
+   */
+  private pickModuleJob(now: number): ModuleJob | null {
+    const jobs: ModuleJob[] = [
+      ...pickTemplateProjects(this.db).map((project): ModuleJob => ({ key: `module:template:${project}`, project, step: 'template' })),
+      ...pickRoutingProjects(this.db).map((project): ModuleJob => ({ key: `module:route:${project}`, project, step: 'route' })),
+      ...pickFills(this.db).map(({ project, module }): ModuleJob => ({ key: `module:fill:${project}:${module}`, project, step: 'fill', module })),
+    ];
+    return jobs.find((job) => !this.cooling(job.key, now)) ?? null;
+  }
+
+  private async moduleStep(now: number, job: ModuleJob): Promise<TickResult> {
+    this.work = { kind: 'module', job, now };
+    this.running = 'curate';
+    const opts = { model: this.modelsOf().curate };
+    let outcome: { status: string } | { status: 'failed'; kind: LlmErrorKind; message: string };
+    if (job.step === 'template') outcome = await runTemplatePick(this.db, this.deps, this.runner, job.project, opts);
+    else if (job.step === 'route') outcome = await runChapterRouting(this.db, this.deps, this.runner, job.project, opts);
+    else outcome = await runModuleFill(this.db, this.deps, this.runner, job.project, job.module, opts);
+    if (!('kind' in outcome)) {
+      this.backoffMs = BACKOFF_START_MS;
+      this.sessionFailures.delete(job.key);
+      return 'filled';
+    }
+    if (isPausing(outcome.kind)) return this.pause(now, outcome.kind);
+    this.moduleFailed(now, job, outcome.kind, outcome.message);
+    return 'skipped';
+  }
+
+  /** A module step that failed without pausing: counted under the job, which cools down after `MAX_SESSION_FAILURES`. */
+  private moduleFailed(now: number, job: ModuleJob, kind: LlmErrorKind, message: string): void {
+    const what = job.step === 'template' ? '选模板' : job.step === 'route' ? '分拣章节' : `填写模块 ${job.module}`;
+    this.setLastError(`${what}失败（${job.project}，${kind}）：${message}`, null);
+    const failures = (this.sessionFailures.get(job.key) ?? 0) + 1;
+    if (failures < MAX_SESSION_FAILURES) {
+      this.sessionFailures.set(job.key, failures);
+      return;
+    }
+    this.sessionFailures.delete(job.key);
+    this.cooldownUntil.set(job.key, now + SESSION_COOLDOWN_MS);
+    this.lastError += `；连续 ${failures} 次失败，冷却到 ${shortIso(now + SESSION_COOLDOWN_MS)}`;
   }
 
   private async triage(now: number, question: NonNullable<ReturnType<typeof pickTriage>>): Promise<TickResult> {

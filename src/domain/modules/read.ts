@@ -3,9 +3,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import { listSessions } from '../../server/sessions-repo.ts';
 import { readLocks } from '../changes.ts';
 import type { Priority, Stage } from '../types.ts';
-import type { ItemState, ItemsOf, ModuleId, ModuleItem } from './definition.ts';
+import type { ItemState, ItemsOf, Language, ModuleId, ModuleItem } from './definition.ts';
 import type { SessionBucket } from '../../server/session-bucket.ts';
-import { MODULES, modulesOf, positionOf } from './templates.ts';
+import { MODULES, modulesOf, positionOf, slotLabel } from './templates.ts';
 import type { TemplateId } from './templates.ts';
 
 /** A project with no session running and nothing said in its sessions for this many days is quiet. */
@@ -70,9 +70,9 @@ function toItem(row: ItemRow): ModuleItem {
   };
 }
 
-const STATE_ORDER: Record<ItemState, number> = { active: 0, done: 1, superseded: 2 };
+const STATE_ORDER: Record<ItemState, number> = { active: 0, done: 1, superseded: 2, archived: 3 };
 
-/** The rows that are not deleted, by list: active ones in rank order, then done, then superseded, each newest first. */
+/** The rows that are not deleted, by list: active ones in rank order, then done, superseded and archived, each newest first. */
 export function itemsByList(rows: ItemRow[]): ItemsOf {
   const ordered = rows
     .filter((row) => row.deleted_at === null)
@@ -166,7 +166,12 @@ export type BoardSlot = {
   below_line: number;
   done: number;
   superseded: number;
+  /** Set aside unfinished; the user can restore one into the list. */
+  archived: number;
 };
+
+/** A model's note that the project now looks like another kind; only the user changes the template. */
+export type TemplateRemark = { template: TemplateId; reason: string; at: string };
 
 export type BoardModule = { id: ModuleId; label: string; question: string; slots: BoardSlot[] };
 
@@ -179,6 +184,8 @@ export type ProjectBoard = {
     /** The user set the priority, so an AI may not change it. */
     priority_locked: boolean;
     template: TemplateId | null;
+    /** For the weekly review; `null` when there is none or the project already has the template it names. */
+    template_remark: TemplateRemark | null;
     area: string | null;
   };
   /** The computed parts of Status. */
@@ -192,14 +199,18 @@ export type ProjectBoard = {
   modules: BoardModule[];
 };
 
-type ProjectRow = { id: string; title: string; stage: Stage; priority: Priority | null; locks: string; template: TemplateId | null; area: string | null; created_at: string };
+type ProjectRow = { id: string; title: string; stage: Stage; priority: Priority | null; locks: string; template: TemplateId | null; template_remark: string | null; area: string | null; created_at: string };
 
-/** One project as its page shows it; `null` when it does not exist or was deleted. Nothing is written. */
-export function getProjectBoard(db: DatabaseSync, now: Date, id: string): ProjectBoard | null {
+/**
+ * One project as its page shows it; `null` when it does not exist or was deleted. `language` is that of the position
+ * sentence. Nothing is written.
+ */
+export function getProjectBoard(db: DatabaseSync, now: Date, id: string, language: Language = 'en'): ProjectBoard | null {
   const project = db
-    .prepare('SELECT id, title, stage, priority, locks, template, area, created_at FROM projects WHERE id = ? AND deleted_at IS NULL')
+    .prepare('SELECT id, title, stage, priority, locks, template, template_remark, area, created_at FROM projects WHERE id = ? AND deleted_at IS NULL')
     .get(id) as ProjectRow | undefined;
   if (project === undefined) return null;
+  const remark = project.template_remark === null ? null : (JSON.parse(project.template_remark) as TemplateRemark);
   const itemsOf = itemsByList(db.prepare(`SELECT ${ITEM_COLUMNS} FROM module_items WHERE project_id = ?`).all(id) as ItemRow[]);
   const sessions = summarizeSessions(db, now).byProject.get(id) ?? noSessions();
   const lastActivityAt = later(project.created_at, sessions.last_activity_at)!;
@@ -212,10 +223,11 @@ export function getProjectBoard(db: DatabaseSync, now: Date, id: string): Projec
       priority: project.priority,
       priority_locked: readLocks(project).includes('priority'),
       template: project.template,
+      template_remark: remark !== null && remark.template !== project.template ? remark : null,
       area: project.area,
     },
     health: healthOf(sessions.counts, lastActivityAt, now),
-    position: positionOf(project.template, itemsOf, now),
+    position: positionOf(project.template, itemsOf, now, language),
     updated_at: lastEvent?.recorded_at ?? project.created_at,
     last_activity_at: lastActivityAt,
     sessions: sessions.counts,
@@ -230,7 +242,7 @@ export function getProjectBoard(db: DatabaseSync, now: Date, id: string): Projec
           const active = items.filter((item) => item.state === 'active');
           return {
             id: slot.id,
-            label: slot.label,
+            label: slotLabel(slot, project.template),
             cap: slot.cap,
             shown: active.slice(0, slot.cap).map((item) => ({
               id: item.id,
@@ -244,6 +256,7 @@ export function getProjectBoard(db: DatabaseSync, now: Date, id: string): Projec
             below_line: Math.max(0, active.length - slot.cap),
             done: items.filter((item) => item.state === 'done').length,
             superseded: items.filter((item) => item.state === 'superseded').length,
+            archived: items.filter((item) => item.state === 'archived').length,
           };
         }),
       };
@@ -258,25 +271,28 @@ export type SlotItems = {
   cap: number;
   /** In rank order; those past `cap` are below the line. */
   active: ModuleItem[];
-  /** Newest first, as are the next two. */
+  /** Newest first, as are the next three. */
   done: ModuleItem[];
   superseded: ModuleItem[];
+  archived: ModuleItem[];
   deleted: Array<ModuleItem & { deleted_at: string }>;
 };
 
 /** Every item of one module of a project, whether or not the module is in its template now. Nothing is written. */
 export function getModuleItems(db: DatabaseSync, projectId: string, module: ModuleId): SlotItems[] {
   const rows = db.prepare(`SELECT ${ITEM_COLUMNS} FROM module_items WHERE project_id = ? AND module = ?`).all(projectId, module) as ItemRow[];
+  const { template } = db.prepare('SELECT template FROM projects WHERE id = ?').get(projectId) as { template: TemplateId | null };
   const itemsOf = itemsByList(rows);
   return MODULES[module].slots.map((slot) => {
     const items = itemsOf(module, slot.id);
     return {
       id: slot.id,
-      label: slot.label,
+      label: slotLabel(slot, template),
       cap: slot.cap,
       active: items.filter((item) => item.state === 'active'),
       done: items.filter((item) => item.state === 'done'),
       superseded: items.filter((item) => item.state === 'superseded'),
+      archived: items.filter((item) => item.state === 'archived'),
       deleted: rows
         .filter((row) => row.slot === slot.id && row.deleted_at !== null)
         .map((row) => ({ ...toItem(row), deleted_at: String(row.deleted_at) }))

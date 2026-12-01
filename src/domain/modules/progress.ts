@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { day, daysUntil, elapsed, instant, itemId, line, Line, monthDay, phrase, sentence, title, weekday } from './definition.ts';
+import { counted, day, daysUntil, elapsed, instant, itemId, line, Line, monthDay, phrase, sentence, title, weekday } from './definition.ts';
 import type { ItemsOf, ModuleDefinition, ModuleId, ModuleItem } from './definition.ts';
 
 /** The active items of a list, typed as the list's own content (checked when each was written). */
@@ -9,7 +9,7 @@ function active<Content>(itemsOf: ItemsOf, module: ModuleId, slot: string): Modu
 }
 
 const Outcome = z.strictObject({
-  title: title.describe('写成达到后的状态，8 个词以内'),
+  title: title.describe('写成达到后的状态；不超过 8 个英文词，中文不超过 16 个字'),
   done_when: sentence.describe('怎样算完成，一句话'),
   status: z.enum(['planned', 'doing', 'done', 'dropped']).describe('计划、进行、完成、放弃'),
   depends_on: z.array(itemId).max(7).default([]).describe('必须先完成的成果，填它们的条目 id'),
@@ -20,19 +20,19 @@ const path: ModuleDefinition = {
   id: 'path',
   label: 'Path',
   question: 'Which outcomes make it up, and how far is each?',
-  slots: [{ id: 'outcomes', label: 'Outcomes', cap: 7, fields: Outcome, headline: 'title', refers: { field: 'depends_on', slot: 'outcomes' } }],
+  slots: [{ id: 'outcomes', label: 'Outcomes', cap: 7, isHardCap: true, statusField: 'status', fields: Outcome, headline: 'title', refers: { field: 'depends_on', slot: 'outcomes' } }],
   guidance: {
-    belongs: '项目由哪几个成果组成。每个成果的标题写成达到后的状态，配一句完成标准，标明状态和它依赖的成果。可以并行，也可以汇合。',
+    belongs: '项目由哪几个成果组成，最多 7 个。每个成果的标题写成达到后的状态，配一句完成标准，标明状态和它依赖的成果。可以并行，也可以汇合。成果做完了就把状态改成 done，留在原位。',
     excludes: '不写任务和步骤（归 Now / Next）；不写备选方案和分叉（归 Options）；不写假设和走不通的尝试（归 Hypotheses）。',
     example: { outcomes: [{ title: '导入支持十万行表格', done_when: '十万行的样例在两分钟内导入完成。', status: 'doing', depends_on: [] }] },
   },
-  position: (itemsOf) => {
-    // A superseded outcome was replaced by another row, and a dropped one is no longer part of the project.
-    const outcomes = (itemsOf('path', 'outcomes') as ModuleItem<OutcomeContent>[])
-      .filter((outcome) => outcome.state !== 'superseded' && outcome.content.status !== 'dropped');
+  position: (itemsOf, _now, language) => {
+    // A dropped outcome is no longer part of the project.
+    const outcomes = active<OutcomeContent>(itemsOf, 'path', 'outcomes').filter((outcome) => outcome.content.status !== 'dropped');
     if (outcomes.length === 0) return null;
-    const finished = outcomes.filter((outcome) => outcome.state === 'done' || outcome.content.status === 'done').length;
-    const current = outcomes.find((outcome) => outcome.state === 'active' && outcome.content.status === 'doing');
+    const finished = outcomes.filter((outcome) => outcome.content.status === 'done').length;
+    const current = outcomes.find((outcome) => outcome.content.status === 'doing');
+    if (language === 'en') return `${finished} of ${outcomes.length} outcomes done` + (current ? `, working on ${current.content.title}` : '');
     return `${outcomes.length} 个成果完成 ${finished} 个` + (current ? `，正在做 ${current.content.title}` : '');
   },
 };
@@ -54,34 +54,37 @@ const Experiment = z.strictObject({
 });
 export type ExperimentContent = z.infer<typeof Experiment>;
 
-const HYPOTHESIS_STATUS: Record<HypothesisContent['status'], string> = { open: '未决', supported: '支持', refuted: '否定', dropped: '放弃' };
+const HYPOTHESIS_STATUS_ZH: Record<HypothesisContent['status'], string> = { open: '未决', supported: '支持', refuted: '否定', dropped: '放弃' };
 
 const hypotheses: ModuleDefinition = {
   id: 'hypotheses',
   label: 'Hypotheses',
   question: 'What are we trying to find out?',
-  slots: [{ id: 'hypotheses', label: 'Hypotheses', cap: 5, fields: Hypothesis, headline: 'statement' }],
+  slots: [{ id: 'hypotheses', label: 'Hypotheses', cap: 5, statusField: 'status', fields: Hypothesis, headline: 'statement' }],
   guidance: {
-    belongs: '正在验证的假设：一句话的假设、用什么度量、状态和目前最强的一条证据。结论出来后改状态并标为完成，不要删。',
+    belongs: '正在验证的假设：一句话的假设、用什么度量、状态和目前最强的一条证据。结论出来后只改状态，条目留在原位；未决的排在前面。',
     excludes: '不写实验的过程和数字（归 Experiments）；不写待办；不把同一个假设换个说法再写一条。',
     example: { hypotheses: [{ statement: '把批大小加倍不会降低验证集准确率。', metric: '验证集准确率', status: 'open', strongest_evidence: '两次小规模运行的差距都在误差范围内。' }] },
   },
   // The research position also covers Experiments: how far the best run is from the baseline.
-  position: (itemsOf) => {
+  position: (itemsOf, _now, language) => {
     const current = active<HypothesisContent>(itemsOf, 'hypotheses', 'hypotheses');
     const lead = current.find((hypothesis) => hypothesis.content.status === 'open') ?? current[0];
     const [baseline] = active<ExperimentContent>(itemsOf, 'experiments', 'baseline');
     const [best] = active<ExperimentContent>(itemsOf, 'experiments', 'best');
+    const en = language === 'en';
     const parts: string[] = [];
-    if (lead) parts.push(`H${lead.seq} ${HYPOTHESIS_STATUS[lead.content.status]}`);
-    if (best && baseline) {
+    if (lead) parts.push(`H${lead.seq} ${en ? lead.content.status : HYPOTHESIS_STATUS_ZH[lead.content.status]}`);
+    // A difference means something only between two runs measured the same way.
+    if (best && baseline && best.content.metric === baseline.content.metric && best.content.unit === baseline.content.unit) {
       // Four decimals keep float noise such as 0.30000000000000004 out of the sentence.
       const gain = Number((best.content.value - baseline.content.value).toFixed(4));
-      parts.push(`最好结果比基线 ${gain >= 0 ? '+' : ''}${gain}${best.content.unit ?? ''}`);
+      const signed = `${gain >= 0 ? '+' : ''}${gain}${best.content.unit ?? ''}`;
+      parts.push(en ? `best run ${signed} over baseline` : `最好结果比基线 ${signed}`);
     } else if (best) {
-      parts.push(`最好结果 ${best.content.value}${best.content.unit ?? ''}`);
+      parts.push(`${en ? 'best run' : '最好结果'} ${best.content.value}${best.content.unit ?? ''}`);
     }
-    return parts.length === 0 ? null : parts.join('，');
+    return parts.length === 0 ? null : parts.join(en ? ', ' : '，');
   },
 };
 
@@ -95,7 +98,7 @@ const experiments: ModuleDefinition = {
     { id: 'recent', label: 'Recent', cap: 5, fields: Experiment, headline: 'change' },
   ],
   guidance: {
-    belongs: '跑过的实验：改了什么、关键数字（指标、数值、单位）、一句结论。基线放 baseline，目前最好的一次放 best，最近的放 recent 并把最新的排最前。',
+    belongs: '跑过的实验：改了什么、关键数字（指标、数值、单位）、一句结论。基线放 baseline，目前最好的一次放 best（有了更好的就修改这一条），最近的放 recent 并把最新的排最前。',
     excludes: '不写还没跑的计划（归 Now / Next）；不写假设本身（归 Hypotheses）；没有数字的尝试不写；数字不要写进结论那一句里代替 value。',
     example: {
       baseline: [{ change: '原始配置，批大小 64。', metric: '验证集准确率', value: 71.2, unit: '%', conclusion: '作为之后所有对比的基准。' }],
@@ -106,7 +109,7 @@ const experiments: ModuleDefinition = {
 };
 
 const Option = z.strictObject({
-  title: title.describe('选项，8 个词以内'),
+  title: title.describe('选项；不超过 8 个英文词，中文不超过 16 个字'),
   pros: z.array(sentence).max(2).default([]).describe('支持的理由，最多 2 条'),
   cons: z.array(sentence).max(2).default([]).describe('反对的理由，最多 2 条'),
 });
@@ -138,17 +141,20 @@ const options: ModuleDefinition = {
       choice: [{ chosen: 'mi_example', reason: '运维投入最小，费用在预算内。' }],
     },
   },
-  position: (itemsOf) => {
+  position: (itemsOf, _now, language) => {
+    const en = language === 'en';
     const [choice] = active<ChoiceContent>(itemsOf, 'options', 'choice');
     if (choice) {
       // The chosen option may itself be marked done once the decision is made, so look past the active list.
       const chosen = (itemsOf('options', 'options') as ModuleItem<OptionContent>[]).find((option) => option.id === choice.content.chosen);
-      return chosen ? `已定：${chosen.content.title}` : '已定';
+      if (!chosen) return en ? 'Decided' : '已定';
+      return en ? `Decided: ${chosen.content.title}` : `已定：${chosen.content.title}`;
     }
     const open = active<OptionContent>(itemsOf, 'options', 'options');
     if (open.length === 0) return null;
     const [deadline] = active<DeadlineContent>(itemsOf, 'options', 'deadline');
-    return `${open.length} 个选项，未定` + (deadline ? `，${monthDay(deadline.content.due)}到期` : '');
+    if (en) return `${open.length} option${open.length === 1 ? '' : 's'}, undecided` + (deadline ? `, due ${monthDay(deadline.content.due, language)}` : '');
+    return `${open.length} 个选项，未定` + (deadline ? `，${monthDay(deadline.content.due, language)}到期` : '');
   },
 };
 
@@ -182,13 +188,15 @@ const pipeline: ModuleDefinition = {
       stuck: [{ item: '第三位候选人的技术面还没约上时间。', stage: '技术面', since: '2026-03-02' }],
     },
   },
-  position: (itemsOf, now) => {
+  position: (itemsOf, now, language) => {
     const stages = active<StageContent>(itemsOf, 'pipeline', 'stages');
     if (stages.length === 0) return null;
     const inFlight = stages.filter((stage) => !stage.content.terminal).reduce((sum, stage) => sum + stage.content.count, 0);
     const stuck = active<StuckContent>(itemsOf, 'pipeline', 'stuck');
-    if (stuck.length === 0) return `${inFlight} 条在途`;
-    return `${inFlight} 条在途，最久的 ${Math.max(...stuck.map((entry) => -daysUntil(entry.content.since, now)))} 天`;
+    const moving = language === 'en' ? `${inFlight} in flight` : `${inFlight} 条在途`;
+    if (stuck.length === 0) return moving;
+    const longest = counted(Math.max(...stuck.map((entry) => -daysUntil(entry.content.since, now))), 'day', language);
+    return language === 'en' ? `${moving}, longest stuck ${longest}` : `${moving}，最久的 ${longest}`;
   },
 };
 
@@ -207,24 +215,25 @@ const readiness: ModuleDefinition = {
   label: 'Readiness',
   question: 'Does it work, and is it still healthy?',
   slots: [
-    { id: 'checks', label: 'Checks', cap: 10, fields: Check, headline: 'name' },
+    { id: 'checks', label: 'Checks', cap: 10, statusField: 'passing', fields: Check, headline: 'name' },
     { id: 'incidents', label: 'Recent incidents', cap: 3, fields: Incident, headline: 'summary' },
   ],
   guidance: {
-    belongs: '长期运行的东西是否可用：每个检查项写检查什么、上次是否通过、上次验证的时间；再写最近的事故。重新验证后修改同一条的结果和时间。',
+    belongs: '长期运行的东西是否可用：每个检查项写检查什么、上次是否通过、上次验证的时间；再写最近的事故。重新验证后修改同一条的结果和时间，检查项留在原位。',
     excludes: '不写从没验证过的猜测；不写改进计划（归 Now / Next）；同一个检查项不要每验证一次就新增一条。',
     example: {
       checks: [{ name: '每晚备份成功并能恢复', passing: true, verified_at: '2026-03-08T02:10:00Z' }],
       incidents: [{ summary: '磁盘写满导致采集停了四个小时。', on: '2026-03-01' }],
     },
   },
-  position: (itemsOf, now) => {
+  position: (itemsOf, now, language) => {
     const checks = active<CheckContent>(itemsOf, 'readiness', 'checks');
     if (checks.length === 0) return null;
     const passing = checks.filter((check) => check.content.passing).length;
     // The oldest verification: the sentence then holds for every check, not just the one looked at last.
-    const oldest = Math.min(...checks.map((check) => Date.parse(check.content.verified_at)));
-    return `${checks.length} 项通过 ${passing} 项，${elapsed(now.getTime() - oldest)}前验证`;
+    const since = elapsed(now.getTime() - Math.min(...checks.map((check) => Date.parse(check.content.verified_at))), language);
+    if (language === 'en') return `${passing} of ${checks.length} checks passing, verified ${since} ago`;
+    return `${checks.length} 项通过 ${passing} 项，${since}前验证`;
   },
 };
 
@@ -258,13 +267,17 @@ const cadence: ModuleDefinition = {
       checklist: [{ text: '汇总本周各项目的进展。' }],
     },
   },
-  position: (itemsOf, now) => {
+  position: (itemsOf, now, language) => {
     const [schedule] = active<ScheduleContent>(itemsOf, 'cadence', 'schedule');
     if (!schedule) return null;
     const due = schedule.content.next_due;
     const left = daysUntil(due, now);
-    const when = left < 0 ? `已逾期 ${-left} 天` : left === 0 ? '今天到期' : left < DAYS_NAMED_BY_WEEKDAY ? `${weekday(due)}到期` : `${monthDay(due)}到期`;
     const [last] = active<DeliveryContent>(itemsOf, 'cadence', 'last_delivery');
+    if (language === 'en') {
+      const when = left < 0 ? `${counted(-left, 'day', language)} overdue` : left === 0 ? 'Due today' : `Due ${left < DAYS_NAMED_BY_WEEKDAY ? weekday(due, language) : monthDay(due, language)}`;
+      return last ? `${when}, last one ${last.content.on_time ? 'on time' : 'late'}` : when;
+    }
+    const when = left < 0 ? `已逾期 ${-left} 天` : left === 0 ? '今天到期' : `${left < DAYS_NAMED_BY_WEEKDAY ? weekday(due, language) : monthDay(due, language)}到期`;
     return last ? `${when}，上期${last.content.on_time ? '按时' : '逾期'}` : when;
   },
 };

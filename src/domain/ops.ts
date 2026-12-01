@@ -127,8 +127,13 @@ export const OP_SCHEMAS = {
       overwrite_locked: z.array(z.enum(['title', 'summary', 'why', 'done_criteria'])).default([]),
     })
     .strict(),
-  /** `rank` is the place the item takes among the active items of its list, 0 being the top; without it, the end. */
-  add_module_item: z.object({ project: Id, module: Module, slot: Id, content: ItemContent, rank: z.int().min(0).optional() }).strict(),
+  /**
+   * `rank` is the place the item takes among the active items of its list, 0 being the top; without it, the end.
+   * `archived` files it straight into history as set aside unfinished, which is how the old board's leftovers come over.
+   */
+  add_module_item: z
+    .object({ project: Id, module: Module, slot: Id, content: ItemContent, rank: z.int().min(0).optional(), archived: z.boolean().optional() })
+    .strict(),
   /** `content` holds only the fields to change. `sources` replaces the item's sources; without it the operation's evidence is added to them. */
   edit_module_item: z
     .object({ project: Id, id: Id, content: ItemContent.optional(), sources: z.array(z.string()).optional() })
@@ -162,5 +167,5 @@ export type OpInput = {
   question_id?: string;
 };
 
-/** `chunk:123#L40`, `digest:4812`, `event:7`, `question:q_ab12`. */
-export const EVIDENCE_RE = /^(?:(?:digest|chunk|event|question):[A-Za-z0-9_]+(?:#\S+)?|s:[^\s#]+#[1-9]\d*)$/;
+/** `chunk:123#L40`, `digest:4812`, `event:7`, `question:q_ab12`, a turn `s:a3f9#12`, a chapter `s:a3f9#c3`. */
+export const EVIDENCE_RE = /^(?:(?:digest|chunk|event|question):[A-Za-z0-9_]+(?:#\S+)?|s:[^\s#]+#c?[1-9]\d*)$/;

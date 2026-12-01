@@ -165,10 +165,10 @@ test('evidence format', () => {
 });
 
 test('evidence format edge cases', () => {
-  for (const ok of ['event:12', 'question:q_ab12', 'chunk:1#L1-L9', 'digest:abc_DEF9']) {
+  for (const ok of ['event:12', 'question:q_ab12', 'chunk:1#L1-L9', 'digest:abc_DEF9', 's:a3f9#12', 's:a3f9#c3']) {
     expect(EVIDENCE_RE.test(ok), ok).toBe(true);
   }
-  for (const bad of ['chunk:1#', 'chunk:', 'chunk:12#L 40', 'chunk:12 ', ' chunk:12', 'file:12', 'chunk:a-b', 'chunk:1\nchunk:2']) {
+  for (const bad of ['chunk:1#', 'chunk:', 'chunk:12#L 40', 'chunk:12 ', ' chunk:12', 'file:12', 'chunk:a-b', 'chunk:1\nchunk:2', 's:a3f9', 's:a3f9#c0', 's:a3f9#chapter3', 's:a3f9#12.1']) {
     expect(EVIDENCE_RE.test(bad), JSON.stringify(bad)).toBe(false);
   }
 });

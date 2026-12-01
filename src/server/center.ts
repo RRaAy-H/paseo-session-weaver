@@ -54,6 +54,16 @@ export type RunningCenter = {
   stop(): Promise<void>;
 };
 
+/**
+ * The runner of a center inside Paseo, whose board is in English: what a model writes for it is asked for in English.
+ * A call that keeps the language of its sources (session maps, module items) goes through unchanged.
+ */
+export function inEnglish(run: LlmRunner): LlmRunner {
+  return (call) =>
+    run(call.keepsSourceLanguage ? call : { ...call, system: call.system +
+      '\nWrite new project descriptions, task details, questions, summaries and recommendations in English. Preserve source quotations, project names, identifiers and schema keys.' });
+}
+
 function readTokenFile(path: string): string {
   let token: string;
   try {
@@ -107,13 +117,12 @@ export async function startCenter({ config, configDir, webDir, log, runner, pase
     if (understanding.enabled) {
       const claudeCode = settings.providers().anthropic.account !== 'api_key' && Object.values(settings.references()).some((ref) => ref.startsWith('anthropic/'));
       if (understanding.oauthTokenFile && claudeCode) readTokenFile(understanding.oauthTokenFile);
-      const llm: LlmRunner = plugin ? call => run({ ...call, system: call.system +
-        '\nWrite new project descriptions, task details, questions, summaries and recommendations in English. Preserve source quotations, project names, identifiers and schema keys.' }) : run;
+      const llm: LlmRunner = plugin ? inEnglish(run) : run;
       const key = config.understanding?.jevKeyFile;
       const decider = key ? jevDecider({ key: readTokenFile(key), baseUrl: process.env.TYPESAFE_BASE_URL,
         model: process.env.TYPESAFE_DEFAULT_MODEL }) : undefined;
       if (decider) log('agent-pm server: questions that need no user are decided by TypeSafe Jev');
-      scheduler = new Scheduler(database, defaultDeps(), llm, () => settings.references(), decider);
+      scheduler = new Scheduler(database, defaultDeps(), llm, () => settings.references(), decider, { fillModules: understanding.fillModules });
       mergeLlm = { runner: llm, model: () => settings.references().curate };
       if (claudeCode && settings.credential().mode === 'login' && !process.env.CLAUDE_CODE_OAUTH_TOKEN) {
         log("agent-pm server: no understanding.oauthTokenFile and no CLAUDE_CODE_OAUTH_TOKEN; model calls use this machine's Claude Code login");

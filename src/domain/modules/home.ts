@@ -5,7 +5,7 @@ import { CLOSED } from '../stage.ts';
 import { PRIORITIES } from '../types.ts';
 import type { Priority, Stage } from '../types.ts';
 import { elapsed } from './definition.ts';
-import type { LineContent, ModuleItem } from './definition.ts';
+import type { Language, LineContent, ModuleItem } from './definition.ts';
 import { compareText, healthOf, ITEM_COLUMNS, itemsByList, later, noSessions, summarizeSessions } from './read.ts';
 import type { Health, ItemRow, SessionCounts, SessionSummary, WaitingBucket } from './read.ts';
 import { positionOf } from './templates.ts';
@@ -29,8 +29,9 @@ export type HomeLine = {
   /** The first item of Next. */
   next_step: string | null;
   sessions: SessionCounts;
-  /** When the project's record last changed; a line unchanged for a week is shown greyed. */
+  /** When the project's record last changed. */
   updated_at: string;
+  /** The clock of both `quiet` and the greyed line: a week without anything said in its sessions. */
   last_activity_at: string;
 };
 
@@ -52,7 +53,7 @@ function priorityRank(priority: Priority | null): number {
 }
 
 /** Every live project of the area (all areas without one) with what its line and the briefing are built from. */
-function survey(db: DatabaseSync, now: Date, area: string | undefined): { projects: Surveyed[]; unlinked: SessionSummary } {
+function survey(db: DatabaseSync, now: Date, area: string | undefined, language: Language): { projects: Surveyed[]; unlinked: SessionSummary } {
   const projects = db
     .prepare(
       // The newest event by id is the last recorded one, and finding it reads one row per project, not every event.
@@ -85,7 +86,7 @@ function survey(db: DatabaseSync, now: Date, area: string | undefined): { projec
           template: project.template,
           area: project.area,
           health: healthOf(sessions.counts, lastActivityAt, now),
-          position: positionOf(project.template, itemsOf, now),
+          position: positionOf(project.template, itemsOf, now, language),
           sentence: firstActive('status', 'sentence'),
           next_step: firstActive('now_next', 'next'),
           sessions: sessions.counts,
@@ -100,9 +101,12 @@ function survey(db: DatabaseSync, now: Date, area: string | undefined): { projec
   };
 }
 
-/** The home page: one line per open project, the sessions of no project, and how many projects are closed. Nothing is written. */
-export function homeLines(db: DatabaseSync, now: Date, scope: { area?: string }): HomeLines {
-  const { projects, unlinked } = survey(db, now, scope.area);
+/**
+ * The home page: one line per open project, the sessions of no project, and how many projects are closed. `language`
+ * is that of the position sentences. Nothing is written.
+ */
+export function homeLines(db: DatabaseSync, now: Date, scope: { area?: string }, language: Language = 'en'): HomeLines {
+  const { projects, unlinked } = survey(db, now, scope.area, language);
   return {
     lines: projects
       .filter((project) => !project.isClosed)
@@ -148,19 +152,35 @@ export type Briefing = {
   through_event_id: number;
 };
 
-const WAITING_STATE: Record<WaitingBucket, string> = { needs_input: '在等你输入', failed: '失败了', review: '跑完了还没看' };
-const WAITING_COUNT: Array<[WaitingBucket, string]> = [['needs_input', '等输入'], ['failed', '失败'], ['review', '待查看']];
+const WAITING: Record<Language, Record<WaitingBucket, { one: string; many: string }>> = {
+  en: {
+    needs_input: { one: 'needs your input', many: 'awaiting input' },
+    failed: { one: 'failed', many: 'failed' },
+    review: { one: 'finished unread', many: 'to review' },
+  },
+  zh: {
+    needs_input: { one: '在等你输入', many: '等输入' },
+    failed: { one: '失败了', many: '失败' },
+    review: { one: '跑完了还没看', many: '待查看' },
+  },
+};
 
 /** `owner` is the project's title; `null` for sessions of no project. */
-function waitingSentence(owner: string | null, waiting: SessionSummary['waiting'], now: Date): string {
-  const longest = elapsed(now.getTime() - Date.parse(waiting[0].since));
-  if (waiting.length === 1) {
-    return `${owner === null ? '没有归入项目的会话' : `「${owner}」的会话`}「${waiting[0].title}」${WAITING_STATE[waiting[0].bucket]}，已经 ${longest}`;
-  }
-  const counts = WAITING_COUNT.flatMap(([bucket, label]) => {
+function waitingSentence(owner: string | null, waiting: SessionSummary['waiting'], now: Date, language: Language): string {
+  const words = WAITING[language];
+  const longest = elapsed(now.getTime() - Date.parse(waiting[0].since), language);
+  const counts = (Object.keys(words) as WaitingBucket[]).flatMap((bucket) => {
     const count = waiting.filter((session) => session.bucket === bucket).length;
-    return count === 0 ? [] : [`${count} 个${label}`];
+    if (count === 0) return [];
+    return [language === 'en' ? `${count} ${words[bucket].many}` : `${count} 个${words[bucket].many}`];
   });
+  if (language === 'en') {
+    if (waiting.length === 1) return `The session "${waiting[0].title}"${owner === null ? ', in no project,' : ` in ${owner}`} ${words[waiting[0].bucket].one} and has waited ${longest}.`;
+    return `${owner ?? 'Outside any project'}${owner === null ? ',' : ' has'} ${waiting.length} sessions ${owner === null ? 'are ' : ''}waiting for you: ${counts.join(', ')}; the longest has waited ${longest}.`;
+  }
+  if (waiting.length === 1) {
+    return `${owner === null ? '没有归入项目的会话' : `「${owner}」的会话`}「${waiting[0].title}」${words[waiting[0].bucket].one}，已经 ${longest}`;
+  }
   const subject = owner === null ? `没有归入项目的会话里有 ${waiting.length} 个` : `「${owner}」有 ${waiting.length} 个会话`;
   return `${subject}在等你：${counts.join('、')}，最久的等了 ${longest}`;
 }
@@ -187,18 +207,20 @@ function rowsBefore(rows: ItemRow[], events: Array<{ before: string }>): ItemRow
  * 2. within a kind, by the project's priority, P0 first; no priority and "no project" last.
  * 3. then the longest wait, the most recent change, the longest silence.
  * The first `BRIEFING_LIMIT` are returned. Closed projects appear only when a session of theirs needs the user.
- * `reader` names whose last visit counts (see `markOverviewRead`); nothing is written here.
+ * `reader` names whose last visit counts (see `markOverviewRead`); nothing is written here. The sentences are in
+ * `language`; the titles and positions they quote stay as they are.
  */
-export function briefing(db: DatabaseSync, now: Date, scope: { area?: string; reader?: string }): Briefing {
-  const { projects, unlinked } = survey(db, now, scope.area);
+export function briefing(db: DatabaseSync, now: Date, scope: { area?: string; reader?: string }, language: Language = 'en'): Briefing {
+  const { projects, unlinked } = survey(db, now, scope.area, language);
+  const en = language === 'en';
   const ranked: Array<BriefingItem & { priority: Priority | null }> = [];
 
   for (const { line, waiting } of projects) {
     if (waiting.length === 0) continue;
-    ranked.push({ kind: 'needs_you', project_id: line.project_id, priority: line.priority, sentence: waitingSentence(line.title, waiting, now), at: waiting[0].since });
+    ranked.push({ kind: 'needs_you', project_id: line.project_id, priority: line.priority, sentence: waitingSentence(line.title, waiting, now, language), at: waiting[0].since });
   }
   if (scope.area === undefined && unlinked.waiting.length > 0) {
-    ranked.push({ kind: 'needs_you', project_id: null, priority: null, sentence: waitingSentence(null, unlinked.waiting, now), at: unlinked.waiting[0].since });
+    ranked.push({ kind: 'needs_you', project_id: null, priority: null, sentence: waitingSentence(null, unlinked.waiting, now, language), at: unlinked.waiting[0].since });
   }
 
   const visit = db.prepare('SELECT last_event_id FROM reader_cursors WHERE reader = ?').get(scope.reader ?? 'local') as { last_event_id: number } | undefined;
@@ -217,16 +239,19 @@ export function briefing(db: DatabaseSync, now: Date, scope: { area?: string; re
     const events = since.get(line.project_id);
     if (isClosed || line.position === null || events === undefined) continue;
     // Both positions are taken at the same `now`, so a part that only counts time ("9 天") is not a change.
-    const was = positionOf(line.template, itemsByList(rowsBefore(rows, events)), now);
+    const was = positionOf(line.template, itemsByList(rowsBefore(rows, events)), now, language);
     if (was === line.position) continue;
-    const sentence = was === null ? `「${line.title}」现在是：${line.position}` : `「${line.title}」从“${was}”变成了“${line.position}”`;
+    let sentence: string;
+    if (was === null) sentence = en ? `${line.title} is now at: ${line.position}.` : `「${line.title}」现在是：${line.position}`;
+    else sentence = en ? `${line.title} went from "${was}" to "${line.position}".` : `「${line.title}」从“${was}”变成了“${line.position}”`;
     ranked.push({ kind: 'position_changed', project_id: line.project_id, priority: line.priority, sentence, at: events[0].recorded_at });
   }
 
   for (const { line, isClosed } of projects) {
     if (isClosed || line.tier !== 'focus' || line.health !== 'quiet') continue;
-    const silence = elapsed(now.getTime() - Date.parse(line.last_activity_at));
-    ranked.push({ kind: 'quiet', project_id: line.project_id, priority: line.priority, sentence: `「${line.title}」已经 ${silence}没有动静`, at: line.last_activity_at });
+    const silence = elapsed(now.getTime() - Date.parse(line.last_activity_at), language);
+    const sentence = en ? `${line.title} has been quiet for ${silence}.` : `「${line.title}」已经 ${silence}没有动静`;
+    ranked.push({ kind: 'quiet', project_id: line.project_id, priority: line.priority, sentence, at: line.last_activity_at });
   }
 
   ranked.sort(

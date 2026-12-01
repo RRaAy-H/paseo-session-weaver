@@ -547,3 +547,12 @@ describe('the MCP session read', () => {
     ]);
   });
 });
+
+test('the map call writes in the language of its session, so a host adds no rule about the output language', async () => {
+  await turnsThrough(2);
+  due();
+  const { calls } = await update(draftOf([chapter(1, 2)]));
+  expect(calls[0].keepsSourceLanguage).toBe(true);
+  expect(calls[0].system).toContain('全部文字用会话里用户自己所用的语言写');
+  expect(calls[0].system).not.toContain('优先于');
+});

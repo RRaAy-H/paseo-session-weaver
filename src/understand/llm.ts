@@ -15,6 +15,11 @@ export type LlmCall = {
   maxTurns: number;
   /** Abort the call and report it as `other` after this many ms; the runner's default applies when unset. */
   timeoutMs?: number;
+  /**
+   * The call writes in the language of what it reads (a session's map and a project's module items follow the
+   * conversation), so a host's rule about the output language is not added to it.
+   */
+  keepsSourceLanguage?: boolean;
 };
 
 /** `rate_limit`, `overloaded` and `auth` pause the scheduler; the rest only fail this one call. */

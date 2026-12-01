@@ -22,7 +22,7 @@ const goal: ModuleDefinition = {
   question: 'What are we doing, why, and when is it done?',
   slots: [
     { id: 'objective', label: 'Goal', cap: 1, fields: Line, headline: 'text' },
-    { id: 'done_criteria', label: 'Done when', cap: 3, fields: Line, headline: 'text' },
+    { id: 'done_criteria', label: 'Done when', labelWhenOngoing: 'Healthy when', cap: 3, fields: Line, headline: 'text' },
     {
       id: 'why',
       label: 'Why',
@@ -33,7 +33,7 @@ const goal: ModuleDefinition = {
     { id: 'non_goals', label: 'Not doing', cap: 3, fields: Line, headline: 'text' },
   ],
   guidance: {
-    belongs: '目标一句；完成标准写成可以检验的结果；原因一到两句；"不做"写明确排除在外的范围。只在用户改了方向时才修改。',
+    belongs: '目标一句；完成标准写成可以检验的结果（长期运行、没有终点的项目写"怎样算健康"）；原因一到两句；"不做"写明确排除在外的范围。只在用户改了方向时才修改。',
     excludes: '不写任务和步骤（归 Now / Next 或进度模块）；不写已经做完的事；不把同一件事在完成标准和"不做"里各写一遍。',
     example: {
       objective: [{ text: '让团队用一条命令把旧表格导入新系统。' }],
