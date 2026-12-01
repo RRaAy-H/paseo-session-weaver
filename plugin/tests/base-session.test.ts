@@ -1,0 +1,119 @@
+import type { PluginButton, PluginClientContext } from '@getpaseo/plugin/client';
+import { expect, test } from 'vitest';
+
+import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
+import { followAgents, stamp, timeSpan, turnOf, turnSpan } from '../client/base/session-map-model.ts';
+import { createFakeBase } from '../preview/fake-base.ts';
+import { baseMapQueue, baseSessionMap } from '../shared/base.ts';
+import { boardSessionMaps } from '../shared/board-writes.ts';
+
+const CLOCK = new Date('2026-12-01T09:30:00Z');
+// Built from local parts, so the expected text holds in any time zone.
+const local = (month: number, day: number, hours: number, minutes: number, year = 2026): string => new Date(year, month - 1, day, hours, minutes).toISOString();
+const NOW = new Date(2026, 11, 1, 9, 30).getTime();
+
+test('a moment is written as the mockups write it, with the year only when it is not this one', () => {
+  expect(stamp(local(11, 28, 9, 15), NOW)).toBe('28 Nov 09:15');
+  expect(stamp(local(12, 30, 23, 5, 2025), NOW)).toBe('30 Dec 2025 23:05');
+});
+
+test('a chapter runs from its first time to its last, the day written once, and to now while open', () => {
+  expect(timeSpan(local(11, 28, 9, 15), local(11, 28, 17, 30), false, NOW)).toBe('28 Nov 09:15–17:30');
+  expect(timeSpan(local(11, 22, 11, 5), local(11, 24, 16, 20), false, NOW)).toBe('22 Nov 11:05–24 Nov 16:20');
+  expect(timeSpan(local(11, 30, 9, 40), null, true, NOW)).toBe('30 Nov 09:40–now');
+  expect(timeSpan(local(11, 30, 9, 40), null, false, NOW)).toBe('30 Nov 09:40');
+  expect(timeSpan(local(12, 1, 8, 52), local(12, 1, 8, 52), false, NOW)).toBe('1 Dec 08:52');
+  expect(timeSpan(null, null, true, NOW)).toBeNull();
+});
+
+test('a chapter names its turns, and a turn address its number whatever host or item it carries', () => {
+  expect(turnSpan('s:ab12#40', 's:ab12#52')).toBe('turns 40–52');
+  expect(turnSpan('s:ab12#9', 's:ab12#9')).toBe('turn 9');
+  expect([turnOf('s:ab12#44'), turnOf('s:ab12@studio.lan#44.2')]).toEqual([44, 44]);
+});
+
+test('the lines an excerpt address cites are found when the excerpt holds them, and said to be missing when it does not', () => {
+  expect(citedRange('chunk:12', 30)).toBeUndefined();
+  expect(citedRange('chunk:12#L14-L16', 30)).toEqual({ first: 14, last: 16 });
+  expect(citedRange('chunk:12#L7', 30)).toEqual({ first: 7, last: 7 });
+  expect(citedRange('chunk:12#L29-L31', 30)).toBeNull();
+  expect(citedRange('chunk:12#L5-L3', 30)).toBeNull();
+});
+
+test('a record names its session by its address when it can, else by what the record says', () => {
+  expect(sessionOf('s:ab12@studio#c3', 's:ab12@studio')).toBe('s:ab12@studio');
+  expect(sessionOf('s:ab12#7.3', null)).toBe('s:ab12');
+  expect(sessionOf('chunk:12#L3', { short_id: 'ab12' })).toBe('s:ab12');
+  expect(sessionOf('event:5001', null)).toBeNull();
+});
+
+test('a source list names a session\'s addresses by what they are, and leaves any other address as it is', () => {
+  expect(['s:ab12#c2', 's:ab12@studio#14', 's:ab12#14.3', 'chunk:12#L3', 's:ab12'].map(addressLabel)).toEqual(['Chapter 2', 'Turn 14', 'Turn 14 · item 3', 'chunk:12#L3', 's:ab12']);
+});
+
+/** A client whose agent list is driven by the test, recording the pills on each agent's composer. */
+function fakeClient() {
+  const pills = new Map<string, { workspaceId: string; button: PluginButton }>();
+  let added = 0;
+  let observer: { snapshot(snapshot: unknown): void; update(message: unknown): void } | undefined;
+  const client = {
+    addComposerPill({ agentId, workspaceId, button }: { agentId: string; workspaceId: string; button: PluginButton }) {
+      added += 1;
+      const pill = { workspaceId, button };
+      pills.set(agentId, pill);
+      return { update() {}, remove() { if (pills.get(agentId) === pill) pills.delete(agentId); } };
+    },
+    paseo: { agents: { list: async () => ({ subscription: { subscribe(next: typeof observer) { observer = next; return () => {}; } } }) } },
+  } as unknown as Pick<PluginClientContext, 'paseo' | 'addComposerPill'>;
+  const agent = (id: string, workspaceId?: string) => ({ agent: { id, workspaceId } });
+  return {
+    client, pills, added: () => added, agent,
+    snapshot: (...entries: Array<ReturnType<typeof agent>>) => observer!.snapshot({ entries }),
+    upsert: (id: string, workspaceId?: string) => observer!.update({ type: 'agent_update', payload: { kind: 'upsert', ...agent(id, workspaceId) } }),
+    remove: (agentId: string) => observer!.update({ type: 'agent_update', payload: { kind: 'remove', agentId } }),
+  };
+}
+
+test('every listed agent with a workspace gets one pill, which follows it as it moves and goes', async () => {
+  const fake = fakeClient();
+  const stop = followAgents(fake.client, 'session-map', ({ agentId, workspaceId }) => ({ title: `Map of ${agentId} in ${workspaceId}`, icon: 'Map', behavior: { kind: 'action', onPress() {} } }));
+  // The agent list answers asynchronously, as Paseo's does.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  fake.snapshot(fake.agent('a1', 'w1'), fake.agent('a2', 'w1'), fake.agent('draft'));
+  expect([...fake.pills.keys()]).toEqual(['a1', 'a2']);
+  expect(fake.pills.get('a1')!.button.title).toBe('Map of a1 in w1');
+
+  // A status change leaves the pill where it is; a move to another workspace puts it there.
+  fake.upsert('a1', 'w1');
+  expect(fake.added()).toBe(2);
+  fake.upsert('a1', 'w2');
+  expect(fake.pills.get('a1')!.workspaceId).toBe('w2');
+  fake.remove('a2');
+  expect([...fake.pills.keys()]).toEqual(['a1']);
+
+  // A new snapshot is the whole list: an agent missing from it loses its pill.
+  fake.snapshot(fake.agent('a3', 'w1'));
+  expect([...fake.pills.keys()]).toEqual(['a3']);
+
+  stop();
+  expect(fake.pills.size).toBe(0);
+  fake.upsert('a4', 'w1');
+  expect(fake.pills.size).toBe(0);
+});
+
+test('the preview answers a map by agent with its projects and agent, an agent it does not know with null', async () => {
+  const fake = createFakeBase(CLOCK);
+  const read = async (input: object) => baseSessionMap.output.parse(await fake.invoke(baseSessionMap.name, input));
+  const known = await read({ agentId: 'agent-daa66d13', serverId: 'preview-host' });
+  expect('value' in known && known.value && [known.value.title, known.value.projects.map((project) => project.title), known.value.agent, known.value.chapters.length, known.value.turns_behind])
+    .toEqual(['Relay replay ordering', ['Tidewater offline sync'], { agentId: 'agent-daa66d13', serverId: 'preview-host' }, 10, 2]);
+  expect(await read({ agentId: 'agent-unknown', serverId: 'preview-host' })).toEqual({ value: null });
+});
+
+test('the preview queues backfills and retries as the server counts them', async () => {
+  const fake = createFakeBase(CLOCK);
+  const run = async (input: object) => boardSessionMaps.output.parse(await fake.invoke(boardSessionMaps.name, input));
+  expect(await run({ action: 'backfill', limit: 50 })).toEqual({ changed: 40, due: 43, stopped: 1, unmapped: 0 });
+  expect(await run({ action: 'retry' })).toEqual({ changed: 1, due: 43, stopped: 0, unmapped: 0 });
+  expect(baseMapQueue.output.parse(await fake.invoke(baseMapQueue.name, {}))).toEqual({ value: { due: 43, stopped: 0, unmapped: 0 } });
+});

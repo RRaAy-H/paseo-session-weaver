@@ -11,6 +11,7 @@ import { registerBaseScreens } from '../client/base/index.tsx';
 
 import { checkFixtures, createFakeBase } from './fake-base.ts';
 import { Gallery } from './gallery.tsx';
+import { createAgentHost, SettingsStandIn } from './surfaces.tsx';
 
 // The preview's host: it does for the base screens what Paseo does (theme, layout, navigation, RPC), in a browser tab.
 // The address bar is the route: `?screen=<id>&theme=<dark|light>&layout=<desktop|panel|phone>&bare=1&p.<name>=<param>`.
@@ -54,9 +55,12 @@ function hostDid(action: string): void {
 }
 const openSettings = (id: string): void => hostDid(`Paseo would open the settings page “${id}”`);
 
+const fake = createFakeBase(new Date());
+const agentHost = createAgentHost(fake);
 const screens = new Map<string, Parameters<PluginClientContext['addScreen']>[0]>();
 const commands: Array<{ title: string; run(): void }> = [];
 const client: Parameters<typeof registerBaseScreens>[0] = {
+  ...agentHost.client,
   addScreen(screen) { screens.set(screen.id, screen); return () => {}; },
   addCommandCenterItem(item) {
     // The base registers only global commands, and they only navigate.
@@ -67,8 +71,10 @@ const client: Parameters<typeof registerBaseScreens>[0] = {
 };
 registerBaseScreens(client);
 client.addScreen({ id: 'preview-gallery', title: 'Primitives', Component: (props) => <BaseSurface surface={{ ...props, openScreen, openSettings }}><Gallery /></BaseSurface> });
+// A conversation with its composer pills and the panel a pill opens (`p.agent`), and the settings screen's Projects tab.
+client.addScreen({ id: 'preview-agent', title: 'Agent', Component: (props) => <BaseSurface surface={{ ...props, openScreen, openSettings }}><agentHost.Screen {...props} /></BaseSurface> });
+client.addScreen({ id: 'preview-settings', title: 'Settings', Component: SettingsStandIn });
 
-const fake = createFakeBase(new Date());
 const subscribe: PluginSubscribe = (method, input, observer) => {
   const stop = fake.subscribe(method, input, observer);
   return Object.assign(stop, { ready: Promise.resolve(), release: async () => stop() });

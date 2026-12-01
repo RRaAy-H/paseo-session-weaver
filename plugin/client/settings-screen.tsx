@@ -18,6 +18,7 @@ import { ReleaseNotes } from './release-notes.tsx';
 import { useCatalogDetails } from './catalog-details.ts';
 import { catalogOverview } from '../shared/settings.ts';
 import { SourceSettings } from './source-settings.tsx';
+import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
 
 declare const TASK_MANAGER_REVISION: string | null;
 type Colors = PluginTheme['colors'];
@@ -28,6 +29,7 @@ const previews = [
 ] as const;
 const sections = [
   { name: 'Sources', icon: 'Server', hint: 'Choose the hosts to collect, then check their last sync.' },
+  { name: 'Projects', icon: 'FolderKanban', hint: 'Name the areas Home switches between, and summarise sessions that have no map yet.' },
   { name: 'Models', icon: 'Cpu', hint: 'Turn providers on, then choose the model behind each part of the analysis.' },
   { name: 'System', icon: 'HardDrive', hint: 'Check the local database and set the storage limit for tool details.' },
   { name: 'Version', icon: 'Info', hint: 'Build history and published updates.' },
@@ -147,6 +149,7 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
       <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>{sections.find(s => s.name === tab)?.hint}</Text>
     </View>
     {tab === 'Sources' && <Columns wide={wide} left={<HostSettings {...props} />} right={<SourceSettings hostId={props.host.id} />} />}
+    {tab === 'Projects' && <Columns wide={wide} left={<AreaSettings hostId={props.host.id} />} right={<SessionMapSettings hostId={props.host.id} />} />}
     {tab === 'Models' && <ModelSettings wide={wide} />}
     {tab === 'System' && <Columns wide={wide} left={<DatabaseSettings />} right={<StoragePreferences />} />}
     {tab === 'Version' && <ReleaseNotes colors={colors} />}

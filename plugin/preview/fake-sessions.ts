@@ -1,47 +1,134 @@
 import type { Bucket } from './fixtures.ts';
 
-// What the fake base says about one session: its map, and the records its addresses open. Every session gets the same
-// three chapters, worded after its title, which is enough to draw a map, a chapter, a turn and a paged item.
+// What the fake base says about one session: its map, and the records its addresses open. Most sessions get the same
+// three chapters, worded after their title, which is enough to draw a map, a chapter, a turn and a paged item. A few
+// are drawn in full for the Session map: one long session in progress, and one with no map yet.
 
 export type Session = { short: string; title: string; bucket: Bucket; reason: string | null; since: string; project: string | null };
+type MomentKind = 'decision' | 'result' | 'failure' | 'pivot';
+/** Title, what was asked, how it ended, key moments (kind, text, turn), first and last turn, and when it started and ran. */
+type Outline = Array<[string, string, string, Array<[MomentKind, string, number]>, number, number, { startedBefore: number; lasted: number } | null]>;
 
 const MINUTE_MS = 60_000;
+const DAY = 24 * 60;
 const ITEM_PAGE_CHARS = 800;
+// The preview lists at most this many turns of a chapter, fewer than the server, so that a long chapter shows what
+// was left out.
+const OUTLINE_TURNS = 10;
 export const CJK = /\p{Script=Han}/u;
+
+/** A session worked on for ten days, still running, its map two turns behind. Times are minutes before the session's last activity. */
+const LONG: { outline: Outline; header: Record<'goal' | 'state' | 'next', [string, number[]]>; asOfTurn: number; turns: number } = {
+  asOfTurn: 59, turns: 61,
+  header: {
+    goal: ['A device that was offline for a day receives every missed edit, in order.', [1, 31]],
+    state: ['Replay order and memory are fixed; the backpressure draft passes 3 of 5 cases.', [51, 55, 59]],
+    next: ['Fix the reconnect-storm case, then keep replay correct after compaction.', [59]],
+  },
+  outline: [
+    ['Reproduce the out-of-order replay', 'Find why two devices replay edits in different orders.', 'Reproduced with two devices reconnecting together.',
+      [['result', 'Failing case isolated in the two-devices test', 5]], 1, 6, { startedBefore: 11 * DAY, lasted: 68 }],
+    ['Rule out clock skew', 'Check whether device clocks cause it.', 'Not the cause; the order is already right when edits are written.',
+      [['failure', 'Clock-skew fix changed nothing', 8], ['pivot', 'Stop looking at clocks; look at replay', 9]], 7, 9, { startedBefore: 11 * DAY - 70, lasted: 36 }],
+    ['Find the per-device log flaw', 'Show the smallest case that fails and say why.', 'The log is keyed by device, so a device replays its own edits first.',
+      [['result', 'Smallest failing case: 2 devices, 2 edits each', 11], ['decision', 'Store edits per document, not per device', 12]], 10, 12, { startedBefore: 9 * DAY, lasted: 38 }],
+    ['Move the log to per-document keys', 'Do it per document.', 'Done; all 13 replay tests pass.', [['result', '13 replay tests pass', 13]], 13, 16, { startedBefore: 9 * DAY - 42, lasted: 18 }],
+    ['Add an ordering fuzz test', 'Add a fuzz test for ordering before moving on.', '2,000 interleavings run in CI with no failure.',
+      [['result', '200 interleavings, 0 failures', 18], ['failure', 'CI timed out at 2,000 runs', 22], ['result', '0 failures in 2,000 runs, sharded four ways', 27]], 17, 27,
+      { startedBefore: 9 * DAY - 63, lasted: 2 * DAY + 315 }],
+    ['Decide the retention window', 'How long should the relay keep edits?', '30 days, because field crews can be offline for three weeks.',
+      [['decision', 'Keep 30 days of edits (was 7)', 31]], 28, 31, { startedBefore: 5 * DAY, lasted: 35 }],
+    ['Measure a far-behind device', 'What happens when a device is 10k edits behind?', 'Slow but correct at 10k; the relay runs out of memory at 50k.',
+      [['result', 'A 10k-edit backlog takes 41 s to replay', 35], ['failure', 'Relay memory hits the limit at 50k edits', 38]], 32, 39, { startedBefore: 4 * DAY, lasted: 150 }],
+    ['Try streaming replay', 'Make a 50k-edit backlog replay without the memory spike.', 'Replay streams in pages of 500 and memory stays flat.',
+      [['pivot', 'Batch replay dropped; stream in pages of 500', 43], ['decision', 'Replay in pages of 500 edits', 44], ['result', '50k backlog replays in constant memory', 51]], 40, 52,
+      { startedBefore: 3 * DAY, lasted: 495 }],
+    ['Check replay after a relay restart', 'Does a restart in the middle of a replay lose anything?', 'No; the cursor resumes from the last acknowledged edit.',
+      [['result', 'Restart mid-replay: 0 edits lost in 50 runs', 55]], 53, 55, { startedBefore: 2 * DAY, lasted: 50 }],
+    ['Add backpressure for far-behind devices', 'Slow the senders when a device is 10k edits behind.', 'The draft passes 3 of 5 cases.',
+      [['decision', 'Signal backpressure per document', 57], ['failure', 'Reconnect-storm case still fails', 59]], 56, 59, { startedBefore: DAY, lasted: 0 }],
+  ],
+};
+const DRAWN: Record<string, typeof LONG> = { 'Relay replay ordering': LONG };
+/** A session the map writer has not reached. It belongs to no project: module items cite the chapters of every project session. */
+const UNMAPPED: Record<string, number> = { 'Draft a reply to the landlord': 3 };
+
+function outlineOf(session: Session): Outline {
+  const drawn = DRAWN[session.title];
+  if (drawn) return drawn.outline;
+  if (session.title in UNMAPPED) return [];
+  const isOpen = session.bucket === 'running' || session.bucket === 'needs_input';
+  return CJK.test(session.title) ? [
+    ['商定做法', `问怎样着手“${session.title}”。`, '决定先量出现状，再做最小的改动。', [['decision', '先测量，再动手。', 3]], 1, 5, null],
+    ['第一次尝试', '要一个能跑通的版本。', '跑通了，五个用例里有一个失败。', [['result', '第一次运行通过 3 个用例。', 9], ['failure', '突发重连的用例超时。', 11]], 6, 12, null],
+    ['换一条路', '失败之后要求换一种做法。', isOpen ? '还在进行。' : '改完后全部通过。', [['pivot', '改为单独处理失败的用例。', 14]], 13, 16, null],
+  ] : [
+    ['Agree on the approach', `Asked how to go about “${session.title}”.`, 'Settled on measuring first, then the smallest change.', [['decision', 'Measure before changing anything.', 3]], 1, 5, null],
+    ['First attempt', 'Asked for a first working version.', 'It ran, and one of five cases failed.', [['result', 'The first run passed 3 of 5 cases.', 9], ['failure', 'The burst case timed out.', 11]], 6, 12, null],
+    ['Change of plan', 'Asked to try the other approach after the failure.', isOpen ? 'Still in progress.' : 'Every case passes after the change.', [['pivot', 'Handle the failing case on its own.', 14]], 13, 16, null],
+  ];
+}
 
 export function chaptersOf(session: Session) {
   const address = 's:' + session.short;
   const isOpen = session.bucket === 'running' || session.bucket === 'needs_input';
   const turn = (n: number): string => `${address}#${n}`;
   const told = (line: string, ...turns: number[]) => ({ text: line, sources: turns.map(turn) });
-  const outline: Array<[string, string, string, Array<['decision' | 'result' | 'failure' | 'pivot', string, number]>, number, number]> = CJK.test(session.title) ? [
-    ['商定做法', `问怎样着手“${session.title}”。`, '决定先量出现状，再做最小的改动。', [['decision', '先测量，再动手。', 3]], 1, 5],
-    ['第一次尝试', '要一个能跑通的版本。', '跑通了，五个用例里有一个失败。', [['result', '第一次运行通过 3 个用例。', 9], ['failure', '突发重连的用例超时。', 11]], 6, 12],
-    ['换一条路', '失败之后要求换一种做法。', isOpen ? '还在进行。' : '改完后全部通过。', [['pivot', '改为单独处理失败的用例。', 14]], 13, 16],
-  ] : [
-    ['Agree on the approach', `Asked how to go about “${session.title}”.`, 'Settled on measuring first, then the smallest change.', [['decision', 'Measure before changing anything.', 3]], 1, 5],
-    ['First attempt', 'Asked for a first working version.', 'It ran, and one of five cases failed.', [['result', 'The first run passed 3 of 5 cases.', 9], ['failure', 'The burst case timed out.', 11]], 6, 12],
-    ['Change of plan', 'Asked to try the other approach after the failure.', isOpen ? 'Still in progress.' : 'Every case passes after the change.', [['pivot', 'Handle the failing case on its own.', 14]], 13, 16],
-  ];
-  const started = Date.parse(session.since) - 3 * 60 * MINUTE_MS;
-  return outline.map(([title, asked, outcome, moments, first, last], index) => ({
-    position: index + 1, title, asked: told(asked, first), outcome: told(outcome, last - 1, last),
-    key_moments: moments.map(([kind, line, at]) => ({ kind, text: line, turn: turn(at) })), first_turn: turn(first), last_turn: turn(last),
-    started_at: new Date(started + index * 60 * MINUTE_MS).toISOString(), ended_at: index === 2 && isOpen ? null : new Date(started + (index + 1) * 60 * MINUTE_MS).toISOString(),
-    closed: !(index === 2 && isOpen),
-  }));
+  const outline = outlineOf(session);
+  const last = Date.parse(session.since);
+  const started = last - 3 * 60 * MINUTE_MS;
+  return outline.map(([title, asked, outcome, moments, first, end, times], index) => {
+    const isCurrent = isOpen && index === outline.length - 1;
+    const from = times ? last - times.startedBefore * MINUTE_MS : started + index * 60 * MINUTE_MS;
+    return {
+      position: index + 1, title, asked: told(asked, first), outcome: told(outcome, ...(end > first ? [end - 1, end] : [end])),
+      key_moments: moments.map(([kind, line, at]) => ({ kind, text: line, turn: turn(at) })), first_turn: turn(first), last_turn: turn(end),
+      started_at: new Date(from).toISOString(), ended_at: isCurrent ? null : new Date(times ? from + times.lasted * MINUTE_MS : from + 60 * MINUTE_MS).toISOString(),
+      closed: !isCurrent,
+    };
+  });
 }
 
+/** The map as `base.session-map` gives it, before the fake base adds the session's projects and agent. */
 export function sessionMapOf(session: Session) {
   const chapters = chaptersOf(session);
+  const drawn = DRAWN[session.title];
+  const last = chapters.at(-1);
   // A running session has turns its map has not caught up with.
   const isBehind = session.bucket === 'running';
-  const last = chapters.at(-1)!;
+  const asOfTurn = drawn?.asOfTurn ?? (last ? 16 : 0);
+  const turns = drawn?.turns ?? UNMAPPED[session.title] ?? (isBehind ? 18 : 16);
+  const told = (text: string, numbers: number[]) => ({ text, sources: numbers.map((n) => `s:${session.short}#${n}`) });
   return {
     session: 's:' + session.short, title: session.title, bucket: session.bucket, bucket_reason: session.reason, bucket_since: session.since,
-    header: { goal: chapters[0].asked, state: last.outcome, next: session.bucket === 'done' ? null : { text: last.key_moments[0].text, sources: [last.key_moments[0].turn] } },
-    chapters, as_of_turn: 16, turns: isBehind ? 18 : 16, turns_behind: isBehind ? 2 : 0,
+    header: drawn ? {
+      goal: told(...drawn.header.goal), state: told(...drawn.header.state), next: told(...drawn.header.next),
+    } : last ? {
+      goal: chapters[0].asked, state: last.outcome,
+      next: session.bucket === 'done' ? null : { text: last.key_moments.at(-1)!.text, sources: [last.key_moments.at(-1)!.turn] },
+    } : null,
+    chapters, as_of_turn: asOfTurn, turns, turns_behind: turns - asOfTurn,
   };
+}
+
+/** A turn as the turn record lists it: the user's message, two tool calls, the agent's answer. */
+function turnItems(session: Session, address: string, n: number) {
+  const chapter = chaptersOf(session).find((each) => Number(each.first_turn.split('#')[1]) <= n && n <= Number(each.last_turn.split('#')[1]));
+  const moment = chapter?.key_moments.find((each) => each.turn === address);
+  const isChinese = CJK.test(session.title);
+  const user = chapter && chapter.first_turn === address ? chapter.asked.text : isChinese ? '继续，把结果告诉我。' : 'Go on, and tell me what you find.';
+  const answer = moment?.text ?? (chapter && chapter.last_turn === address ? chapter.outcome.text
+    : isChinese ? '五个用例里三个通过；突发重连的用例超时，日志显示队列超过 500 条后停住。'
+      : 'Three of five pass. The burst case times out and the ordering case is flaky; the log shows the queue stalls once it holds more than 500 entries.');
+  const item = (nth: number, kind: string, text: string, tool: { name: string; input: string; status: string; exit_code: number | null } | null = null) =>
+    ({ address: `${address}.${nth}`, kind, text, refused: false, tool });
+  return [
+    item(1, 'user', user),
+    item(2, 'tool', '', { name: 'Read', input: 'relay/replay.ts', status: 'completed', exit_code: null }),
+    item(3, 'tool', '', { name: 'Bash', input: 'npm test -- replay --grep "far-behind device" --reporter verbose', status: 'failed', exit_code: 1 }),
+    // Every fifth turn holds a passage the summary model refused: flagged, and shown as it was recorded.
+    { ...item(4, 'assistant', answer), refused: n % 5 === 0 },
+  ];
 }
 
 /** The record at `address`, which is the session's own: `part` is what follows `#` (`c2`, `7`, `7.3`). */
@@ -50,29 +137,44 @@ export function sessionRecord(session: Session, address: string, part: string, o
     const chapter = chaptersOf(session)[Number(part.slice(1)) - 1];
     if (!chapter) return null;
     const [first, last] = [chapter.first_turn, chapter.last_turn].map((turn) => Number(turn.split('#')[1]));
+    const listed = Math.min(last - first + 1, OUTLINE_TURNS);
     return {
-      kind: 'chapter' as const, address, session: 's:' + session.short, session_title: session.title, chapter, earlier: chapter.position - 1,
-      turns: Array.from({ length: last - first + 1 }, (_, nth) => ({
-        address: `s:${session.short}#${first + nth}`, n: first + nth, ts_start: chapter.started_at, ts_end: chapter.started_at, user: nth === 0 ? chapter.asked.text : 'Go on.',
-        assistant: nth === last - first ? chapter.outcome.text : 'Working through the next case.', refused: false, user_refused: false, assistant_refused: false,
-        in_progress: !chapter.closed && nth === last - first, tool_calls: 2 + (nth % 3), tool_failures: nth === 2 ? 1 : 0,
-      })),
+      kind: 'chapter' as const, address, session: 's:' + session.short, session_title: session.title, chapter, earlier: last - first + 1 - listed,
+      turns: Array.from({ length: listed }, (_, nth) => {
+        const n = last - listed + 1 + nth;
+        const items = turnItems(session, `s:${session.short}#${n}`, n);
+        return {
+          address: `s:${session.short}#${n}`, n, ts_start: chapter.started_at, ts_end: chapter.started_at, user: items[0].text, assistant: items[3].text,
+          refused: items[3].refused, user_refused: false, assistant_refused: items[3].refused, in_progress: !chapter.closed && n === last, tool_calls: 2, tool_failures: 1,
+        };
+      }),
     };
   }
   if (part.includes('.')) {
-    const body = 'A long tool output, one line after another.\n'.repeat(60);
+    const body = 'FAIL replay/far-behind.test.ts\n  expected edit order [a1,b1,a2,b2]\n  received            [a1,a2,b1,b2]\n'.repeat(12);
     const end = offset + ITEM_PAGE_CHARS;
     return { kind: 'item' as const, address, text: body.slice(offset, end), total: body.length, next_offset: end < body.length ? end : null, refused: false, missing: false };
   }
-  const item = (n: number, kind: string, line: string, tool: { name: string; input: string; status: string; exit_code: number | null } | null = null) =>
-    ({ address: `${address}.${n}`, kind, text: line, refused: false, tool });
+  const n = Number(part);
+  const items = turnItems(session, address, n);
   return {
-    kind: 'turn' as const, address, session: { short_id: session.short, title: session.title }, ts_start: session.since, ts_end: session.since, refusal_note: null,
-    items: [
-      item(1, 'user', 'Run it against the five cases and tell me which fail.'),
-      item(2, 'tool', 'ran the case suite', { name: 'Bash', input: 'npm test -- cases', status: 'completed', exit_code: 1 }),
-      item(3, 'assistant', 'Three of five pass. The burst case times out and the ordering case is flaky; the log shows the queue stalls once it holds more than 500 entries.'),
-      { ...item(4, 'tool', '', { name: 'Read', input: 'relay/queue.ts', status: 'completed', exit_code: null }), refused: true },
-    ],
+    kind: 'turn' as const, address, session: { short_id: session.short, title: session.title }, ts_start: session.since, ts_end: session.since,
+    // The server's own note, in its own words, whenever an item of the turn was refused.
+    refusal_note: items.some((item) => item.refused) ? '此段曾被摘要模型拒绝，中心没有它的摘要' : null,
+    items,
+  };
+}
+
+/** An excerpt or a digest of `quoted`; `key` is what follows `chunk:` or `digest:`, lines cited after `#`. */
+export function excerptRecord(quoted: Session, kind: 'chunk' | 'digest', address: string, key: string) {
+  const text = Array.from({ length: 30 }, (_, nth) => `${String(nth + 1).padStart(2, ' ')}  ${nth % 3 === 0 ? 'assistant' : 'tool'}: replay page ${nth + 1} of 30 acknowledged`).join('\n');
+  const [, first, last] = /#L(\d+)(?:-L(\d+))?$/.exec(key) ?? [];
+  return {
+    kind, address, session: { short_id: quoted.short, title: quoted.title }, ts_start: quoted.since, ts_end: quoted.since,
+    cited_lines: first === undefined ? null : text.split('\n').slice(Number(first) - 1, Number(last ?? first)).join('\n'),
+    digest: kind === 'digest' ? {
+      topics: [{ label: 'Catch-up', summary: 'Three of five cases pass.' }], decisions: ['Replay in pages of 500 edits.'], progress: [{ text: 'Burst case isolated.', turns: [11] }],
+    } : null,
+    chunks: [{ id: Number.parseInt(key, 10), kind: 'transcript', text, truncated: kind === 'chunk' }],
   };
 }

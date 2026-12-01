@@ -48,6 +48,7 @@ function Button({ label, onPress, disabled, accessibilityLabel, expanded }: { la
     <Text style={{ ...font(-1), color: colors.foreground, fontWeight: '500' }}>{label}</Text>
   </Pressable>;
 }
+export { Button as SettingsButton };
 export function SettingsAction({ actionLabel, onPress, disabled, accessibilityLabel, ...row }: Row & {
   actionLabel: string; onPress(): void; disabled?: boolean; accessibilityLabel?: string;
 }) {

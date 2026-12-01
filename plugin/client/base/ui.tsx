@@ -14,6 +14,7 @@ import { layoutFor, type Layout } from './layout.ts';
 
 const LayoutContext = createContext<Layout>('desktop');
 export const useLayout = (): Layout => useContext(LayoutContext);
+export const LayoutProvider = LayoutContext.Provider;
 
 type Tone = 'normal' | 'muted' | 'warning' | 'danger' | 'success' | 'accent' | 'onAccent';
 function useToneColor(tone: Tone): string {

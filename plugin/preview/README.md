@@ -18,7 +18,13 @@ address bar holds the same choices, so a state can be linked:
 /?screen=base-home&theme=light&layout=phone
 /?screen=base-project&p.id=p_1          a screen's params are prefixed with "p."
 /?screen=preview-gallery                every shared primitive in each state
+/?screen=preview-agent&p.agent=agent-daa66d13   a conversation with its composer pills; Map opens the Session map
+/?screen=preview-settings               the settings screen's Projects tab: areas and session maps
 ```
+
+`preview-agent` without `p.agent` lists the agents. Beside the long session (`agent-daa66d13`) there are an ended one
+(`agent-17156075@studio`), one of no project with no map yet (`agent-1a7389f7`), a Chinese one in progress
+(`agent-538453d7`), and `agent-new`, which Paseo lists but Task Manager has not collected.
 
 A screen id that nothing registers yet shows a placeholder with its params. What Paseo itself would do (open an agent,
 open settings) is written under the frame instead of done.
@@ -29,6 +35,7 @@ open settings) is written under the frame instead of done.
 npm run preview:shoot -- base-home
 npm run preview:shoot -- base-review --name step1 --click "Start review · 10 Focus projects" --click Undo
 npm run preview:shoot -- base-project --param id=p_1 --out /tmp/shots
+npm run preview:shoot -- preview-agent --param agent=agent-daa66d13 --click Map
 ```
 
 Each run writes six PNGs (three layouts, dark and light) of the whole page to the system temp directory, under

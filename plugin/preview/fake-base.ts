@@ -7,8 +7,9 @@ import {
   baseAreas, baseAreasWrite, baseBriefing, baseHome, baseMapQueue, baseModule, baseOperate, baseProject, baseProjectChanges, baseRecord, baseSearch, baseSeen, baseSessionMap,
   baseSessions,
 } from '../shared/base.ts';
+import { boardSessionMaps } from '../shared/board-writes.ts';
 
-import { chaptersOf, CJK, sessionMapOf, sessionRecord, type Session } from './fake-sessions.ts';
+import { chaptersOf, CJK, excerptRecord, sessionMapOf, sessionRecord, type Session } from './fake-sessions.ts';
 import { AREAS, CLOSED_PROJECTS, projectSeeds, SOURCES, UNLINKED_SESSIONS, type Bucket, type ChangeSeed, type SessionSeed } from './fixtures.ts';
 
 // A stand-in for the plugin's server: it answers every `base.*` call from the fixtures and applies the user's
@@ -53,6 +54,8 @@ export function createFakeBase(clock: Date): FakeBase {
   let ids = 0;
   let eventIds = 5000;
   let hasSeenBriefing = false;
+  /** The maps waiting to be written and the sessions with none, as `base.map-queue` and `board.session-maps` count them. */
+  const mapQueue = { due: 3, stopped: 1, unmapped: 40 };
 
   const sessions: Session[] = [];
   const addSessions = (project: string | null, seeds: SessionSeed[]): void => {
@@ -244,13 +247,7 @@ export function createFakeBase(clock: Date): FakeBase {
     if (session) return sessionRecord(session, address, part, offset);
     const [, kind, key] = /^(chunk|digest|event|question):(.+)$/.exec(address) ?? [];
     const quoted = sessions[0];
-    if (kind === 'chunk' || kind === 'digest') {
-      return {
-        kind, address, session: { short_id: quoted.short, title: quoted.title }, ts_start: quoted.since, ts_end: quoted.since, cited_lines: kind === 'chunk' ? 'L3-L5' : null,
-        digest: kind === 'digest' ? { topics: [{ label: 'Catch-up', summary: 'Three of five cases pass.' }], decisions: ['Replay in pages of 500 edits.'], progress: [{ text: 'Burst case isolated.', turns: [11] }] } : null,
-        chunks: [{ id: Number(key), kind: 'assistant', text: 'Three of five pass.\nThe burst case times out.\nThe queue stalls above 500 entries.', truncated: false }],
-      };
-    }
+    if (kind === 'chunk' || kind === 'digest') return excerptRecord(quoted, kind, address, key);
     if (kind === 'event' && events.has(Number(key))) {
       const owner = find(events.get(Number(key))!.project)!;
       const change = owner.changes.find((each) => each.event_id === Number(key));
@@ -409,7 +406,13 @@ export function createFakeBase(clock: Date): FakeBase {
       since: ago(7 * 24 * 60), changes: find(project)!.changes.map(({ event_id, at, op, module, list, text }) => ({ event_id, at, op, module, list, text, reverted_by: revertedBy.get(event_id) ?? null })),
     }),
     [baseSearch.name]: ({ query, area }: { query: string; area?: string }) => value(search(query, area)),
-    [baseMapQueue.name]: () => value({ due: 3, stopped: 1, unmapped: 40 }),
+    [baseMapQueue.name]: () => value({ ...mapQueue }),
+    [boardSessionMaps.name]: ({ action, limit }: { action: 'backfill' | 'retry'; limit?: number }) => {
+      const changed = action === 'backfill' ? Math.min(limit!, mapQueue.unmapped) : mapQueue.stopped;
+      if (action === 'backfill') Object.assign(mapQueue, { unmapped: mapQueue.unmapped - changed, due: mapQueue.due + changed });
+      else mapQueue.stopped = 0;
+      return { changed, ...mapQueue };
+    },
     [baseOperate.name]: ({ op, args }: { op: string; args: Record<string, unknown> }) => operate(op, args),
     [baseAreasWrite.name]: ({ areas: wanted }: { areas: string[] }) => {
       const used = projects.find((project) => project.area !== null && !wanted.includes(project.area));
@@ -452,7 +455,7 @@ export function createFakeBase(clock: Date): FakeBase {
         [baseSessionMap, { agentId: 'agent-' + sessions[0].short, serverId: PREVIEW_HOST }], [baseSessionMap, { agentId: 'agent-gone', serverId: PREVIEW_HOST }],
         [baseSessionMap, { session: 's:nosuchsession' }], [baseMapQueue, {}],
         ...[['relay'], ['备份', 'Personal'], ['first'], ['nothing like this']].map(([query, area]): [PluginRpcContract, unknown] => [baseSearch, { query, area }]),
-        ...[...cited, 'chunk:12', 'digest:7', 'event:5001', 'question:q_1', 'question:q_none'].map((address): [PluginRpcContract, unknown] => [baseRecord, { address }]),
+        ...[...cited, 'chunk:12', 'chunk:12#L14-L16', 'digest:7', 'event:5001', 'question:q_1', 'question:q_none'].map((address): [PluginRpcContract, unknown] => [baseRecord, { address }]),
       ];
     },
   };
