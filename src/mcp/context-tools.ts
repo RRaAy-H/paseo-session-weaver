@@ -4,9 +4,11 @@ import type { ToolUsage } from '../server/tool-storage.ts';
 import { explicitItem, explicitTurn, type Upstream } from '../context/upstream.ts';
 import { z } from 'zod';
 
-import { ContextAddressError, parseAddress } from '../context/address.ts';
+import { ContextAddressError, parseAddress, parseChapterAddress } from '../context/address.ts';
 import { markOverviewRead, readOverview, readSession, readTurn, ISOLATED_TEXT, REFUSAL_NOTE, resolveSession } from '../context/read.ts';
-import { getSessionMap } from '../context/session-map.ts';
+import type { SessionContext } from '../context/read.ts';
+import { getSessionMap, readChapter } from '../context/session-map.ts';
+import type { Chapter } from '../context/session-map.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import type { SourceConfig } from '../server/coverage.ts';
 import { searchContext } from '../server/search.ts';
@@ -73,7 +75,7 @@ export function sessionTools(db: DatabaseSync, deps: DomainDeps, background: boo
     defineTool(
       {
         name: background ? 'get_session' : 'pm_get_session',
-        description: '按 session 地址或短 ID 查看会话概要（目标、状态、下一步和各章节，每条陈述后面是它依据的回合地址），其后是回合大纲。先读概要，要细节再将回合地址交给 pm_get_turn；可用 before 向前翻页。',
+        description: '按 session 地址或短 ID 查看会话概要（目标、状态、下一步和各章节，每条陈述后面是它依据的回合地址），其后是回合大纲。先读概要，要细节再将回合地址交给 pm_get_turn；可用 before 向前翻页。给章节地址（s:…#c3）时只返回那一章和它的回合大纲。',
         input: {
           session: z.string().min(1),
           before: z.number().int().positive().optional(),
@@ -81,24 +83,41 @@ export function sessionTools(db: DatabaseSync, deps: DomainDeps, background: boo
         },
       },
       (args) => {
+        const cited = (label: string, statement: { text: string; sources: string[] }) => `${label}：${oneLine(statement.text)} · ${statement.sources.join(' ')}`;
+        const chapterLines = (c: Chapter): string[] => [
+          `第 ${c.position} 章 · ${oneLine(c.title)} · ${c.started_at ?? '?'}–${c.ended_at ?? '?'}${c.closed ? '' : ' · 未结束'} · ${c.first_turn} 至 ${c.last_turn}`,
+          '  ' + cited('要求', c.asked),
+          '  ' + cited('结果', c.outcome),
+          ...c.key_moments.map((m) => `  - ${MOMENT_LABEL[m.kind]}：${oneLine(m.text)} · ${m.turn}`),
+        ];
+        const turnLine = (t: SessionContext['turns'][number]): string =>
+          `- ${t.ts_start ?? '?'}–${t.ts_end ?? '?'} · ${oneLine(t.user)} → ${oneLine(t.assistant) || '—'} · 工具 ${t.tool_calls}/失败 ${t.tool_failures}${t.in_progress ? ' · 进行中' : ''}${t.refused ? ' · ' + (background ? ISOLATED_TEXT : REFUSAL_NOTE) : ''} · ${t.address}`;
+
+        // A chapter address opens the layer below that chapter: its own lines, then its turns.
+        const cites = parseChapterAddress(args.session);
+        if (cites) {
+          const found = readChapter(db, deps.now(), cites.session, cites.chapter, background);
+          if (!found) throw new ContextAddressError(`找不到章节：${args.session}`);
+          return {
+            text: [
+              `${found.session_title} · ${found.session}`,
+              ...chapterLines(found.chapter),
+              ...found.turns.map(turnLine),
+              ...(found.earlier ? [`这一章更早还有 ${found.earlier} 回合，用 pm_get_session 传 before=${found.turns[0].n} 翻看 · ${found.session}`] : []),
+            ].join('\n'),
+          };
+        }
+
         const addr = parseAddress(args.session.startsWith('s:') ? args.session : 's:' + args.session);
         if (addr.kind !== 'session') throw new ContextAddressError('需要 session 地址');
         const s = readSession(db, deps.now(), addr.session, args, background);
         const lines = [`${s.title} · ${s.machine} · ${s.status} · ${s.projects.join('、') || '未归属'} · ${s.address}`];
         const map = getSessionMap(db, deps.now(), s.key);
-        const cited = (label: string, statement: { text: string; sources: string[] }) => `${label}：${oneLine(statement.text)} · ${statement.sources.join(' ')}`;
         if (map.header) {
           lines.push(cited('目标', map.header.goal), cited('状态', map.header.state));
           if (map.header.next) lines.push(cited('下一步', map.header.next));
         }
-        for (const c of map.chapters) {
-          lines.push(
-            `第 ${c.position} 章 · ${oneLine(c.title)} · ${c.started_at ?? '?'}–${c.ended_at ?? '?'}${c.closed ? '' : ' · 未结束'} · ${c.first_turn} 至 ${c.last_turn}`,
-            '  ' + cited('要求', c.asked),
-            '  ' + cited('结果', c.outcome),
-            ...c.key_moments.map((m) => `  - ${MOMENT_LABEL[m.kind]}：${oneLine(m.text)} · ${m.turn}`),
-          );
-        }
+        for (const c of map.chapters) lines.push(...chapterLines(c));
         if (map.chapters.length && map.turns_behind) lines.push(`概要截至回合 ${map.as_of_turn}，之后的 ${map.turns_behind} 回合只在下面的大纲里 · ${s.address}`);
         // The card is the older, unsourced form of the header; it stays for sessions that have no map yet.
         if (s.card && !map.header)
@@ -110,10 +129,7 @@ export function sessionTools(db: DatabaseSync, deps: DomainDeps, background: boo
             '没有回合索引',
             ...s.digests.map((d) => `${d.ts_end ?? ''} · ${oneLine(d.json ?? '').slice(0, 200)} · digest:${d.id}`),
           );
-        for (const t of s.turns)
-          lines.push(
-            `- ${t.ts_start ?? '?'}–${t.ts_end ?? '?'} · ${oneLine(t.user)} → ${oneLine(t.assistant) || '—'} · 工具 ${t.tool_calls}/失败 ${t.tool_failures}${t.in_progress ? ' · 进行中' : ''}${t.refused ? ' · ' + (background ? ISOLATED_TEXT : REFUSAL_NOTE) : ''} · ${t.address}`,
-          );
+        lines.push(...s.turns.map(turnLine));
         if (s.earlier_digests) lines.push(`还有 ${s.earlier_digests} 份更早摘要，传 before=${s.digests.at(-1)!.id} · ${s.address}`);
         if (s.earlier) lines.push(`更早还有 ${s.earlier} 回合，传 before=${s.turns[0].n} · ${s.address}`);
         return { text: lines.join('\n') };

@@ -85,6 +85,7 @@ test('exposes exactly the read tools and pm_report, each with a description', ()
     'pm_list_sessions',
     'pm_report',
     'pm_overview', 'pm_get_session', 'pm_get_turn', 'pm_read_raw',
+    'pm_briefing', 'pm_home', 'pm_board', 'pm_module', 'pm_get_source',
   ]);
   for (const tool of tools) expect(tool.description.length).toBeGreaterThan(40);
 });

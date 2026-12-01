@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-import { ContextAddressError, parseAddress, type Address } from '../../src/context/address.ts';
+import { ContextAddressError, parseAddress, parseChapterAddress, type Address } from '../../src/context/address.ts';
 import { MAX_MERGE_HOPS } from '../../src/server/sessions-repo.ts';
 import { shortIdSource } from '../../src/shared/session-key.ts';
 import { opLabel } from '../client/labels.ts';
@@ -15,7 +15,7 @@ const queries = {
   q: `SELECT id, prompt AS label FROM questions WHERE id IN ${ids}`,
   event: `SELECT e.id, e.op, p.title FROM events e LEFT JOIN projects p ON p.id=e.project_id AND p.deleted_at IS NULL WHERE e.id IN ${ids}`,
   digest: `SELECT id, session_key FROM digests WHERE id IN ${ids}`,
-  chunk: `SELECT id, session_key FROM chunks WHERE id IN ${ids}`,
+  chunk: `SELECT id, session_key, kind FROM chunks WHERE id IN ${ids}`,
 };
 type Kind = keyof typeof queries;
 type Session = { key: string; title: string | null; merged_into: string | null };
@@ -68,7 +68,10 @@ function addSessionLabels(db: DatabaseSync, directory: ReturnType<typeof session
 export function citationLabels(db: DatabaseSync, refs: string[]): Record<string, string> {
   const groups = new Map<Kind, { ref: string; id: string }[]>();
   const sessions: CitedSession[] = [];
+  const chapters: { ref: string; session: string; chapter: number }[] = [];
   for (const ref of new Set(refs)) {
+    const chapter = parseChapterAddress(ref);
+    if (chapter) { chapters.push({ ref, ...chapter }); continue; }
     if (ref.startsWith('s:')) {
       try { sessions.push({ ref, address: parseAddress(ref) }); }
       catch (error) { if (!(error instanceof ContextAddressError)) throw error; }
@@ -85,8 +88,16 @@ export function citationLabels(db: DatabaseSync, refs: string[]): Record<string,
     groups.set(kind, group);
   }
   const labels: Record<string, string> = {};
-  const directory = sessions.length || groups.has('chunk') || groups.has('digest') ? sessionDirectory(db) : undefined;
+  const directory = sessions.length || chapters.length || groups.has('chunk') || groups.has('digest') ? sessionDirectory(db) : undefined;
   if (directory && sessions.length) addSessionLabels(db, directory, sessions, labels);
+  if (directory && chapters.length) {
+    const chapterTitle = db.prepare('SELECT title FROM session_chapters WHERE session_key=? AND position=?');
+    for (const { ref, session, chapter } of chapters) {
+      const cited = directory.byPrefix(session);
+      const title = cited && chapterTitle.get(cited.key, chapter)?.title;
+      if (cited?.title && typeof title === 'string') labels[ref] = cited.title + ' · ' + title;
+    }
+  }
   for (const [kind, group] of groups) {
     const rows = db.prepare(queries[kind]).all(JSON.stringify(group.map(r => r.id)));
     const byId = new Map(rows.map(row => [String(row.id), row]));
@@ -97,7 +108,9 @@ export function citationLabels(db: DatabaseSync, refs: string[]): Record<string,
         labels[ref] = [opLabel(String(row.op), 'Project change'), row.title].filter(Boolean).join(' · ');
       } else if (kind === 'chunk' || kind === 'digest') {
         const title = directory?.current(String(row.session_key))?.title;
-        if (title) labels[ref] = [title, (kind === 'chunk' ? 'Excerpt ' : 'Digest ') + id, ref.split('#')[1]].filter(Boolean).join(' · ');
+        // A report can be filed under no session; it is still a named thing.
+        const name = row.kind === 'report' ? 'Report ' : kind === 'chunk' ? 'Excerpt ' : 'Digest ';
+        if (title || row.kind === 'report') labels[ref] = [title, name + id, ref.split('#')[1]].filter(Boolean).join(' · ');
       } else if (typeof row.label === 'string' && row.label.trim()) labels[ref] = row.label;
     }
   }

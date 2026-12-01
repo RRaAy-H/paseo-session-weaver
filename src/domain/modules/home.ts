@@ -126,6 +126,8 @@ export function homeLines(db: DatabaseSync, now: Date, scope: { area?: string },
   };
 }
 
+/** The reader whose visits the briefing counts from for the user and whoever speaks to them: the home page marks it. */
+export const USER_READER = 'user';
 /** A briefing is read aloud: more than this many sentences is no longer brief. */
 export const BRIEFING_LIMIT = 7;
 /** A reader with no earlier visit is told about the positions that changed in the last day. */

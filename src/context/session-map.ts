@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 
 import type { SessionBucket } from '../server/session-bucket.ts';
 import { getSession } from '../server/sessions-repo.ts';
+import { readSession, resolveSession } from './read.ts';
+import type { SessionContext } from './read.ts';
 
 // Layer 1 of the memory: a session as a header plus chapters. Written by understand/chapters.ts; read here by the
 // session panel and the MCP session tool. Every statement names the turns it rests on, so a reader goes one layer
@@ -104,4 +106,35 @@ export function getSessionMap(db: DatabaseSync, now: Date, sessionKey: string): 
     turns: Number(counts.turns),
     turns_behind: Number(counts.behind),
   };
+}
+
+/** Most turns a chapter's outline lists: a longer chapter shows its last ones. */
+export const CHAPTER_OUTLINE_TURNS = 100;
+
+export type ChapterRecord = {
+  /** The session's address, `s:<short>`. */
+  session: string;
+  session_title: string;
+  chapter: Chapter;
+  /** The outline of the chapter's turns, oldest first, as the session page lists them. */
+  turns: SessionContext['turns'];
+  /** Turns of the chapter before the listed ones. */
+  earlier: number;
+};
+
+/**
+ * One chapter with the outline of its turns, which is what a chapter address opens: the layer below a chapter is its
+ * turns. `null` when the session has no such chapter; an unknown session throws as every address read does.
+ * `background` hides refused text the way `readSession` does.
+ */
+export function readChapter(db: DatabaseSync, now: Date, shortId: string, position: number, background = false): ChapterRecord | null {
+  const { key } = resolveSession(db, shortId);
+  const map = getSessionMap(db, now, key);
+  const chapter = map.chapters.find((candidate) => candidate.position === position);
+  if (!chapter) return null;
+  const first = Number(chapter.first_turn.split('#')[1]);
+  const last = Number(chapter.last_turn.split('#')[1]);
+  const turns = readSession(db, now, shortId, { before: last + 1, limit: CHAPTER_OUTLINE_TURNS }, background).turns.filter((turn) => turn.n >= first);
+  const { total } = db.prepare('SELECT count(*) AS total FROM turns WHERE session_key=? AND n BETWEEN ? AND ?').get(key, first, last) as { total: number };
+  return { session: map.session, session_title: map.title, chapter, turns, earlier: total - turns.length };
 }

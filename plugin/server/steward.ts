@@ -7,6 +7,7 @@ import { defineAgentTool, type PluginSessionOpenRequest } from '@getpaseo/plugin
 import { z } from 'zod';
 
 import type { DomainDeps } from '../../src/domain/types.ts';
+import { stewardTools } from '../../src/mcp/base-tools.ts';
 import type { OverviewSources } from '../../src/mcp/context-tools.ts';
 import { readTools } from '../../src/mcp/read-tools.ts';
 import type { StewardModel } from '../../src/shared/model-settings.ts';
@@ -20,10 +21,13 @@ const role = [
   'For a useful comparison of recorded nonnegative whole counts with the same unit, state the unit in a heading and use a standalone line "Chart: [label](address) = 3 | [other label](address) = 7". Substitute verified labels, addresses and counts. Otherwise keep the comparison in prose.',
   'For conversation evidence, cite the specific turn or message returned by pm_get_session or pm_get_turn. When a point has no recorded source, say so and omit the citation.',
   'Use the Paseo tools to list, message or create agents. Tell the user what you intend to send before sending it. Do not execute commands or edit files. Use pm_report for conclusions that belong on the board.',
+  'Project pages are made of modules. Read them one layer at a time: pm_briefing, pm_home, pm_board, pm_module, then pm_get_session and pm_get_turn; open chunk, digest and event addresses with pm_get_source.',
+  'You may add, edit, rank and complete module items with pm_add_item, pm_edit_item, pm_rank_items and pm_complete_item, giving the addresses you read as sources. You cannot delete, clear or restore items: name them and let the user remove them.',
 ].join(' ');
 const label = 'task-manager/role';
 const boardTools = new Set(['pm_overview', 'pm_get_brief', 'pm_get_project', 'pm_timeline', 'pm_search', 'pm_list_sessions',
-  'pm_get_session', 'pm_get_turn', 'pm_read_raw', 'pm_report']);
+  'pm_get_session', 'pm_get_turn', 'pm_read_raw', 'pm_report', 'pm_briefing', 'pm_home', 'pm_board', 'pm_module', 'pm_get_source',
+  'pm_add_item', 'pm_edit_item', 'pm_rank_items', 'pm_complete_item']);
 
 export async function createSteward(create: (options: PaseoAgentCreateOptions) => Promise<{ id: string }>, stateRoot: string,
   serverId: string, model: StewardModel, input: { question?: string; projectId?: string; requestKey?: string }): Promise<{ serverId: string; agentId: string }> {
@@ -69,7 +73,7 @@ type BoardContext = { db: DatabaseSync; deps: DomainDeps; sources: OverviewSourc
 export async function openSteward(request: PluginSessionOpenRequest, ready: () => BoardContext | Promise<BoardContext>): Promise<PluginSessionOpenRequest | undefined> {
   if (request.provider !== 'claude' || request.labels[label] !== 'steward' || request.purpose !== 'interactive') return;
   const { db, deps, sources } = await ready();
-  const definitions = readTools(db, deps, 'steward', sources, 'en').filter(t => boardTools.has(t.name));
+  const definitions = [...readTools(db, deps, 'steward', sources, 'en'), ...stewardTools(db, deps)].filter(t => boardTools.has(t.name));
   const instructions = [...(request.appendSystemPrompt ?? []), role];
   if (request.reason === 'create') {
     const at = deps.now().toISOString();

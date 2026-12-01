@@ -4,6 +4,7 @@ import { STREAM_MAX_EVENTS } from '../shared/stream-protocol.ts';
 import type { StreamEvent, StreamMessage } from '../shared/stream-protocol.ts';
 import type { LiveStatus } from '../shared/protocol.ts';
 import type { SchedulerStatus } from '../understand/status.ts';
+import { sessionState } from './session-bucket.ts';
 import { loadStatusContext, sourceHealth, statusIn } from './sources-repo.ts';
 import type { SourceRow } from './sources-repo.ts';
 
@@ -12,8 +13,11 @@ import type { SourceRow } from './sources-repo.ts';
 // whose daemon disconnected, goes offline when the clock passes its heartbeat), so one cheap read of a few signatures
 // covers them all.
 
-/** A cheap signature of everything the page shows; two equal states mean the page has nothing to re-read. */
-export type FeedState = { eventId: number; questions: string; sessions: string; status: string };
+/**
+ * A cheap signature of everything the page shows; two equal states mean the page has nothing to re-read. `bySession`
+ * holds each session's part of `sessions` under its key, so a listener can be told which sessions changed.
+ */
+export type FeedState = { eventId: number; questions: string; sessions: string; status: string; bySession: Map<string, string> };
 
 /** Reads the current signatures. `now` decides which sources count as offline; `status` is the scheduler's. */
 export function readFeedState(db: DatabaseSync, now: Date, status: SchedulerStatus): FeedState {
@@ -27,23 +31,46 @@ export function readFeedState(db: DatabaseSync, now: Date, status: SchedulerStat
     )
     .get() as { n: number; pending: number; last: number | null; resolved: string | null; evidence: number };
   // Each session's status by the same rule `/sessions` and the scheduler use, plus its sources' state, so the
-  // signature flips exactly when what a session shows (or a source badge) would change.
+  // signature flips exactly when what a session shows (or a source badge) would change. What it waits for (Paseo's
+  // bucket) can change with no status change, as when the user opens a finished agent; its map is written by the
+  // model with no event.
   const ctx = loadStatusContext(db, now);
-  const sessions = (
-    db
-      .prepare('SELECT key, live_status, lifecycle, ignored, merged_into, title, machine, content_owner FROM sessions ORDER BY key')
-      .all() as Array<{ key: string; live_status: LiveStatus; lifecycle: string; ignored: number; merged_into: string | null; title: string; machine: string | null; content_owner: string | null }>
-  ).map((r) => [
-    r.key,
-    statusIn(ctx, r, now),
-    r.lifecycle,
-    r.ignored,
-    r.merged_into,
-    r.title,
-    r.machine,
-    r.content_owner,
-    (ctx.observations.get(r.key) ?? []).map((o) => [o.source_id, o.live_status, o.lifecycle, o.fresh, o.content_state, o.gaps, o.checkpoint]),
-  ]);
+  const bySession = new Map(
+    (
+      db
+        .prepare(
+          `SELECT s.key, s.live_status, s.lifecycle, s.ignored, s.merged_into, s.title, s.machine, s.content_owner, s.status_changed_at,
+                  m.updated_at AS map_updated_at
+           FROM sessions s LEFT JOIN session_maps m ON m.session_key = s.key ORDER BY s.key`,
+        )
+        .all() as Array<{
+          key: string; live_status: LiveStatus; lifecycle: string; ignored: number; merged_into: string | null; title: string; machine: string | null;
+          content_owner: string | null; status_changed_at: string | null; map_updated_at: string | null;
+        }>
+    ).map((r) => {
+      const observations = ctx.observations.get(r.key) ?? [];
+      const effective = statusIn(ctx, r, now);
+      const waiting = sessionState(r, effective, observations);
+      return [
+        r.key,
+        JSON.stringify([
+          r.key,
+          effective,
+          r.lifecycle,
+          r.ignored,
+          r.merged_into,
+          r.title,
+          r.machine,
+          r.content_owner,
+          observations.map((o) => [o.source_id, o.live_status, o.lifecycle, o.fresh, o.content_state, o.gaps, o.checkpoint]),
+          waiting.bucket,
+          waiting.reason,
+          waiting.since,
+          r.map_updated_at,
+        ]),
+      ] as const;
+    }),
+  );
   const offline = [...ctx.sources.values()]
     .filter((src) => !sourceAlive(src, now))
     .map((src) => src.source_id)
@@ -53,8 +80,9 @@ export function readFeedState(db: DatabaseSync, now: Date, status: SchedulerStat
   return {
     eventId: m ?? 0,
     questions: JSON.stringify([q, activeSnoozes(db, now)]),
-    sessions: JSON.stringify({ sessions, offline }),
+    sessions: [...bySession.values(), JSON.stringify(offline)].join('\n'),
     status: JSON.stringify([status, preview]),
+    bySession,
   };
 }
 
@@ -91,7 +119,7 @@ export class ChangeFeed {
   private readonly status: () => SchedulerStatus;
   private readonly intervalMs: number;
   private readonly boardStatus?: () => unknown;
-  private readonly listeners = new Set<(msg: StreamMessage) => void>();
+  private readonly listeners = new Set<(msg: StreamMessage, sessions: string[]) => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private state: FeedState | null = null;
 
@@ -104,8 +132,17 @@ export class ChangeFeed {
   }
 
   subscribe(listener: (msg: StreamMessage) => void): () => void {
+    return this.subscribeWithSessions((msg) => listener(msg));
+  }
+
+  /**
+   * `subscribe` for a listener that re-reads single sessions: `sessions` are the keys of the sessions a `sessions`
+   * message is about (changed, new or gone), empty for every other message. The keys stay in this process: the stream
+   * to the browser sends the message alone.
+   */
+  subscribeWithSessions(listener: (msg: StreamMessage, sessions: string[]) => void): () => void {
     // A wrapper, so subscribing the same function twice gives two independent subscriptions.
-    const entry = (msg: StreamMessage) => listener(msg);
+    const entry = (msg: StreamMessage, sessions: string[]) => listener(msg, sessions);
     this.listeners.add(entry);
     if (this.timer === null) {
       this.state = null;
@@ -122,10 +159,15 @@ export class ChangeFeed {
 
   poll(): void {
     let messages: StreamMessage[];
+    let sessions: string[] = [];
     try {
       const next = readFeedState(this.db, this.now(), this.status());
       if (this.boardStatus) next.status += JSON.stringify(this.boardStatus());
-      messages = this.state === null ? [] : diffFeed(this.db, this.state, next);
+      const previous = this.state;
+      messages = previous === null ? [] : diffFeed(this.db, previous, next);
+      if (previous !== null && messages.some((msg) => msg.type === 'sessions')) {
+        sessions = [...new Set([...previous.bySession.keys(), ...next.bySession.keys()])].filter((key) => previous.bySession.get(key) !== next.bySession.get(key));
+      }
       this.state = next;
     } catch (err) {
       console.error(`agent-pm server: change feed poll failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -134,7 +176,7 @@ export class ChangeFeed {
     for (const msg of messages) {
       for (const listener of [...this.listeners]) {
         try {
-          listener(msg);
+          listener(msg, msg.type === 'sessions' ? sessions : []);
         } catch (err) {
           console.error(`agent-pm server: change feed listener failed: ${err instanceof Error ? err.message : String(err)}`);
         }

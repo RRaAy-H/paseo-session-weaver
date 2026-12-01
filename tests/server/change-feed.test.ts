@@ -154,6 +154,45 @@ test('machine going offline emits sessions without any write', () => {
   expect(diffFeed(db, online, offline)).toEqual([{ type: 'sessions' }]);
 });
 
+test('a finished agent the user has now opened emits sessions though its status did not change', () => {
+  snapshot('idle');
+  const unread = { pending_permissions: 0, has_pending_question: false, requires_attention: true, attention_reason: 'finished', attention_at: T0, last_error: null, last_user_message_at: null, has_active_turn: false, background_running: 0 };
+  db.prepare("INSERT INTO ingest_sources (source_id, kind, machine, collector_heartbeat) VALUES ('paseo:gx10', 'paseo', 'gx10', ?)").run(T0);
+  db.prepare(
+    `INSERT INTO session_sources (source_id, external_id, session_key, live_status, raw_status, lifecycle, last_seen, agent_state)
+     VALUES ('paseo:gx10', 'agent-1', ?, 'idle', 'idle', 'live', ?, ?)`,
+  ).run(CLAUDE_KEY, T0, JSON.stringify(unread));
+  const toReview = read();
+  db.prepare("UPDATE session_sources SET agent_state = ? WHERE external_id = 'agent-1'").run(JSON.stringify({ ...unread, requires_attention: false, attention_reason: null }));
+  expect(diffFeed(db, toReview, read())).toEqual([{ type: 'sessions' }]);
+});
+
+test('a rewritten session map emits sessions', () => {
+  snapshot('idle');
+  db.prepare("INSERT INTO session_maps (session_key, as_of_turn, updated_at) VALUES (?, 1, ?)").run(CLAUDE_KEY, T0);
+  const s0 = read();
+  db.prepare('UPDATE session_maps SET as_of_turn = 2, updated_at = ? WHERE session_key = ?').run(after(5).toISOString(), CLAUDE_KEY);
+  expect(diffFeed(db, s0, read())).toEqual([{ type: 'sessions' }]);
+});
+
+test('a listener that asks is told which sessions changed; a plain one gets the message alone', () => {
+  const other = 'codex:0a1b2c3d-0000-4000-8000-000000000000';
+  const both = (live_status: SnapshotSession['live_status']): void =>
+    applySnapshot(db, { machine: 'gx10', collector_version: '0.1.0', sessions: [session(live_status), { ...session('idle'), key: other, agent_kind: 'codex', native_id: other.slice('codex:'.length), terminal_id: 't2', pane_id: 'w1:1:2' }], purged: [] }, now);
+  both('idle');
+  const feed = new ChangeFeed(db, { now: () => now, status: () => status });
+  const told = vi.fn();
+  const plain = vi.fn();
+  feed.subscribeWithSessions(told);
+  feed.subscribe(plain);
+  both('working');
+  createProject();
+  feed.poll();
+  expect(told.mock.calls).toEqual([[expect.objectContaining({ type: 'events' }), []], [{ type: 'sessions' }, [CLAUDE_KEY]]]);
+  expect(plain.mock.calls).toEqual([[expect.objectContaining({ type: 'events' })], [{ type: 'sessions' }]]);
+  feed.stop();
+});
+
 test('status change emits status', () => {
   const s0 = read();
   status = { ...status, enabled: true, running: 'digest' };

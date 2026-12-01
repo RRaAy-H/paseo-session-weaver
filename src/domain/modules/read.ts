@@ -144,6 +144,48 @@ export function summarizeSessions(db: DatabaseSync, now: Date): { byProject: Map
   return { byProject, unlinked };
 }
 
+/** One line of the Sessions card. */
+export type BoardSession = {
+  key: string;
+  /** `s:<short>`. */
+  address: string;
+  title: string;
+  bucket: SessionBucket;
+  /** `permission`, `question`, the error's first line, `finished`, `offline`. */
+  reason: string | null;
+  since: string;
+};
+
+const BUCKET_ORDER: SessionBucket[] = ['needs_input', 'failed', 'review', 'running', 'done'];
+
+/**
+ * The sessions the counts of a project add up (see `summarizeSessions`), or those of no project for `null`: the ones
+ * that need the user first, the longest wait first within a bucket.
+ */
+export function listBoardSessions(db: DatabaseSync, now: Date, projectId: string | null): BoardSession[] {
+  const linked = new Set(
+    db
+      .prepare(
+        `SELECT c.session_key FROM contributions c JOIN projects p ON p.id = c.project_id
+         WHERE c.deleted_at IS NULL AND p.deleted_at IS NULL AND (?1 IS NULL OR c.project_id = ?1)`,
+      )
+      .all(projectId)
+      .map((link) => String(link.session_key)),
+  );
+  return listSessions(db, {}, now)
+    .filter((session) => !session.ignored && session.merged_into === null && linked.has(session.key) === (projectId !== null))
+    .filter((session) => !(session.bucket === 'done' && session.lifecycle !== 'live'))
+    .map((session) => ({
+      key: session.key,
+      address: 's:' + session.short_id,
+      title: session.title || session.short_id,
+      bucket: session.bucket,
+      reason: session.bucket_reason,
+      since: session.bucket_since ?? session.status_changed_at ?? session.last_seen,
+    }))
+    .sort((a, b) => BUCKET_ORDER.indexOf(a.bucket) - BUCKET_ORDER.indexOf(b.bucket) || compareText(a.since, b.since));
+}
+
 /** An item on a card. Its sources are counted, not listed; `getModuleItems` has them. */
 export type BoardItem = {
   id: string;

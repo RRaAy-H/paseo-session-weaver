@@ -12,6 +12,7 @@ import { listCatalog, manageModels, probeModel, type Probe } from './models.ts';
 import { modelRef, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
 import { catalogOverview, centerStatus, importProgress, storageState, settings, type Preferences } from '../shared/settings.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
+import { registerBase } from './base.ts';
 import { registerBoardWrites } from './board-writes.ts';
 import { registerBoard } from './board.ts';
 import { PaseoCollectorConfig } from './collector/config.ts';
@@ -116,20 +117,23 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   }
   void boot();
   const deps = defaultDeps();
-  registerBoardWrites(server, async () => {
+  const writer = async () => {
     await starting;
     if (!center || stopped) throw new Error(reason || 'The center is not ready yet.');
     return { ...center, deps, sources: { config: { ...config, paseoHostSelection }, startedAt } };
-  });
-  registerBoard(server, {
+  };
+  registerBoardWrites(server, writer);
+  const reads = {
     center: async () => {
       await starting;
       return center ? { db: center.db, feed: center.feed, sources: { config: { ...config, paseoHostSelection }, startedAt, upstream, toolUsage: () => storage?.status() } }
         : { reason: reason || 'The center is not ready yet.' };
     },
     now: () => new Date(),
-    whenReady: listen => { centerReady.add(listen); return () => { centerReady.delete(listen); }; },
-  });
+    whenReady: (listen: () => void) => { centerReady.add(listen); return () => { centerReady.delete(listen); }; },
+  };
+  registerBoard(server, reads);
+  registerBase(server, { ...reads, writer });
   const probes = new Map<ModelProvider, Probe>();
   server.handle(workerCheck, ({ provider, model, start }) => {
     if (start && probes.get(provider)?.status !== 'running') {
