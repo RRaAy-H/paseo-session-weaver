@@ -1,6 +1,7 @@
 import type { PluginRpcContract } from '@getpaseo/plugin';
 
 import { elapsed, foldLine, isSettled, type ItemState, type ModuleId, type ModuleItem } from '../../src/domain/modules/definition.ts';
+import { deltaFromBaseline, type ExperimentContent } from '../../src/domain/modules/progress.ts';
 import { listLabel, MODULES, modulesOf, positionOf, slotLabel, slotOf, type TemplateId } from '../../src/domain/modules/templates.ts';
 import { PRIORITIES, type Priority, type Stage } from '../../src/shared/vocab.ts';
 import {
@@ -168,6 +169,12 @@ export function createFakeBase(clock: Date): FakeBase {
     return `${session.title} › ${chapter.title} · ${dayFormat.format(new Date(chapter.ended_at ?? chapter.started_at))}`;
   }
   const labelled = <Item extends { sources: string[] }>(item: Item) => ({ ...item, source_labels: Object.fromEntries(item.sources.map((source) => [source, sourceLabel(source)])) });
+  /** As the server measures Experiments' runs, from the first active baseline; other modules' items stay as they are. */
+  const measurer = (project: Project, module: ModuleId) => {
+    const [baseline] = itemsOf(project)('experiments', 'baseline').filter((item) => item.state === 'active');
+    return <Item extends { content: Record<string, unknown> }>(item: Item) => module === 'experiments'
+      ? { ...item, delta_from_baseline: deltaFromBaseline(item.content as ExperimentContent, baseline?.content as ExperimentContent | undefined) } : item;
+  };
 
   function board(project: Project) {
     const line = lineOf(project);
@@ -186,10 +193,10 @@ export function createFakeBase(clock: Date): FakeBase {
           const count = (state: ItemState): number => items.filter((item) => item.state === state).length;
           return {
             id: slot.id, label: slotLabel(slot, project.template), cap: slot.cap, below_line: below.length, done: count('done'), superseded: count('superseded'), archived: count('archived'),
-            shown: shown.map((item) => labelled({
+            shown: shown.map((item) => measurer(project, id)(labelled({
               id: item.id, seq: item.seq, content: item.content, locks: item.locks, settled: isSettled(slot, item.content), source_count: item.sources.length, sources: item.sources,
               created_by: item.created_by, created_at: item.created_at,
-            })),
+            }))),
           };
         }),
       })),
@@ -197,11 +204,12 @@ export function createFakeBase(clock: Date): FakeBase {
   }
 
   function moduleItems(project: Project, module: ModuleId) {
+    const measured = measurer(project, module);
     return MODULES[module].slots.map((slot) => {
       const items = itemsOf(project)(module, slot.id);
       const active = items.filter((item) => item.state === 'active');
       const strip = ({ id, seq, state, ended_at, content, sources, locks, created_by, created_at }: ModuleItem) =>
-        labelled({ id, seq, state, ended_at, content, sources, locks, created_by, created_at });
+        measured(labelled({ id, seq, state, ended_at, content, sources, locks, created_by, created_at }));
       return {
         id: slot.id, label: slotLabel(slot, project.template), cap: slot.cap, active: active.map(strip), below_line: foldLine(slot, active).below.map((item) => item.id),
         done: items.filter((item) => item.state === 'done').map(strip), superseded: items.filter((item) => item.state === 'superseded').map(strip),
@@ -372,7 +380,9 @@ export function createFakeBase(clock: Date): FakeBase {
       supersede_module_item: () => void Object.assign(item!, { state: 'superseded', ended_at: String(args.until ?? nowIso) }),
       delete_module_item: () => void (item!.deleted_at = nowIso),
       clear_module_overflow: () => {
-        for (const slot of MODULES[args.module as ModuleId].slots) for (const below of foldLine(slot, active(args.module, slot.id)).below) below.deleted_at = nowIso;
+        for (const slot of MODULES[args.module as ModuleId].slots.filter((each) => args.slot === undefined || each.id === args.slot)) {
+          for (const below of foldLine(slot, active(args.module, slot.id)).below) below.deleted_at = nowIso;
+        }
       },
       restore_module_item: () => void Object.assign(item!, item!.deleted_at === null ? { state: 'active', ended_at: null } : { deleted_at: null }),
       set_template: () => void (project.template = args.template as TemplateId),

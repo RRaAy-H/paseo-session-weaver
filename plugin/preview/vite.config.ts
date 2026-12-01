@@ -16,6 +16,7 @@ export default defineConfig({
     // The contracts mix files of the plugin and of the checkout root, each with its own node_modules.
     dedupe: ['react', 'react-dom', 'zod', '@tanstack/react-query'],
   },
-  define: { TASK_MANAGER_REVISION: 'null' },
+  // `serve-copy.ts` turns PREVIEW_DATABASE on, which answers the screens from a database copy instead of the fixtures.
+  define: { TASK_MANAGER_REVISION: 'null', PREVIEW_DATABASE: 'false' },
   server: { fs: { allow: [resolve(preview, '../..')] } },
 });

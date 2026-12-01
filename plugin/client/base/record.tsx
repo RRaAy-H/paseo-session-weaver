@@ -199,14 +199,18 @@ function ToolLine({ item }: { item: Of<'turn'>['items'][number] }): ReactElement
   </>;
 }
 
-/** A turn: what the user said, what the agent did and said, in order. */
+/** A turn: what the user said, what the agent did and said, in order; with its heading, the way to the turns beside it. */
 function TurnView({ record, hasHeading }: { record: Of<'turn'>; hasHeading: boolean }): ReactElement {
+  const { openScreen } = useBase();
   const now = useNow();
   const isUser = (index: number): boolean => record.items[index].kind === 'user';
   return <View>
-    {hasHeading && <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8, marginBottom: 4 }}>
+    {hasHeading && <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8, rowGap: 2, marginBottom: 4 }}>
       <Txt size="row" isBold>Turn {turnOf(record.address)}</Txt>
       {record.ts_start !== null && <Txt size="small" tone="muted">{stamp(record.ts_start, now)}</Txt>}
+      <Spacer />
+      {record.previous !== null && <LinkButton label="‹ Earlier turn" onPress={() => openScreen(recordRoute(record.previous!)!)} />}
+      {record.next !== null && <LinkButton label="Later turn ›" onPress={() => openScreen(recordRoute(record.next!)!)} />}
     </View>}
     {record.refusal_note !== null && <Note tone="warning">{record.refusal_note}</Note>}
     {record.items.map((item, index) => <Part key={item.address} who={index > 0 && isUser(index - 1) === isUser(index) ? '' : isUser(index) ? 'You' : 'Agent'}>
@@ -232,7 +236,7 @@ function ItemView({ record }: { record: Of<'item'> }): ReactElement {
   const turnAddress = record.address.slice(0, record.address.lastIndexOf('.'));
   return <View style={{ paddingTop: 10 }}>
     <Txt size="row" isBold style={{ marginBottom: 4 }}>Turn {turnOf(record.address)} · item {record.address.slice(record.address.lastIndexOf('.') + 1)}</Txt>
-    <Cited label="Cited passage"><ItemPages address={record.address} isMono={false} isBoxed={false} /></Cited>
+    <Cited label="Cited passage"><ItemPages address={record.address} isMono={record.item_kind === 'tool'} isBoxed={false} /></Cited>
     <LinkButton label={hasTurn ? 'Hide the turn' : 'Show the whole turn'} onPress={() => setTurn(!hasTurn)} />
     {hasTurn && <View style={{ marginTop: 8 }}><TurnRecord address={turnAddress} /></View>}
   </View>;

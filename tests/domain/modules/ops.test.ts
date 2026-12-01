@@ -509,6 +509,17 @@ test('clearing below the line deletes exactly the items not shown, in every list
   expect(t.user('clear_module_overflow', { project: p, module: 'goal' })).toMatchObject({ status: 'applied', event_id: null });
 });
 
+test('clearing below the line of one list leaves the other lists of the module as they are', () => {
+  const p = project();
+  for (const text of ['a', 'b', 'c', 'd']) aiAdds(p, text);
+  const next = ['n1', 'n2', 'n3', 'n4', 'n5', 'n6'].map((text) => aiAdds(p, text, { slot: 'next' }));
+  expect(t.user('clear_module_overflow', { project: p, module: 'now_next', slot: 'next' })).toMatchObject({ status: 'applied' });
+  expect(order(p)).toEqual(['a', 'b', 'c', 'd']);
+  expect(order(p, 'now_next', 'next')).toEqual(['n1', 'n2', 'n3', 'n4', 'n5']);
+  expect(item(next[5])).toMatchObject({ deleted_at: NOW, vetoed: 1 });
+  expect(t.user('clear_module_overflow', { project: p, module: 'now_next', slot: 'later' })).toMatchObject({ status: 'rejected', code: 'invalid' });
+});
+
 test('the user restores a deleted item to where it was', () => {
   const p = project();
   const [, b] = ['a', 'b', 'c'].map((text) => aiAdds(p, text));

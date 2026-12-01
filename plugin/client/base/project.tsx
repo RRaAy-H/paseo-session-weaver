@@ -106,30 +106,21 @@ function Status({ board, card }: { board: Board; card: Card }): ReactElement {
 
 /** A card of the page, with everything its items share: the module's full read and clearing. */
 function ModuleCard({ board, card }: { board: Board; card: Card }): ReactElement {
-  const { colors } = useBase().theme;
   const project = board.project.id;
   const stored = useBaseQuery(baseModule, { project, module: card.id }, card.slots.length > 0);
   const clearing = useOperate();
   const [cleared, setCleared] = useState<CardScope['cleared']>();
-  const overflow = card.slots.filter((slot) => slot.below_line > 0);
-  const below = overflow.reduce((sum, slot) => sum + slot.below_line, 0);
   const scope: CardScope = {
-    project, card, overflow: overflow.map((slot) => slot.id), cleared, isClearing: clearing.isRunning,
+    project, card, cleared, isClearing: clearing.isRunning,
     stored: stored.data && 'value' in stored.data ? stored.data.value ?? undefined : undefined,
-    clear: (at) => void clearing.run({ op: 'clear_module_overflow', args: { project, module: card.id } }).then((applied) => {
-      if (applied) setCleared({ at, count: below, eventId: applied.event_id! });
+    clear: (list) => void clearing.run({ op: 'clear_module_overflow', args: { project, module: card.id, slot: list } }).then((applied) => {
+      if (applied) setCleared({ at: list, count: card.slots.find((slot) => slot.id === list)!.below_line, eventId: applied.event_id! });
     }),
     undoClear: () => void clearing.run({ op: 'revert_event', args: { event_id: cleared!.eventId } }).then((applied) => { if (applied) setCleared(undefined); }),
   };
   const Body = MODULE_BODIES[card.id];
   return <CardProvider value={scope}><Frame question={card.question} label={card.label}>
     {card.id === 'status' ? <Status board={board} card={card} /> : card.id === 'sessions' ? <Sessions project={project} /> : Body && <Body card={card} />}
-    {/* Clearing takes every list of the module at once; with more than one list overflowing, it is offered for the card. */}
-    {overflow.length > 1 && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10, paddingTop: 6, borderTopWidth: 1, borderStyle: 'dashed', borderColor: colors.border }}>
-      <Txt size="small" tone="muted" style={{ flexShrink: 1 }}>{below} below the line in {overflow.map((slot) => slot.label).join(' and ')}</Txt>
-      <Spacer /><LinkButton label="Clear below the line" isDisabled={clearing.isRunning} onPress={() => scope.clear('card')} />
-    </View>}
-    {cleared?.at === 'card' && <UndoNotice text={`Cleared ${cleared.count} below the line.`} isDisabled={clearing.isRunning} onUndo={scope.undoClear} />}
     {clearing.error !== '' && <Txt size="small" tone="warning">{clearing.error}</Txt>}
   </Frame></CardProvider>;
 }

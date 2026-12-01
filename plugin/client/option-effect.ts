@@ -67,7 +67,7 @@ export function describeOption(option: BoardQuestion['options'][number], names: 
     case 'complete_module_item': effect = 'Mark an item done in ' + project; break;
     case 'supersede_module_item': effect = 'Mark an item superseded in ' + project; break;
     case 'delete_module_item': effect = 'Delete an item from ' + project; break;
-    case 'clear_module_overflow': effect = 'Delete the items below the line of ' + args.module + ' in ' + project; break;
+    case 'clear_module_overflow': effect = 'Delete the items below the line of ' + args.module + (args.slot ? ' · ' + args.slot : '') + ' in ' + project; break;
     case 'restore_module_item': effect = 'Restore a deleted item in ' + project; break;
     case 'set_template': effect = 'Set the template of ' + project + ' to ' + args.template; break;
     case 'set_area': effect = 'Set the area of ' + project + ' to ' + (args.area ?? 'none'); break;

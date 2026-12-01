@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import { readItem, readTurn, REFUSAL_NOTE } from '../../src/context/read.ts';
+import { readItem, readTurn } from '../../src/context/read.ts';
 import { getSessionMap, readChapter } from '../../src/context/session-map.ts';
 import { execute } from '../../src/domain/execute.ts';
 import { briefing, homeLines } from '../../src/domain/modules/home.ts';
@@ -142,6 +142,26 @@ test('A module read returns every list with what is below the line, done and del
   expect((await call('module', { project: 'p_missing', module: 'now_next' })).value).toBeNull();
 });
 
+test('Each run of Experiments says how far it is from the baseline, when both measured the same thing the same way.', async () => {
+  user('set_template', { project, template: 'research' });
+  const run = (slot: string, value: number, metric = 'accuracy', unit: string | null = '%') =>
+    curator('add_module_item', { project, module: 'experiments', slot, content: { change: `Run at ${value}`, metric, value, unit, conclusion: 'Noted.' } }).id!;
+  const baseline = run('baseline', 61.3);
+  const best = run('best', 72.5);
+  const latency = run('recent', 40, 'latency', 'ms');
+  const latest = run('recent', 70.1);
+  curator('add_module_item', { project, module: 'now_next', slot: 'now', content: { text: 'Run the next sweep' } });
+  const deltas = (items: Array<{ id: string; delta_from_baseline?: number | null }>) => Object.fromEntries(items.map((item) => [item.id, item.delta_from_baseline]));
+  const expected = { [baseline]: 0, [best]: 11.2, [latency]: null, [latest]: 8.8 };
+
+  const board = (await call('project', { id: project, language: 'en' })).value;
+  const card = (id: string) => board.modules.find((module: { id: string }) => module.id === id);
+  expect(deltas(card('experiments').slots.flatMap((slot: { shown: [] }) => slot.shown))).toEqual(expected);
+  expect(card('now_next').slots[0].shown[0]).not.toHaveProperty('delta_from_baseline');
+  const lists = (await call('module', { project, module: 'experiments' })).value;
+  expect(deltas(lists.flatMap((list: { active: [] }) => list.active))).toEqual(expected);
+});
+
 test('The session map is read by the session address and refuses any other address.', async () => {
   const map = (await call('session-map', { session: address })).value;
   expect(map).toEqual({
@@ -266,19 +286,36 @@ test('A turn address opens the turn with its session; refused text is marked, no
   const turn = readTurn(center.db, 'abcd1234', 1);
   const opened = (await call('record', { address: address + '#1' })).value;
   expect(opened).toEqual({ kind: 'turn', address: address + '#1', session: { short_id: 'abcd1234', title: 'Importer work' }, refusal_note: null,
-    ts_start: expect.any(String), ts_end: expect.any(String), items: turn.items });
+    ts_start: expect.any(String), ts_end: expect.any(String), items: turn.items, previous: null, next: null });
   expect(opened.items.map((item: { text: string }) => item.text)).toEqual(['Import the old sheet', 'Imported it']);
 
   // The digest of the chunk these messages are in was refused.
   center.db.exec('UPDATE chunks SET digest_block_id=1');
   const refused = (await call('record', { address: address + '#1' })).value;
-  expect(refused).toMatchObject({ refusal_note: REFUSAL_NOTE, items: [{ text: 'Import the old sheet', refused: true }, { text: 'Imported it', refused: true }] });
+  expect(refused).toMatchObject({ items: [{ text: 'Import the old sheet', refused: true }, { text: 'Imported it', refused: true }] });
+  expect(refused.refusal_note).toBe('The summary model refused this passage, so the center has no summary of it.');
 });
 
-test('An item address opens one item of a turn, a page at a time.', async () => {
+test('A turn names the turns before and after it, across a gap in the numbers, and none at either end.', async () => {
+  await writer.batch(writer.batchBody('agent-remote', { epoch: 'epoch-1', seq: 2 }, { epoch: 'epoch-1', seq: 6 }, [
+    event('prompt-2', 3, { kind: 'user', text: 'Check the totals' }), event('reply-2', 4, { text: 'They match' }),
+    event('prompt-3', 5, { kind: 'user', text: 'Ship it' }), event('reply-3', 6, { text: 'Shipped' }),
+  ]));
+  center.db.prepare('UPDATE turn_items SET n=5 WHERE session_key=? AND n=3').run(KEY);
+  center.db.prepare('UPDATE turns SET n=5 WHERE session_key=? AND n=3').run(KEY);
+  const neighbours = async (turn: number) => {
+    const { previous, next } = (await call('record', { address: `${address}#${turn}` })).value;
+    return [previous, next];
+  };
+  expect(await neighbours(1)).toEqual([null, address + '#2']);
+  expect(await neighbours(2)).toEqual([address + '#1', address + '#5']);
+  expect(await neighbours(5)).toEqual([address + '#2', null]);
+});
+
+test('An item address opens one item of a turn, a page at a time, with the kind of item it is.', async () => {
   expect((await call('record', { address: address + '#1.2', offset: 4 })).value)
-    .toEqual({ kind: 'item', address: address + '#1.2', text: 'rted it', total: 11, next_offset: null, refused: false, missing: false });
-  expect((await call('record', { address: address + '#1.1' })).value.text).toBe(readItem(center.db, 'abcd1234', 1, 1, { offset: 0 }).text);
+    .toEqual({ kind: 'item', address: address + '#1.2', item_kind: 'assistant', text: 'rted it', total: 11, next_offset: null, refused: false, missing: false });
+  expect((await call('record', { address: address + '#1.1' })).value).toMatchObject({ item_kind: 'user', text: readItem(center.db, 'abcd1234', 1, 1, { offset: 0 }).text });
 });
 
 test('A chapter address opens the chapter with the outline of its turns.', async () => {
@@ -332,6 +369,14 @@ test('The user adds, deletes and restores module items through base.operate, and
   expect(await call('operate', { op: 'set_priority', args: { project, priority: 'P0' } })).toMatchObject({ status: 'applied' });
   expect(await call('operate', { op: 'set_template', args: { project, template: 'operations' } })).toMatchObject({ status: 'applied' });
   expect(await call('operate', { op: 'edit_module_item', args: { project, id: 'mi_missing', content: { text: 'x' } } })).toMatchObject({ status: 'rejected', code: 'not_found' });
+});
+
+test('The user clears below the line of one list through base.operate; the module’s other lists keep theirs.', async () => {
+  for (const text of ['A', 'B', 'C', 'D']) curator('add_module_item', { project, module: 'now_next', slot: 'now', content: { text } });
+  for (const text of ['1', '2', '3', '4', '5', '6']) curator('add_module_item', { project, module: 'now_next', slot: 'next', content: { text } });
+  expect(await call('operate', { op: 'clear_module_overflow', args: { project, module: 'now_next', slot: 'next' } })).toMatchObject({ status: 'applied' });
+  const [now, next] = (await call('project', { id: project, language: 'en' })).value.modules.find((module: { id: string }) => module.id === 'now_next').slots;
+  expect([now.below_line, next.below_line]).toEqual([1, 0]);
 });
 
 test('The user undoes a model’s change to a module and a change of a project setting, and can undo the undo.', async () => {

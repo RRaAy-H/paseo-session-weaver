@@ -151,17 +151,22 @@ export function sessionRecord(session: Session, address: string, part: string, o
     };
   }
   if (part.includes('.')) {
+    const [n, nth] = part.split('.').map(Number);
     const body = 'FAIL replay/far-behind.test.ts\n  expected edit order [a1,b1,a2,b2]\n  received            [a1,a2,b1,b2]\n'.repeat(12);
     const end = offset + ITEM_PAGE_CHARS;
-    return { kind: 'item' as const, address, text: body.slice(offset, end), total: body.length, next_offset: end < body.length ? end : null, refused: false, missing: false };
+    return {
+      kind: 'item' as const, address, item_kind: turnItems(session, address.slice(0, address.lastIndexOf('.')), n)[nth - 1]?.kind ?? 'tool', text: body.slice(offset, end),
+      total: body.length, next_offset: end < body.length ? end : null, refused: false, missing: false,
+    };
   }
   const n = Number(part);
   const items = turnItems(session, address, n);
+  const turns = sessionMapOf(session).turns;
   return {
     kind: 'turn' as const, address, session: { short_id: session.short, title: session.title }, ts_start: session.since, ts_end: session.since,
     // The server's own note, in its own words, whenever an item of the turn was refused.
-    refusal_note: items.some((item) => item.refused) ? '此段曾被摘要模型拒绝，中心没有它的摘要' : null,
-    items,
+    refusal_note: items.some((item) => item.refused) ? 'The summary model refused this passage, so the center has no summary of it.' : null,
+    items, previous: n > 1 ? `s:${session.short}#${n - 1}` : null, next: n < turns ? `s:${session.short}#${n + 1}` : null,
   };
 }
 

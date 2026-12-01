@@ -1,7 +1,8 @@
 # Preview
 
-The plugin's base screens in a plain browser, on invented data. Nothing here reads or writes a real database, and
-nothing is installed into Paseo. Use it to look at a screen while building it and to take its pictures.
+The plugin's base screens in a plain browser, on invented data or on a copy of a real database. The first reads and
+writes no database at all; nothing is installed into Paseo either way. Use it to look at a screen while building it and
+to take its pictures.
 
 Run everything from `plugin/`, after `npm ci` at the repository root and in `plugin/`.
 
@@ -51,7 +52,7 @@ Chrome through Playwright (a dev dependency of the plugin), so no browser is dow
 | `@getpaseo/plugin/client` (`useRpc`, `useSubscription`) | the real package, given a fake transport |
 | `@getpaseo/plugin/client/ui` (`Icon`, `Modal`, `SidebarRow`, ...) | `host-ui.tsx`; add what a screen needs |
 | theme, `layout`, `navigation`, `openScreen` | `main.tsx`: two token sets, the three widths, an in-page router |
-| the plugin's server | `fake-base.ts`, answering every `base.*` call from `fixtures.ts` |
+| the plugin's server | `fake-base.ts`, answering every `base.*` call from `fixtures.ts`; on a copy, the real handlers |
 
 The screens come from `registerBaseScreens`, the same function the plugin calls, so a screen added there appears here.
 
@@ -59,6 +60,31 @@ The fake base applies the user's operations to the fixtures in memory and announ
 Clear and the like can be tried; a reload starts over. At startup every answer is parsed with its contract from
 `shared/base.ts`, and the page shows the mismatch instead of the screen if a fixture has drifted;
 `tests/base-client.test.ts` checks the same in `npm test`.
+
+## On a copy of a real database
+
+```sh
+mkdir -p /tmp/copy && sqlite3 ~/.config/herdr-pm/herdr-pm.db ".backup '/tmp/copy/copy.db'"   # the live file is only read
+npm run preview:db -- /tmp/copy/copy.db
+npm run preview:shoot -- base-home --url http://localhost:5173/ --out /tmp/copy/shots
+```
+
+`preview:db` (`serve-copy.ts`) runs the plugin's own handlers, `registerBase` and the Session maps write of the
+settings (`board.session-maps`), on the copy, in a small local server that the preview's Vite server proxies `/rpc`,
+`/subscribe` and `/agents` to. No fixture is involved: every `base.*` answer is the real one, and `base.changes`
+follows the copy. `/agents` stands in for Paseo's agent list with every agent the copy has collected, so
+`preview-agent` and its Map pill work on real sessions. Everything else is as above.
+
+It opens the copy read-write, so the copy's pending migrations apply and what you do in the preview (Undo, Clear,
+queueing session maps) changes the copy, and only the copy: it writes no other file, starts no model call, and reads
+no Paseo host (an item whose detail the center cleared stays cleared). It refuses the live database
+`~/.config/herdr-pm/herdr-pm.db` under any name (a symbolic or hard link included), anything inside
+`~/.config/herdr-pm/`, and any database with a center's writer lock beside it. Stop it with Ctrl-C.
+
+The pictures of a copy hold real data. `preview:shoot --url` takes them from a preview already running at that
+address, with the real clock rather than the fixed one, and writes them only under `/tmp` (by default
+`/tmp/task-manager-preview-copy`); it refuses any other `--out`. Keep them, and the copy, out of the repository: it is
+public.
 
 ## Add to the fixtures
 

@@ -16,7 +16,8 @@ import type { FakeBase } from './fake-base.ts';
 
 type Panel = Parameters<PluginClientContext['addAgentPanel']>[0];
 type Pill = Parameters<PluginClientContext['addComposerPill']>[0];
-type Agent = { agentId: string; workspaceId: string; title: string };
+/** An agent as Paseo's agent list gives it; `serverId` is the host it runs on, which its Session map is read by. */
+export type Agent = { agentId: string; serverId: string; workspaceId: string; title: string };
 
 /** Beside it, the conversation is at least this wide; below, the panel covers it as the Explorer does on a phone. */
 const SIDE_BY_SIDE_MIN_WIDTH = 800;
@@ -24,18 +25,18 @@ const PANEL_WIDTH = 420;
 const TAB = { setModified() {}, state: undefined, setState() {} };
 
 /** Every agent the fake base knows a Paseo agent for, as Paseo's agent list would give it. */
-async function agentsOf(fake: FakeBase): Promise<Agent[]> {
+export async function fixtureAgents(fake: FakeBase): Promise<Agent[]> {
   const home = await fake.invoke(baseHome.name, { language: 'en' }) as { value: { lines: Array<{ project_id: string }> } };
   const lists = await Promise.all([...home.value.lines.map((line) => line.project_id), undefined].map(async (project) => {
-    const rows = await fake.invoke(baseSessions.name, project === undefined ? {} : { project }) as { value: Array<{ title: string; agent: { agentId: string } | null }> };
-    return rows.value.flatMap((row) => (row.agent ? [{ agentId: row.agent.agentId, workspaceId: 'workspace-' + (project ?? 'none'), title: row.title }] : []));
+    const rows = await fake.invoke(baseSessions.name, project === undefined ? {} : { project }) as { value: Array<{ title: string; agent: { agentId: string; serverId: string } | null }> };
+    return rows.value.flatMap((row) => (row.agent ? [{ ...row.agent, workspaceId: 'workspace-' + (project ?? 'none'), title: row.title }] : []));
   }));
   // Paseo lists an agent as soon as it starts; the collector has not seen this one yet.
-  return [...lists.flat(), { agentId: 'agent-new', workspaceId: 'workspace-none', title: 'A session started a moment ago' }];
+  return [...lists.flat(), { agentId: 'agent-new', serverId: 'preview-host', workspaceId: 'workspace-none', title: 'A session started a moment ago' }];
 }
 
 /** The part of Paseo's client the Session map registers with, and the screen that shows what it registered. */
-export function createAgentHost(fake: FakeBase) {
+export function createAgentHost(agents: Promise<Agent[]>) {
   const panels = new Map<string, Panel>();
   const pills = new Map<string, Pill[]>();
   const opened = new Map<string, string>();
@@ -45,7 +46,6 @@ export function createAgentHost(fake: FakeBase) {
     version += 1;
     for (const listener of listeners) listener();
   };
-  const agents = agentsOf(fake);
   const client: Pick<PluginClientContext, 'addAgentPanel' | 'addComposerPill' | 'openPanel' | 'paseo'> = {
     addAgentPanel(panel) {
       panels.set(panel.id, panel);
@@ -92,7 +92,9 @@ export function createAgentHost(fake: FakeBase) {
         <Text style={{ color: colors.foreground, fontSize: 12, flex: 1 }}>{String(panel.title)}</Text>
         <Pressable accessibilityLabel="Close panel" onPress={() => { opened.delete(agent.agentId); changed(); }}><Text style={{ color: colors.foregroundMuted }}>×</Text></Pressable>
       </View>
-      <panel.Component {...props} workspaceId={agent.workspaceId} params={{ agentId: agent.agentId }} revision={1} tab={TAB} context="agent" agentId={agent.agentId} />
+      {/* Paseo gives a panel the host its agent runs on. */}
+      <panel.Component {...props} host={{ ...props.host, id: agent.serverId }} workspaceId={agent.workspaceId} params={{ agentId: agent.agentId }} revision={1} tab={TAB} context="agent"
+        agentId={agent.agentId} />
     </View>;
     return <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ flex: 1, flexDirection: 'row', minHeight: 0, maxHeight: height, backgroundColor: colors.surface0 }}>
       {(isSideBySide || !panel) && <Conversation agent={agent} pills={pills.get(agent.agentId) ?? []} isPanelOpen={opened.has(agent.agentId)} isCompact={layout.compact} colors={colors} />}
@@ -106,7 +108,7 @@ export function createAgentHost(fake: FakeBase) {
 function Conversation({ agent, pills, isPanelOpen, isCompact, colors }: {
   agent: Agent; pills: Pill[]; isPanelOpen: boolean; isCompact: boolean; colors: PluginScreenProps['theme']['colors'];
 }): ReactElement {
-  const map = useBaseQuery(baseSessionMap, { agentId: agent.agentId, serverId: 'preview-host' });
+  const map = useBaseQuery(baseSessionMap, { agentId: agent.agentId, serverId: agent.serverId });
   const value = map.data && 'value' in map.data ? map.data.value : null;
   const moments = value ? value.chapters.flatMap((chapter) => chapter.key_moments).slice(-6) : [];
   return <View style={{ flex: 1, minWidth: 0 }}>

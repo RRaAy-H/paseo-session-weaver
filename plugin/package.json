@@ -13,7 +13,8 @@
     "test": "vitest run",
     "test:compat": "vitest run --config tests/compat.config.ts",
     "preview": "vite --config preview/vite.config.ts",
-    "preview:shoot": "node preview/shoot.ts"
+    "preview:shoot": "node preview/shoot.ts",
+    "preview:db": "node preview/serve-copy.ts"
   },
   "dependencies": {
     "@getpaseo/client": "0.17.3",

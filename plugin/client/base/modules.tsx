@@ -14,8 +14,8 @@ import { AlignedRow, ToneChip, Txt, useLayout, type Column } from './ui.tsx';
 
 type Tone = 'muted' | 'success' | 'danger' | 'warning' | 'accent';
 const STATUS_TONES: Record<string, Tone> = { open: 'warning', supported: 'success', refuted: 'danger', dropped: 'muted' };
-// Experiments: what leads the row, the change, the number, the conclusion, the marks.
-const RUN_COLUMNS: Column[] = [70, { flex: 1.1 }, 92, { flex: 1.4 }, 64];
+// Experiments: what leads the row, the change, the number and its distance from the baseline, the conclusion, the marks.
+const RUN_COLUMNS: Column[] = [70, { flex: 1.1 }, 116, { flex: 1.4 }, 64];
 const RUN_COLUMNS_NARROW: Column[] = [62, { flex: 1 }, 64];
 // Readiness checks: pass or fail, the check, when it was verified, the marks.
 const CHECK_COLUMNS: Column[] = [38, { flex: 1 }, 92, 64];
@@ -101,10 +101,15 @@ function Hypotheses({ card }: { card: Card }): ReactElement {
 function Experiments({ card }: { card: Card }): ReactElement {
   const { colors } = useBase().theme;
   const isNarrow = useLayout() !== 'desktop';
-  const row = (lead: (item: Item) => ReactNode) => (item: Item, marks: ReactNode): ReactNode => {
+  // A run says how far it is from the baseline, unless it is the baseline or was measured another way.
+  const row = (lead: (item: Item) => ReactNode, isMeasured: boolean) => (item: Item, marks: ReactNode): ReactNode => {
     const unit = item.content.unit;
+    const delta = isMeasured ? item.delta_from_baseline ?? null : null;
     // A percentage sits on its number; any other unit after a space.
-    const value = <Txt isBold style={{ textAlign: isNarrow ? 'left' : 'right' }}>{String(item.content.value)}{unit === null ? '' : unit === '%' ? '%' : ' ' + String(unit)}</Txt>;
+    const value = <Txt isBold style={{ textAlign: isNarrow ? 'left' : 'right' }}>
+      {String(item.content.value)}{unit === null ? '' : unit === '%' ? '%' : ' ' + String(unit)}
+      {delta !== null && <Txt tone="muted"> ({delta >= 0 ? '+' : ''}{delta})</Txt>}
+    </Txt>;
     const change = <View><Txt>{text(item, 'change')}</Txt><Txt size="small" tone="muted">{text(item, 'metric')}</Txt></View>;
     const conclusion = <Txt size="row" tone="muted">{text(item, 'conclusion')}</Txt>;
     return isNarrow
@@ -116,9 +121,9 @@ function Experiments({ card }: { card: Card }): ReactElement {
     rows.map((each, index) => <View key={index} style={{ borderTopWidth: isFirst && index === 0 ? 0 : 1, borderColor: colors.border }}>{each}</View>);
   const tag = (label: string, tone: Tone) => (): ReactNode => <View style={{ alignItems: 'flex-start' }}><ToneChip label={label} tone={tone} /></View>;
   return <>
-    <ItemList list={listOf(card, 'baseline')} row={row(tag('baseline', 'muted'))} wrap={ruled(true)} empty={null} addLabel="Add the baseline" />
-    <ItemList list={listOf(card, 'best')} row={row(tag('best', 'success'))} wrap={ruled(false)} empty={null} addLabel="Add the best run" />
-    <ItemList list={listOf(card, 'recent')} row={row((item) => dateLead(item.created_at))} wrap={ruled(false)} empty={null} addLabel="Add a run" />
+    <ItemList list={listOf(card, 'baseline')} row={row(tag('baseline', 'muted'), false)} wrap={ruled(true)} empty={null} addLabel="Add the baseline" />
+    <ItemList list={listOf(card, 'best')} row={row(tag('best', 'success'), true)} wrap={ruled(false)} empty={null} addLabel="Add the best run" />
+    <ItemList list={listOf(card, 'recent')} row={row((item) => dateLead(item.created_at), true)} wrap={ruled(false)} empty={null} addLabel="Add a run" />
   </>;
 }
 

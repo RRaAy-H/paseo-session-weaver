@@ -314,6 +314,7 @@ export function readItem(
   else if (missing) text = '原文不在库里';
   return {
     address,
+    kind: row.kind,
     missing,
     cleared,
     ...page,

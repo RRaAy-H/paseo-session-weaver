@@ -145,8 +145,8 @@ export const OP_SCHEMAS = {
   /** `until` is the instant the item stopped holding ("was X until then"); it defaults to when the operation happened. */
   supersede_module_item: z.object({ project: Id, id: Id, until: Iso.optional() }).strict(),
   delete_module_item: ProjectItem,
-  /** Deletes every active item below the shown line, in each list of the module. */
-  clear_module_overflow: z.object({ project: Id, module: Module }).strict(),
+  /** Deletes every active item below the shown line, in the list `slot` or, without it, in each list of the module. */
+  clear_module_overflow: z.object({ project: Id, module: Module, slot: Id.optional() }).strict(),
   restore_module_item: ProjectItem,
   set_template: z.object({ project: Id, template: z.enum(TEMPLATE_IDS) }).strict(),
   set_area: z.object({ project: Id, area: text(40).nullable() }).strict(),

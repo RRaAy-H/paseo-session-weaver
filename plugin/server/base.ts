@@ -7,8 +7,10 @@ import { markOverviewRead, resolveSession } from '../../src/context/read.ts';
 import { getSessionMap, readChapter } from '../../src/context/session-map.ts';
 import { explicitItem } from '../../src/context/upstream.ts';
 import { executeUserOperation } from '../../src/domain/execute.ts';
+import type { ModuleId, ModuleItem } from '../../src/domain/modules/definition.ts';
 import { briefing, homeLines, projectChanges, USER_READER } from '../../src/domain/modules/home.ts';
 import { readAreas, writeAreas } from '../../src/domain/modules/ops.ts';
+import { deltaFromBaseline, type ExperimentContent } from '../../src/domain/modules/progress.ts';
 import { getModuleItems, getProjectBoard, listBoardSessions } from '../../src/domain/modules/read.ts';
 import { sessionLinks } from '../../src/domain/read.ts';
 import { OpRejected, type DomainDeps } from '../../src/domain/types.ts';
@@ -50,11 +52,21 @@ const agentObservation = `SELECT o.external_id AS agentId, s.server_id AS server
   WHERE s.kind='paseo' AND s.server_id IS NOT NULL AND o.session_key=?
   ORDER BY (o.source_id=session.content_owner) DESC, o.last_seen DESC, o.external_id LIMIT 1`;
 
+/** The center's note on a turn the summary model refused (`REFUSAL_NOTE`), in the language of the plugin's screens. */
+const REFUSAL_NOTE = 'The summary model refused this passage, so the center has no summary of it.';
+
 /** Gives an item a label for each of its sources, looked up for all the items at once; a source that names nothing keeps its address. */
 function sourceLabeller(db: DatabaseSync, items: Array<{ sources: string[] }>) {
   const labels = citationLabels(db, items.flatMap((item) => item.sources));
   return <Item extends { sources: string[] }>(item: Item): Item & { source_labels: Record<string, string> } =>
     ({ ...item, source_labels: Object.fromEntries(item.sources.map((source) => [source, labels[source] ?? source])) });
+}
+
+/** Gives each run of Experiments how far it is from `baseline`; the items of any other module stay as they are. */
+function measurer(module: ModuleId, baseline: Record<string, unknown> | undefined) {
+  return <Item extends { content: Record<string, unknown> }>(item: Item): Item & { delta_from_baseline?: number | null } => module === 'experiments'
+    ? { ...item, delta_from_baseline: deltaFromBaseline(item.content as ExperimentContent, baseline as ExperimentContent | undefined) }
+    : item;
 }
 
 /** What a feed message means for the base's reads; `null` when it touches none of them (questions, scheduler status). */
@@ -95,7 +107,13 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
     const board = getProjectBoard(db, now, id, language);
     if (board === null) return null;
     const labelled = sourceLabeller(db, board.modules.flatMap((module) => module.slots.flatMap((slot) => slot.shown)));
-    return { ...board, modules: board.modules.map((module) => ({ ...module, slots: module.slots.map((slot) => ({ ...slot, shown: slot.shown.map(labelled) })) })) };
+    const baseline = board.modules.find((module) => module.id === 'experiments')?.slots.find((slot) => slot.id === 'baseline')!.shown[0]?.content;
+    return {
+      ...board, modules: board.modules.map((module) => {
+        const measured = measurer(module.id, baseline);
+        return { ...module, slots: module.slots.map((slot) => ({ ...slot, shown: slot.shown.map((item) => measured(labelled(item))) })) };
+      }),
+    };
   }));
   server.handle(baseSessions, ({ project }) => read(({ db }, now) => {
     const agent = db.prepare(agentObservation);
@@ -106,7 +124,9 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
   server.handle(baseModule, ({ project, module }) => read(({ db }) => {
     if (!db.prepare('SELECT 1 FROM projects WHERE id=? AND deleted_at IS NULL').get(project)) return null;
     const lists = getModuleItems(db, project, module);
-    const labelled = sourceLabeller(db, lists.flatMap((list) => [...list.active, ...list.done, ...list.superseded, ...list.archived, ...list.deleted]));
+    const labeller = sourceLabeller(db, lists.flatMap((list) => [...list.active, ...list.done, ...list.superseded, ...list.archived, ...list.deleted]));
+    const measured = measurer(module, lists.find((list) => list.id === 'baseline')?.active[0]?.content);
+    const labelled = <Item extends ModuleItem>(item: Item) => measured(labeller(item));
     return lists.map((list) => ({
       ...list, active: list.active.map(labelled), done: list.done.map(labelled), superseded: list.superseded.map(labelled), archived: list.archived.map(labelled),
       deleted: list.deleted.map(labelled),
@@ -152,7 +172,10 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
         const found = readChapter(db, now, chapter.session, chapter.chapter);
         return found && { kind: 'chapter' as const, address, ...found };
       }
-      if (parsed?.kind === 'item') return { kind: 'item' as const, ...(await explicitItem(db, parsed.session, parsed.turn, parsed.item, offset ?? 0, sources.upstream)) };
+      if (parsed?.kind === 'item') {
+        const { kind: itemKind, ...item } = await explicitItem(db, parsed.session, parsed.turn, parsed.item, offset ?? 0, sources.upstream);
+        return { kind: 'item' as const, item_kind: itemKind, ...item };
+      }
     } catch (error) {
       // A citation outlives what it points at: its session or item may be gone, which is "nothing there", not a fault.
       if (error instanceof ContextAddressError) return null;
@@ -164,7 +187,16 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
     // The prefixes above leave only conversation evidence: a turn, a chunk or a digest.
     if (!('chunks' in source) || source.missing) return null;
     const located = { address, session: source.session && { short_id: source.session.short_id, title: source.session.title }, ts_start: source.ts_start, ts_end: source.ts_end };
-    if (source.kind === 'turn') return { kind: 'turn' as const, ...located, refusal_note: source.refusal_note ?? null, items: source.turn!.items };
+    if (source.kind === 'turn') {
+      // Turn numbers can have gaps, so the neighbours are looked up rather than counted.
+      const { previous, next } = db.prepare(`SELECT (SELECT max(n) FROM turns WHERE session_key=?1 AND n<?2) AS previous,
+        (SELECT min(n) FROM turns WHERE session_key=?1 AND n>?2) AS next`).get(source.session_key, source.id) as { previous: number | null; next: number | null };
+      const turnAddress = (n: number | null): string | null => n === null ? null : source.turn!.address.slice(0, source.turn!.address.lastIndexOf('#') + 1) + n;
+      return {
+        kind: 'turn' as const, ...located, refusal_note: source.refusal_note === undefined ? null : REFUSAL_NOTE, items: source.turn!.items,
+        previous: turnAddress(previous), next: turnAddress(next),
+      };
+    }
     return {
       kind: source.kind, ...located, cited_lines: 'cited_lines' in source && typeof source.cited_lines === 'string' ? source.cited_lines : null,
       digest: source.digest, chunks: source.chunks.map(({ id, kind, text, truncated }) => ({ id, kind, text, truncated })),

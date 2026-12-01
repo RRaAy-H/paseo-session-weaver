@@ -20,20 +20,18 @@ export type Stored = NonNullable<Extract<RpcOutput<typeof baseModule>, { value: 
 /** An item as a row draws it, from the page's read (what is shown) or the module's (what sits below the line). */
 export type Item = {
   id: string; seq: number; content: Record<string, unknown>; locks: string[]; settled: boolean; source_count: number; sources: string[]; source_labels: Record<string, string>;
-  created_at: string;
+  created_at: string; delta_from_baseline?: number | null;
 };
 
-/** What every item of a card shares: where it lives, all its module holds, and the card's "Clear below the line". */
+/** What every item of a card shares: where it lives, all its module holds, and clearing below a list's line. */
 export type CardScope = {
   project: string;
   card: Card;
   /** `base.module` for the card; `undefined` until it has been read. */
   stored: Stored[] | undefined;
-  /** The lists of the card with items below the line. Clearing takes all of them: it is one operation per module. */
-  overflow: string[];
-  /** Where the last clear was asked for (a list's id, or `card`), how many it took, and the event that undoes it. */
+  /** The list the last clear took (its id), how many items it took, and the event that undoes it. */
   cleared: { at: string; count: number; eventId: number } | undefined;
-  clear(at: string): void;
+  clear(list: string): void;
   undoClear(): void;
   isClearing: boolean;
 };
@@ -207,8 +205,8 @@ export function AddItem({ list, label = 'Add' }: { list: List; label?: string })
 }
 
 /**
- * A list of a card: its shown items, then the fold line with "N more" (the rest, from the module's read) and, when it
- * is the only list of the card with anything below the line, "Clear below the line". `row` draws one item given its
+ * A list of a card: its shown items, then the fold line with "N more" (the rest, from the module's read) and "Clear
+ * below the line", which takes this list's rest alone. `row` draws one item given its
  * marks; `wrap` lays out a run of rows and `cell` styles each (option cards side by side). `shown` replaces the shown
  * items when they are drawn elsewhere (the Path graph). `empty` is said when there is nothing at all; `null` says
  * nothing. A list of one item offers "Add" only while empty: a second would push the first out of sight.
@@ -216,7 +214,7 @@ export function AddItem({ list, label = 'Add' }: { list: List; label?: string })
 export function ItemList({ list, row, wrap = (rows) => rows, cell, shown, addLabel, empty = 'None yet.' }: {
   list: List; row(item: Item, marks: ReactNode): ReactNode; wrap?(rows: ReactNode[]): ReactNode; cell?: ViewStyle; shown?: Item[]; addLabel?: string; empty?: string | null;
 }): ReactElement {
-  const { stored, overflow, cleared, clear, undoClear, isClearing } = useCard();
+  const { stored, cleared, clear, undoClear, isClearing } = useCard();
   const [isOpen, setOpen] = useState(false);
   // Deleted items vanish from the reads; where each one was is kept, with its Undo, in the part it was in.
   const [deletions, setDeletions] = useState<Array<{ id: string; part: 'shown' | 'rest'; index: number; eventId: number }>>([]);
@@ -240,7 +238,7 @@ export function ItemList({ list, row, wrap = (rows) => rows, cell, shown, addLab
   return <View>
     {has('shown', top) ? wrap(draw('shown', top)) : isEmpty && empty !== null && <Txt size="small" tone="muted" style={{ paddingVertical: 4 }}>{empty}</Txt>}
     {list.below_line > 0 && <Fold count={list.below_line} isOpen={isOpen} onToggle={() => setOpen(!isOpen)}
-      trailing={overflow.length === 1 && <LinkButton label="Clear below the line" isDisabled={isClearing} onPress={() => clear(list.id)} />} />}
+      trailing={<LinkButton label="Clear below the line" isDisabled={isClearing} onPress={() => clear(list.id)} />} />}
     {cleared?.at === list.id && <View style={{ marginTop: 6 }}><UndoNotice text={`Cleared ${cleared.count} below the line.`} isDisabled={isClearing} onUndo={undoClear} /></View>}
     {isOpen && list.below_line > 0 && <View style={{ opacity: 0.75, paddingTop: 2 }}>
       {has('rest', rest) ? wrap(draw('rest', rest)) : lists === undefined && <Txt size="small" tone="muted">Loading…</Txt>}

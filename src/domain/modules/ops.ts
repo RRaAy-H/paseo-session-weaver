@@ -278,7 +278,8 @@ function deleteItems(ctx: OpContext, ids: string[]): void {
 
 function clearOverflow(ctx: OpContext, args: OpArgs<'clear_module_overflow'>): void {
   loadProject(ctx, args.project);
-  deleteItems(ctx, MODULES[args.module].slots.flatMap((slot) => {
+  const slots = args.slot === undefined ? MODULES[args.module].slots : [loadSlot(args.module, args.slot)];
+  deleteItems(ctx, slots.flatMap((slot) => {
     const active = activeItems(ctx, { project: args.project, module: args.module, slot: slot.id });
     return foldLine(slot, active.map((item) => ({ id: item.id, content: JSON.parse(item.content) as Content }))).below.map((item) => item.id);
   }));

@@ -59,6 +59,16 @@ export type ExperimentContent = z.infer<typeof Experiment>;
 
 const HYPOTHESIS_STATUS_ZH: Record<HypothesisContent['status'], string> = { open: '未决', supported: '支持', refuted: '否定', dropped: '放弃' };
 
+/**
+ * How far a run is from the baseline, in the baseline's unit. `null` without a baseline, or when the run measured
+ * another metric or in another unit: a difference means something only between two runs measured the same way.
+ */
+export function deltaFromBaseline(run: ExperimentContent, baseline: ExperimentContent | undefined): number | null {
+  if (!baseline || run.metric !== baseline.metric || run.unit !== baseline.unit) return null;
+  // Four decimals keep float noise such as 0.30000000000000004 out of the number.
+  return Number((run.value - baseline.value).toFixed(4));
+}
+
 const hypotheses: ModuleDefinition = {
   id: 'hypotheses',
   label: 'Hypotheses',
@@ -78,10 +88,8 @@ const hypotheses: ModuleDefinition = {
     const en = language === 'en';
     const parts: string[] = [];
     if (lead) parts.push(`H${lead.seq} ${en ? lead.content.status : HYPOTHESIS_STATUS_ZH[lead.content.status]}`);
-    // A difference means something only between two runs measured the same way.
-    if (best && baseline && best.content.metric === baseline.content.metric && best.content.unit === baseline.content.unit) {
-      // Four decimals keep float noise such as 0.30000000000000004 out of the sentence.
-      const gain = Number((best.content.value - baseline.content.value).toFixed(4));
+    const gain = best ? deltaFromBaseline(best.content, baseline?.content) : null;
+    if (best && gain !== null) {
       const signed = `${gain >= 0 ? '+' : ''}${gain}${best.content.unit ?? ''}`;
       parts.push(en ? `best run ${signed} over baseline` : `最好结果比基线 ${signed}`);
     } else if (best) {

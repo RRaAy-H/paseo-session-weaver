@@ -49,13 +49,20 @@ export const baseHome = read('home', scope, z.object({
   sources: z.object({ total: count, not_ok: count, worst: z.enum(['never_reported', 'offline', 'daemon_down', 'ok']).nullable() }),
 }));
 
+/**
+ * Only on the runs of Experiments: how far the run is from the baseline in effect (the first of its list), in the
+ * baseline's unit, by the rule of the Research position; 0 for the baseline itself. `null` without a baseline and for
+ * a run of another metric or unit.
+ */
+const deltaFromBaseline = z.number().nullable().optional();
 const boardItem = z.object({
   id, seq: z.int(), content, locks: texts, settled: z.boolean(), source_count: count, sources: texts, source_labels: sourceLabels, created_by: text, created_at: text,
+  delta_from_baseline: deltaFromBaseline,
 });
 /**
  * One project's page: its modules in template order, each list with the items it shows and counts of the rest. A list
  * whose items carry a status (Path, Hypotheses) shows every `settled` item besides the `cap` open ones. A parked
- * project resumes at `stage_before_park`. `null`: no such project.
+ * project resumes at `stage_before_park`. Experiments' runs carry `delta_from_baseline`. `null`: no such project.
  */
 export const baseProject = read('project', z.strictObject({ id, language }), z.object({
   project: z.object({
@@ -79,10 +86,12 @@ export const baseSessions = read('sessions', z.strictObject({ project: id.option
 
 const moduleItem = z.object({
   id, seq: z.int(), state: itemState, ended_at: optionalText, content, sources: texts, source_labels: sourceLabels, locks: texts, created_by: text, created_at: text,
+  delta_from_baseline: deltaFromBaseline,
 });
 /**
  * Everything stored in one module, list by list: active items in rank order (`below_line` holds the ids of those
- * below the line), then done, superseded, archived, and what the user deleted and may restore. `null`: no such project.
+ * below the line), then done, superseded, archived, and what the user deleted and may restore. Experiments' runs carry
+ * `delta_from_baseline`, measured from the baseline in effect. `null`: no such project.
  */
 export const baseModule = read('module', z.strictObject({ project: id, module: moduleId }), z.object({
   id, label: text, cap: z.int(), active: moduleItem.array(), below_line: texts, done: moduleItem.array(), superseded: moduleItem.array(), archived: moduleItem.array(),
@@ -150,7 +159,8 @@ const digestPoints = z.array(z.union([text, z.object({ text, turns: z.array(z.in
  * What an evidence address points at: a turn (`s:<short>#12`), one item of a turn (`#12.3`, paged by `offset`), a
  * chapter (`#c3`: the chapter and the outline of its turns), `chunk:`, `digest:`, `event:` or `question:`. `null` when
  * nothing is there; an address of no such kind is an error. Refused text is marked as the board's readers mark it,
- * never hidden or rewritten here.
+ * never hidden or rewritten here. A turn names the turns before and after it (`previous`, `next`: `null` at either
+ * end of the session); an item says what kind of item it is (`item_kind`: user, assistant, tool, ...).
  */
 export const baseRecord = read('record', z.strictObject({ address: id, offset: z.int().nonnegative().optional() }), z.discriminatedUnion('kind', [
   z.object({
@@ -159,8 +169,11 @@ export const baseRecord = read('record', z.strictObject({ address: id, offset: z
       address: text, kind: text, text, refused: z.boolean(), detail: text.optional(), cleared: z.boolean().optional(),
       tool: z.object({ name: text, input: text, status: text, exit_code: z.number().nullable() }).nullable(),
     }).array(),
+    previous: optionalText, next: optionalText,
   }),
-  z.object({ kind: z.literal('item'), address: text, text, total: z.int(), next_offset: z.int().nullable(), refused: z.boolean(), missing: z.boolean() }),
+  z.object({
+    kind: z.literal('item'), address: text, item_kind: text, text, total: z.int(), next_offset: z.int().nullable(), refused: z.boolean(), missing: z.boolean(),
+  }),
   z.object({
     kind: z.literal('chapter'), address: text, session: text, session_title: text, chapter, earlier: count,
     turns: z.object({
