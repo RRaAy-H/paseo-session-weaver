@@ -99,7 +99,7 @@ export function sessionTools(db: DatabaseSync, deps: DomainDeps, background: boo
             ...c.key_moments.map((m) => `  - ${MOMENT_LABEL[m.kind]}：${oneLine(m.text)} · ${m.turn}`),
           );
         }
-        if (map.chapters.length && map.turns > map.as_of_turn) lines.push(`概要截至回合 ${map.as_of_turn}，之后的 ${map.turns - map.as_of_turn} 回合只在下面的大纲里 · ${s.address}`);
+        if (map.chapters.length && map.turns_behind) lines.push(`概要截至回合 ${map.as_of_turn}，之后的 ${map.turns_behind} 回合只在下面的大纲里 · ${s.address}`);
         // The card is the older, unsourced form of the header; it stays for sessions that have no map yet.
         if (s.card && !map.header)
           lines.push(

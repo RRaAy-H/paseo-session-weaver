@@ -700,6 +700,36 @@ CREATE TRIGGER index_turn_items_insert AFTER INSERT ON turn_items BEGIN INSERT I
      vetoed INTEGER NOT NULL DEFAULT 0
    );
    CREATE INDEX idx_module_items_list ON module_items(project_id, module, slot, rank);`,
+  // Messages a reloaded agent's history delivered again under other ids (see `commitBatch` in ingest-repo.ts; the 10
+  // seconds are its REPLAY_WINDOW_MS when this shipped) were stored as new events and became turns of their own. They
+  // are marked `replay` and, with the id-less rows of a reloaded history that were already kept from the analysis
+  // (`overlap_unverified`), leave the turn index: a turn left empty goes, one that keeps other items is described
+  // again from those. The turns that stay keep their numbers, so addresses already stored still point at them.
+  `CREATE INDEX source_event_messages ON source_events(source_id, stream_id, kind, ts);
+   UPDATE source_events SET disposition='replay' WHERE id IN (
+     SELECT r.id FROM source_events r
+     WHERE r.kind IN ('user','assistant') AND r.revision=1 AND r.text<>'' AND r.ts IS NOT NULL AND EXISTS (
+       SELECT 1 FROM source_events o
+       WHERE o.source_id=r.source_id AND o.stream_id=r.stream_id AND o.kind=r.kind
+         AND o.ts BETWEEN strftime('%Y-%m-%dT%H:%M:%fZ', r.ts, '-10 seconds') AND strftime('%Y-%m-%dT%H:%M:%fZ', r.ts, '+10 seconds')
+         AND o.text=r.text AND o.epoch<>r.epoch AND o.id<r.id AND o.event_key<>r.event_key));
+   CREATE TEMP TABLE replayed_turns AS
+     SELECT DISTINCT i.session_key, i.n FROM turn_items i JOIN source_events e ON e.id=i.first_event
+     WHERE e.disposition IN ('replay','overlap_unverified');
+   DELETE FROM turn_items WHERE first_event IN (SELECT id FROM source_events WHERE disposition IN ('replay','overlap_unverified'));
+   DELETE FROM turns WHERE (session_key, n) IN (SELECT session_key, n FROM replayed_turns)
+     AND NOT EXISTS (SELECT 1 FROM turn_items i WHERE i.session_key=turns.session_key AND i.n=turns.n);
+   UPDATE turns SET
+     first_key=(SELECT i.event_key FROM turn_items i WHERE i.session_key=turns.session_key AND i.n=turns.n ORDER BY i.first_event LIMIT 1),
+     last_key=(SELECT i.event_key FROM turn_items i WHERE i.session_key=turns.session_key AND i.n=turns.n ORDER BY i.first_event DESC LIMIT 1),
+     ts_start=(SELECT e.ts FROM turn_items i JOIN source_events e ON e.id=i.latest_event WHERE i.session_key=turns.session_key AND i.n=turns.n ORDER BY i.first_event LIMIT 1),
+     ts_end=(SELECT e.ts FROM turn_items i JOIN source_events e ON e.id=i.latest_event WHERE i.session_key=turns.session_key AND i.n=turns.n ORDER BY i.first_event DESC LIMIT 1),
+     tool_calls=(SELECT count(*) FROM turn_items i JOIN source_events e ON e.id=i.latest_event WHERE i.session_key=turns.session_key AND i.n=turns.n AND e.kind='tool'),
+     tool_failures=(SELECT count(*) FROM turn_items i JOIN source_events e ON e.id=i.latest_event
+       WHERE i.session_key=turns.session_key AND i.n=turns.n AND e.kind='tool' AND json_extract(e.meta,'$.tool.status')='failed'),
+     has_user=EXISTS (SELECT 1 FROM turn_items i JOIN source_events e ON e.id=i.latest_event WHERE i.session_key=turns.session_key AND i.n=turns.n AND e.kind='user')
+   WHERE (session_key, n) IN (SELECT session_key, n FROM replayed_turns);
+   DROP TABLE replayed_turns;`,
 ];
 
 /** Opens (creating if needed) the central database in WAL mode and applies pending migrations. */

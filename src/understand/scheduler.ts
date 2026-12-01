@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { DomainDeps } from '../domain/types.ts';
 import type { SessionRow } from '../server/sessions-repo.ts';
 import { sessionEffectiveStatus } from '../server/sources-repo.ts';
-import { MAP_MAX_FAILURES, pickSessionMap, runSessionMap } from './chapters.ts';
+import { closeEndedChapters, MAP_MAX_FAILURES, pickSessionMap, runSessionMap } from './chapters.ts';
 import { pickCurateBatch, runCurate } from './curate.ts';
 import { MIN_DIGEST_CHARS, nextWindow, runDigest, skipWindow } from './digest.ts';
 import type { DigestWindow } from './digest.ts';
@@ -340,6 +340,7 @@ export class Scheduler {
     const realtime = this.pickRealtime(now);
     if (realtime !== null) return this.digest(now, realtime);
 
+    closeEndedChapters(this.db);
     const dueMap = pickSessionMap(this.db, false);
     if (dueMap !== null) return this.sessionMap(now, dueMap);
 

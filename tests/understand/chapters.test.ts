@@ -4,16 +4,19 @@ import { getSessionMap } from '../../src/context/session-map.ts';
 import { sessionTools } from '../../src/mcp/context-tools.ts';
 import {
   buildMapPrompt,
+  closeEndedChapters,
   KEY_MOMENTS_MAX,
   MAP_ATTEMPTS,
   MAP_MAX_FAILURES,
+  mapSlice,
   mapViolations,
   pickSessionMap,
   queueMapBackfill,
+  retryFailedMaps,
   runSessionMap,
   SENTENCE_MAX_CHARS,
   SLICE_TURNS,
-  titleWords,
+  titleLength,
 } from '../../src/understand/chapters.ts';
 import type { MapDraft, MapSlice } from '../../src/understand/chapters.ts';
 import { MIN_DIGEST_CHARS, nextWindow, runDigest } from '../../src/understand/digest.ts';
@@ -100,6 +103,11 @@ const update = (...drafts: MapDraft[]) => {
 };
 const stored = () => center.db.prepare('SELECT * FROM session_chapters WHERE session_key=? ORDER BY position').all(key);
 const map = () => getSessionMap(center.db, center.now, key);
+/** The slice the next update may write and the prompt the model gets for it. */
+const next = () => {
+  const slice = mapSlice(center.db, key)!;
+  return { slice, prompt: buildMapPrompt(center.db, key, slice).prompt };
+};
 
 describe('one update', () => {
   test('writes the header and chapters, and only the last chapter stays open', async () => {
@@ -148,6 +156,7 @@ describe('one update', () => {
       ],
       as_of_turn: 5,
       turns: 5,
+      turns_behind: 0,
     });
   });
 
@@ -223,7 +232,7 @@ describe('closed chapters are frozen', () => {
   });
 
   test('the prompt shows closed chapters as reference, the open one in full, and only turns from the last one read', () => {
-    const { prompt, slice } = buildMapPrompt(center.db, key);
+    const { prompt, slice } = next();
 
     expect(slice).toMatchObject({ firstTurn: 4, lastTurn: 8 });
     expect(prompt).toContain('- 1. Chapter 1 to 3（回合 1–3）：It ended at 3.');
@@ -234,8 +243,93 @@ describe('closed chapters are frozen', () => {
   });
 });
 
+describe('a session that has ended', () => {
+  const observed = (lifecycle: 'live' | 'archived') =>
+    writer.snapshot([agent('a', { native_id: SHORT, native_id_origin: 'runtime', raw_status: 'idle', status: 'idle', title: 'map me', lifecycle })]);
+  const closedFlags = () => stored().map((row) => row.closed);
+
+  test('has no open chapter: an update after it ended closes the last one too', async () => {
+    await turnsThrough(5);
+    due();
+    await observed('archived');
+    await update(draftOf([chapter(1, 3), chapter(4, 5)]));
+
+    expect(closedFlags()).toEqual([1, 1]);
+    expect(map().chapters.map((c) => c.closed)).toEqual([true, true]);
+  });
+
+  test('keeps the last chapter of a slice open while more of its turns are still to be read', async () => {
+    await turnsThrough(SLICE_TURNS + 2);
+    due();
+    await observed('archived');
+    await update(draftOf([chapter(1, SLICE_TURNS)]));
+    expect(closedFlags()).toEqual([0]);
+    await update(draftOf([chapter(1, SLICE_TURNS + 2)]));
+    expect(closedFlags()).toEqual([1]);
+  });
+
+  test('reads as closed as soon as it ends, and is frozen once nothing is left to take in', async () => {
+    await turnsThrough(5);
+    due();
+    await update(draftOf([chapter(1, 3), chapter(4, 5)]));
+    expect(map().chapters.map((c) => c.closed)).toEqual([true, false]);
+
+    await observed('archived');
+    expect(map().chapters.map((c) => c.closed)).toEqual([true, true]);
+    center.db.exec('UPDATE chunks SET digested=1');
+    closeEndedChapters(center.db);
+    expect(closedFlags()).toEqual([1, 1]);
+  });
+
+  test('is not frozen while its last turns still wait for a digest or for the map', async () => {
+    await turnsThrough(5);
+    due();
+    await update(draftOf([chapter(1, 5)]));
+    await observed('archived');
+    closeEndedChapters(center.db);
+    expect(closedFlags()).toEqual([0]);
+
+    center.db.exec('UPDATE chunks SET digested=1');
+    due();
+    closeEndedChapters(center.db);
+    expect(closedFlags()).toEqual([0]);
+  });
+
+  test('starts a new chapter when it is resumed, leaving the ones it had untouched', async () => {
+    await turnsThrough(5);
+    due();
+    await observed('archived');
+    await update(draftOf([chapter(1, 5)]));
+    const before = stored();
+
+    await observed('live');
+    await turnsThrough(7);
+    due();
+    const { slice, prompt } = next();
+    expect(slice).toMatchObject({ firstTurn: 6, lastTurn: 7 });
+    expect(prompt).not.toContain('【回合 5】');
+    const reopened = draftOf([chapter(1, 7)]);
+    expect((await update(reopened, reopened, reopened)).outcome.status).toBe('failed');
+    await update(draftOf([chapter(6, 7)]));
+    expect(stored()).toEqual([...before, expect.objectContaining({ position: 2, turn_start: 6, turn_end: 7, closed: 0 })]);
+  });
+
+  test('stops being due without a model call when a late digest finds every chapter closed', async () => {
+    await turnsThrough(5);
+    due();
+    await observed('archived');
+    await update(draftOf([chapter(1, 5)]));
+    due();
+    const { outcome, calls } = await update();
+
+    expect(outcome).toEqual({ status: 'mapped', asOfTurn: 5 });
+    expect(calls).toEqual([]);
+    expect(pickSessionMap(center.db, false)).toBeNull();
+  });
+});
+
 describe('caps and sources are checked in code', () => {
-  const slice: MapSlice = { firstTurn: 1, lastTurn: 6, turns: new Set([1, 2, 3, 4, 5, 6]), isLast: true };
+  const slice: MapSlice = { firstTurn: 1, lastTurn: 6, turns: [1, 2, 3, 4, 5, 6], isLast: true };
   const violations = (over: Partial<MapDraft['chapters'][number]>, header?: MapDraft['header']) =>
     mapViolations({ ...draftOf([chapter(1, 6, over)]), ...(header ? { header } : {}) }, slice);
 
@@ -243,12 +337,15 @@ describe('caps and sources are checked in code', () => {
     expect(violations({ key_moments: [{ kind: 'pivot', text: 'Switched to plan B.', turn: 4 }] })).toEqual([]);
   });
 
-  test('a title counts words, with two CJK characters as one', () => {
-    expect(titleWords('Fix the login page crash on Safari 17')).toBe(8);
-    expect(titleWords('把采集改为订阅驱动并验证端到端')).toBe(8);
-    expect(titleWords('重构 session map 的读取接口')).toBe(6);
-    expect(violations({ title: 'Fix the login page crash on Safari 17 today' })).toEqual([expect.stringContaining('标题超过 8 个词')]);
-    expect(violations({ title: '把采集改为订阅驱动并验证端到端的延迟' })).toEqual([expect.stringContaining('标题超过 8 个词')]);
+  test('a title holds eight Latin words or sixteen Chinese characters, a word counting as two characters', () => {
+    expect(titleLength('Fix the login page crash on Safari 17')).toBe(16);
+    expect(titleLength('把采集改为订阅驱动并验证端到端的')).toBe(16);
+    expect(titleLength('重构 session map 的读取接口')).toBe(11);
+    expect(violations({ title: 'Fix the login page crash on Safari 17' })).toEqual([]);
+    expect(violations({ title: '把采集改为订阅驱动并验证端到端的' })).toEqual([]);
+    expect(violations({ title: 'Fix the login page crash on Safari 17 today' })).toEqual([expect.stringContaining('标题太长')]);
+    expect(violations({ title: '把采集改为订阅驱动并验证端到端的事' })).toEqual([expect.stringContaining('现在相当于 17 个字')]);
+    expect(violations({ title: '重构 session map 的读取接口并补上 getSessionMap v2' })).toEqual([expect.stringContaining('现在相当于 18 个字')]);
     expect(violations({ title: ' ' })).toEqual([expect.stringContaining('没有标题')]);
   });
 
@@ -280,6 +377,21 @@ describe('caps and sources are checked in code', () => {
     expect(violations({}, header)).toEqual([expect.stringContaining('header.goal 没有出处'), expect.stringContaining('header.state 引用的回合 12')]);
   });
 
+  test('where turn numbers are missing, the next chapter starts at the next turn there is', () => {
+    const gapped: MapSlice = { firstTurn: 1, lastTurn: 6, turns: [1, 2, 5, 6], isLast: true };
+    expect(mapViolations(draftOf([chapter(1, 2), chapter(5, 6)]), gapped)).toEqual([]);
+    expect(mapViolations(draftOf([chapter(1, 2), chapter(3, 6, { asked: says('Asked.', 5) })]), gapped)).toEqual([expect.stringContaining('第 2 个章节 必须从回合 5 开始')]);
+    expect(mapViolations(draftOf([chapter(1, 3, { outcome: says('Ended.', 2) }), chapter(5, 6)]), gapped)).toEqual([expect.stringContaining('last_turn 3 不是大纲里的回合')]);
+    expect(mapViolations(draftOf([chapter(1, 6, { outcome: says('Ended.', 4) })]), gapped)).toEqual([expect.stringContaining('outcome 引用的回合 4 不在')]);
+  });
+
+  test('the prompt names the turn numbers that are missing', async () => {
+    await turnsThrough(6);
+    due();
+    center.db.prepare('DELETE FROM turns WHERE session_key=? AND n IN (2, 4, 5)').run(key);
+    expect(next().prompt).toContain('回合号不连续，没有回合 2、4–5；');
+  });
+
   test('chapters are contiguous and cover the slice', () => {
     expect(mapViolations(draftOf([chapter(1, 2), chapter(4, 6)]), slice)).toEqual([expect.stringContaining('第 2 个章节 必须从回合 3 开始')]);
     expect(mapViolations(draftOf([chapter(1, 4)], 4), slice)).toEqual([expect.stringContaining('最后一个章节必须结束于回合 6')]);
@@ -291,10 +403,10 @@ describe('the queue', () => {
   test('a long backlog is taken one slice at a time', async () => {
     await turnsThrough(SLICE_TURNS + 5);
     due();
-    expect(buildMapPrompt(center.db, key).slice).toMatchObject({ firstTurn: 1, lastTurn: SLICE_TURNS, isLast: false });
+    expect(mapSlice(center.db, key)).toMatchObject({ firstTurn: 1, lastTurn: SLICE_TURNS, isLast: false });
     await update(draftOf([chapter(1, SLICE_TURNS)]));
     expect(pickSessionMap(center.db, false)).toBe(key);
-    expect(buildMapPrompt(center.db, key).slice).toMatchObject({ firstTurn: 1, lastTurn: SLICE_TURNS + 5 });
+    expect(mapSlice(center.db, key)).toMatchObject({ firstTurn: 1, lastTurn: SLICE_TURNS + 5, isLast: true });
     await update(draftOf([chapter(1, SLICE_TURNS + 5)]));
     expect(pickSessionMap(center.db, false)).toBeNull();
   });
@@ -306,7 +418,7 @@ describe('the queue', () => {
     expect(pickSessionMap(center.db, false)).toBeNull();
 
     due();
-    const { prompt, slice } = buildMapPrompt(center.db, key);
+    const { prompt, slice } = next();
     expect(pickSessionMap(center.db, false)).toBe(key);
     expect(slice).toMatchObject({ firstTurn: 1, lastTurn: 3, isLast: true });
     expect(prompt).toContain('【回合 3】');
@@ -333,6 +445,17 @@ describe('the queue', () => {
     expect(pickSessionMap(center.db, false)).toBe(key);
     center.db.prepare('UPDATE sessions SET ignored=1 WHERE key=?').run(key);
     expect(pickSessionMap(center.db, false)).toBeNull();
+  });
+
+  test('a map that stopped after its failures can be given another round of tries', async () => {
+    await turnsThrough(2);
+    due();
+    center.db.prepare('UPDATE session_maps SET failures=? WHERE session_key=?').run(MAP_MAX_FAILURES, key);
+    expect(pickSessionMap(center.db, false)).toBeNull();
+
+    expect(retryFailedMaps(center.db)).toBe(1);
+    expect(pickSessionMap(center.db, false)).toBe(key);
+    expect(retryFailedMaps(center.db)).toBe(0);
   });
 
   test('the backfill queues sessions of P0 and P1 projects first, then the newest, within its limit, and never an ignored one', async () => {

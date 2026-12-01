@@ -205,3 +205,17 @@ test('A stale merge approval preserves both projects and reports the same reason
     .toEqual({ status: 'rejected', code: 'stale', message: expected.message });
   expect(plugin.records()).toEqual(before);
 });
+
+test('Session maps can be queued and retried through the plugin, which holds the database.', async () => {
+  const turn = plugin.db.prepare("INSERT INTO turns(session_key, n, first_key, last_key, tool_calls, tool_failures, has_user) VALUES (?, 1, 'msg:1', 'msg:1', 0, 0, 1)");
+  for (const session of [key, 'codex:session2']) {
+    plugin.db.prepare('INSERT OR IGNORE INTO sessions(key, lifecycle) VALUES (?, ?)').run(session, 'ended');
+    turn.run(session);
+  }
+  expect(await plugin.rpc('session-maps', { action: 'backfill', limit: 1 })).toEqual({ changed: 1, due: 1, stopped: 0 });
+  expect(await plugin.rpc('session-maps', { action: 'backfill', limit: 5 })).toEqual({ changed: 1, due: 2, stopped: 0 });
+
+  plugin.db.exec('UPDATE session_maps SET failures=3');
+  expect(await plugin.rpc('session-maps', { action: 'backfill', limit: 5 })).toEqual({ changed: 0, due: 2, stopped: 2 });
+  expect(await plugin.rpc('session-maps', { action: 'retry' })).toEqual({ changed: 2, due: 2, stopped: 0 });
+});

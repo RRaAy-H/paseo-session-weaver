@@ -6,8 +6,9 @@ import { snoozeReminder } from '../../src/domain/reminders.ts';
 import { OpRejected, type DomainDeps, type OpResult } from '../../src/domain/types.ts';
 import type { RunningCenter } from '../../src/server/center.ts';
 import { requestSync } from '../../src/server/http.ts';
+import { mapQueue, queueMapBackfill, retryFailedMaps } from '../../src/understand/chapters.ts';
 import {
-  boardAnswer, boardApplyMerge, boardDismiss, boardMergePreview, boardOperate, boardPreview, boardSnooze, boardSync,
+  boardAnswer, boardApplyMerge, boardDismiss, boardMergePreview, boardOperate, boardPreview, boardSessionMaps, boardSnooze, boardSync,
 } from '../shared/board-writes.ts';
 
 type Writer = Pick<RunningCenter, 'db' | 'previews' | 'scheduler'> & { deps: DomainDeps; sources: Parameters<typeof snoozeReminder>[4] };
@@ -38,6 +39,11 @@ export function registerBoardWrites(server: Pick<PluginServerContext, 'handle'>,
     const sync = requestSync((await ready()).scheduler);
     if ('error' in sync) return { status: 'rejected' as const, code: sync.error, message: 'Enable analysis to sync.' };
     return sync;
+  });
+  server.handle(boardSessionMaps, async (request) => {
+    const { db, deps } = await ready();
+    const changed = request.action === 'backfill' ? queueMapBackfill(db, deps.now(), request.limit) : retryFailedMaps(db);
+    return { changed, ...mapQueue(db) };
   });
   server.handle(boardPreview, async ({ source, ...selection }) => {
     const { previews } = await ready();

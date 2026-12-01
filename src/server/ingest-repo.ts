@@ -277,7 +277,13 @@ export function contentHash(e: TimelineEvent): string {
     .digest('hex');
 }
 
-type Disposition = 'materialized' | 'suffix' | 'standby' | 'revision_review' | 'overlap_unverified';
+type Disposition = 'materialized' | 'suffix' | 'standby' | 'revision_review' | 'overlap_unverified' | 'replay';
+
+/**
+ * How far apart the two records of one message may be stamped: the time Paseo sent or streamed it, and the time the
+ * provider's own history gives it. On real data all but a handful are within three seconds.
+ */
+export const REPLAY_WINDOW_MS = 10_000;
 
 /**
  * Commits one batch of an agent's timeline. In one transaction: the receipt (a retried batch id with the same body
@@ -288,7 +294,10 @@ type Disposition = 'materialized' | 'suffix' | 'standby' | 'revision_review' | '
  * session's content; otherwise they are standby evidence. A revision is analysed only when it is a tool call finishing
  * or text growing after what was already delivered; any other change is kept for review. After a timeline replacement,
  * a row that has no provider id and is not newer than what was already received cannot be told apart from history
- * already analysed, so it is kept as unverified overlap rather than analysed again.
+ * already analysed, so it is kept as unverified overlap rather than analysed again. A message the stream already holds
+ * from another epoch, word for word and stamped within `REPLAY_WINDOW_MS`, is that message again under another id: a
+ * reloaded agent's history names messages by the provider's ids, not the ones they had when they were sent or
+ * streamed. It is kept as a `replay`: evidence only, never analysed again and never a turn of its own.
  */
 export function commitBatch(db: DatabaseSync, src: PaseoSource, batch: BatchV2, hash: string, now: Date): BatchAck {
   const nowIso = now.toISOString();
@@ -336,6 +345,15 @@ export function commitBatch(db: DatabaseSync, src: PaseoSource, batch: BatchV2, 
     const otherEpoch = db.prepare(
       'SELECT id, event_key, revision, kind, text, meta, turn_id FROM source_events WHERE source_id = ? AND stream_id = ? AND base_key = ? ORDER BY id DESC LIMIT 1',
     );
+    const sameMessage = db.prepare(
+      `SELECT 1 FROM source_events WHERE source_id = ? AND stream_id = ? AND kind = ? AND ts BETWEEN ? AND ? AND text = ? AND epoch <> ? LIMIT 1`,
+    );
+    const isReplay = (e: TimelineEvent): boolean => {
+      if ((e.kind !== 'user' && e.kind !== 'assistant') || e.ts === null || e.text === '') return false;
+      const at = Date.parse(e.ts);
+      const [from, to] = [at - REPLAY_WINDOW_MS, at + REPLAY_WINDOW_MS].map((ms) => new Date(ms).toISOString());
+      return sameMessage.get(src.sourceId, batch.agent_id, e.kind, from, to, e.text, e.epoch) !== undefined;
+    };
     const insertEvent = db.prepare(
       `INSERT INTO source_events (source_id, stream_id, base_key, event_key, content_hash, revision, session_key, batch_id, epoch,
          seq_start, seq_end, kind, ts, ts_known, backfill, received_at, text, meta, disposition, turn_id)
@@ -380,7 +398,7 @@ export function commitBatch(db: DatabaseSync, src: PaseoSource, batch: BatchV2, 
       let continuation: string | undefined;
       if (prev === undefined) {
         const unverifiable = !e.stable_id && overlapUntil !== null && (e.ts === null || e.ts <= overlapUntil);
-        disposition = unverifiable ? 'overlap_unverified' : owns(e) ? 'materialized' : 'standby';
+        disposition = isReplay(e) ? 'replay' : unverifiable ? 'overlap_unverified' : owns(e) ? 'materialized' : 'standby';
       } else {
         const prevTool = (JSON.parse(prev.meta) as { tool?: { status?: string } | null }).tool ?? null;
         const toolFinished = e.tool !== null && prevTool?.status === 'running' && e.tool.status !== 'running';
@@ -391,7 +409,7 @@ export function commitBatch(db: DatabaseSync, src: PaseoSource, batch: BatchV2, 
           continuation = e.text.slice(prev.text.length);
         } else disposition = 'revision_review';
       }
-      if (disposition === 'revision_review' || disposition === 'overlap_unverified') review += 1;
+      if (disposition === 'revision_review' || disposition === 'overlap_unverified' || disposition === 'replay') review += 1;
       if (disposition === 'standby') standbyCount += 1;
       const meta = { item_type: e.item_type, stable_id: e.stable_id, text_truncated: e.text_truncated, tool: e.tool };
       const { lastInsertRowid } = insertEvent.run(

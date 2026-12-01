@@ -32,6 +32,19 @@ export const boardAnswer = defineRpc({ name: 'board.answer', input: identified.e
 export const boardDismiss = defineRpc({ name: 'board.dismiss', input: identified, output: operation });
 export const boardSnooze = defineRpc({ name: 'board.snooze', input: ReminderSnooze, output: z.union([z.object({ ok: z.literal(true) }), refusal]) });
 export const boardSync = defineRpc({ name: 'board.sync', input: empty, output: z.union([z.object({ accepted: z.literal(true) }), refusal]) });
+/**
+ * Maintenance of the session maps, which only the process that holds the database can do: `backfill` queues maps for
+ * `limit` more existing sessions, `retry` gives the ones that stopped after their failures another round. Answers with
+ * how many it changed and the queue as it is now.
+ */
+export const boardSessionMaps = defineRpc({
+  name: 'board.session-maps',
+  input: z.discriminatedUnion('action', [
+    z.strictObject({ action: z.literal('backfill'), limit: z.int().min(1).max(500) }),
+    z.strictObject({ action: z.literal('retry') }),
+  ]),
+  output: z.object({ changed: z.int(), due: z.int(), stopped: z.int() }),
+});
 export const boardPreview = defineRpc({ name: 'board.preview', input: MergeSelection.extend({ source: id }), output: z.union([preview, refusal]) });
 export const boardMergePreview = defineRpc({ name: 'board.merge.read', input: identified, output: preview });
 export const boardApplyMerge = defineRpc({ name: 'board.merge.apply', input: MergeApproval.extend({ id }), output: operation });

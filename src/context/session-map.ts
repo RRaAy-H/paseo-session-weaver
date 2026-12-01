@@ -28,7 +28,7 @@ export type Chapter = {
   last_turn: string;
   started_at: string | null;
   ended_at: string | null;
-  /** A closed chapter is frozen; only the last chapter is open. */
+  /** A closed chapter is frozen. Only the last chapter can be open, and only while the session has not ended. */
   closed: boolean;
 };
 
@@ -42,9 +42,10 @@ export type SessionMap = {
   /** Null until the first chapters were written. */
   header: { goal: Sourced; state: Sourced; next: Sourced | null } | null;
   chapters: Chapter[];
-  /** The header and chapters cover turns up to this one; the session has `turns` now. */
+  /** The header and chapters cover turns up to this one; of the session's `turns`, `turns_behind` came after it. */
   as_of_turn: number;
   turns: number;
+  turns_behind: number;
 };
 
 type ChapterRow = {
@@ -69,6 +70,9 @@ export function getSessionMap(db: DatabaseSync, now: Date, sessionKey: string): 
     | { header: string | null; as_of_turn: number }
     | undefined;
   const header = map?.header ? (JSON.parse(map.header) as StoredHeader) : null;
+  const asOfTurn = map?.as_of_turn ?? 0;
+  // Turn numbers can have gaps, so how far the map lags is counted, not subtracted.
+  const counts = db.prepare('SELECT count(*) AS turns, coalesce(sum(n>?), 0) AS behind FROM turns WHERE session_key=?').get(asOfTurn, session.key)!;
   const chapters = db
     .prepare(
       `SELECT c.position, c.title, c.asked, c.outcome, c.key_moments, c.turn_start, c.turn_end, c.closed,
@@ -94,9 +98,10 @@ export function getSessionMap(db: DatabaseSync, now: Date, sessionKey: string): 
       last_turn: `${address}#${row.turn_end}`,
       started_at: row.started_at,
       ended_at: row.ended_at,
-      closed: row.closed === 1,
+      closed: row.closed === 1 || session.lifecycle !== 'live',
     })),
-    as_of_turn: map?.as_of_turn ?? 0,
-    turns: Number(db.prepare('SELECT coalesce(max(n), 0) AS n FROM turns WHERE session_key=?').get(session.key)!.n),
+    as_of_turn: asOfTurn,
+    turns: Number(counts.turns),
+    turns_behind: Number(counts.behind),
   };
 }

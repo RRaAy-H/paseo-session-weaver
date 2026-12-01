@@ -24,7 +24,9 @@ import type { LlmCall, LlmErrorKind, LlmRunner } from './llm.ts';
 
 /** Most new turns one call takes in; a longer backlog is worked off over several calls. */
 export const SLICE_TURNS = 40;
+/** A title holds eight words of Latin text or sixteen Chinese characters: a word counts as two characters. */
 export const TITLE_MAX_WORDS = 8;
+export const TITLE_MAX_CJK_CHARS = 16;
 export const KEY_MOMENTS_MAX = 3;
 /** A statement is one sentence, and not a paragraph joined by commas. */
 export const SENTENCE_MAX_CHARS = 200;
@@ -58,15 +60,16 @@ const MAP_INPUT = {
 export type MapDraft = z.infer<z.ZodObject<typeof MAP_INPUT>>;
 
 /**
- * What one update may write: chapters from `firstTurn` (right after the last closed chapter) through `lastTurn`.
- * `isLast` is false when the session has more turns than one call takes in.
+ * What one update may write: chapters from `firstTurn` (the first turn after the last closed chapter) through
+ * `lastTurn`. `turns` are the session's turns up to `lastTurn`, ascending; their numbers may have gaps. `isLast` is
+ * false when the session has more turns than one call takes in.
  */
-export type MapSlice = { firstTurn: number; lastTurn: number; turns: ReadonlySet<number>; isLast: boolean };
+export type MapSlice = { firstTurn: number; lastTurn: number; turns: readonly number[]; isLast: boolean };
 
-/** Words in a title. CJK text has no spaces, so two of its characters count as one word. */
-export function titleWords(title: string): number {
-  const spaced = title.replace(CJK, ' ').split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
-  return spaced + Math.ceil((title.match(CJK)?.length ?? 0) / 2);
+/** A title's length in Chinese characters: each CJK character is one, each other word two. */
+export function titleLength(title: string): number {
+  const words = title.replace(CJK, ' ').split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
+  return (title.match(CJK)?.length ?? 0) + words * (TITLE_MAX_CJK_CHARS / TITLE_MAX_WORDS);
 }
 
 /**
@@ -75,6 +78,7 @@ export function titleWords(title: string): number {
  */
 export function mapViolations(draft: MapDraft, slice: MapSlice): string[] {
   const violations: string[] = [];
+  const known = new Set(slice.turns);
   const sentence = (where: string, text: string): void => {
     const trimmed = text.trim();
     if (trimmed === '') violations.push(`${where} 是空的`);
@@ -85,7 +89,7 @@ export function mapViolations(draft: MapDraft, slice: MapSlice): string[] {
   const sourced = (where: string, value: StoredStatement, from: number, to: number): void => {
     sentence(where, value.text);
     if (value.turns.length === 0) violations.push(`${where} 没有出处（turns 为空）；没有依据就不要写`);
-    const unknown = value.turns.filter((n) => n < from || n > to || !slice.turns.has(n));
+    const unknown = value.turns.filter((n) => n < from || n > to || !known.has(n));
     if (unknown.length > 0) violations.push(`${where} 引用的回合 ${unknown.join('、')} 不在回合 ${from}–${to} 之内`);
   };
 
@@ -94,32 +98,39 @@ export function mapViolations(draft: MapDraft, slice: MapSlice): string[] {
   if (draft.header.next) sourced('header.next', draft.header.next, 1, slice.lastTurn);
 
   if (draft.chapters.length === 0) violations.push('chapters 是空的');
-  let expected = slice.firstTurn;
+  // Chapters follow one another over the turns that exist: where numbers are missing, the next chapter starts at the
+  // next turn there is.
+  let expected: number | undefined = slice.firstTurn;
   for (const [index, chapter] of draft.chapters.entries()) {
     const where = `第 ${index + 1} 个章节`;
     if (chapter.first_turn !== expected) {
       violations.push(
         index === 0
           ? `${where} 必须从回合 ${expected} 开始：更早的章节已结束，不可更改`
-          : `${where} 必须从回合 ${expected} 开始，紧接上一章`,
+          : expected === undefined
+            ? `${where} 多余：上一章已经结束于最后一个回合`
+            : `${where} 必须从回合 ${expected} 开始，紧接上一章`,
       );
     }
     if (chapter.last_turn < chapter.first_turn) violations.push(`${where} 的 last_turn 小于 first_turn`);
-    expected = chapter.last_turn + 1;
-    const words = titleWords(chapter.title);
-    if (words === 0) violations.push(`${where} 没有标题`);
-    if (words > TITLE_MAX_WORDS) violations.push(`${where} 的标题超过 ${TITLE_MAX_WORDS} 个词（现在约 ${words} 个；两个汉字算一个词）`);
+    else if (!known.has(chapter.last_turn)) violations.push(`${where} 的 last_turn ${chapter.last_turn} 不是大纲里的回合`);
+    expected = slice.turns.find((n) => n > chapter.last_turn);
+    const length = titleLength(chapter.title);
+    if (length === 0) violations.push(`${where} 没有标题`);
+    if (length > TITLE_MAX_CJK_CHARS) {
+      violations.push(`${where} 的标题太长：中文最多 ${TITLE_MAX_CJK_CHARS} 个字，英文最多 ${TITLE_MAX_WORDS} 个词（一个英文词算两个字），现在相当于 ${length} 个字`);
+    }
     sourced(`${where} 的 asked`, chapter.asked, chapter.first_turn, chapter.last_turn);
     sourced(`${where} 的 outcome`, chapter.outcome, chapter.first_turn, chapter.last_turn);
     if (chapter.key_moments.length > KEY_MOMENTS_MAX) violations.push(`${where} 的关键节点超过 ${KEY_MOMENTS_MAX} 个（现在 ${chapter.key_moments.length}）`);
     for (const [position, moment] of chapter.key_moments.entries()) {
       sentence(`${where} 的第 ${position + 1} 个关键节点`, moment.text);
-      if (moment.turn < chapter.first_turn || moment.turn > chapter.last_turn || !slice.turns.has(moment.turn)) {
+      if (moment.turn < chapter.first_turn || moment.turn > chapter.last_turn || !known.has(moment.turn)) {
         violations.push(`${where} 的第 ${position + 1} 个关键节点所在的回合 ${moment.turn} 不在本章的回合 ${chapter.first_turn}–${chapter.last_turn} 之内`);
       }
     }
   }
-  if (draft.chapters.length > 0 && expected !== slice.lastTurn + 1) violations.push(`最后一个章节必须结束于回合 ${slice.lastTurn}`);
+  if (draft.chapters.length > 0 && draft.chapters.at(-1)!.last_turn !== slice.lastTurn) violations.push(`最后一个章节必须结束于回合 ${slice.lastTurn}`);
   return violations;
 }
 
@@ -132,8 +143,8 @@ const SYSTEM_PROMPT = [
   '1. 用 write_session_map 工具提交结果，只提交一次。被拒收时按返回的原因逐条改正，再提交完整的结果。',
   '2. 章节是围绕同一个意图的一段连续回合。用户换了要做的事才开新章节；对同一件事的追问、修正、验证留在同一章。不要一个回合一章。',
   '3. 已结束的章节不可更改，也不要提交。你提交的章节从"未结束的章节"的起始回合开始，可以改写它、续写它，并在它之后开新章节；',
-  '   各章首尾相接，最后一章结束于大纲的最后一个回合。',
-  `4. 每章：title 不超过 ${TITLE_MAX_WORDS} 个词（两个汉字算一个词）；asked 用一句话写用户要求了什么；outcome 用一句话写结果如何，还没做完就写目前到哪。`,
+  '   各章首尾相接，最后一章结束于大纲的最后一个回合。回合号可能不连续，下一章从大纲里紧接着的那个回合开始。',
+  `4. 每章：title 中文不超过 ${TITLE_MAX_CJK_CHARS} 个字，英文不超过 ${TITLE_MAX_WORDS} 个词（混用时一个英文词算两个字）；asked 用一句话写用户要求了什么；outcome 用一句话写结果如何，还没做完就写目前到哪。`,
   `   key_moments 最多 ${KEY_MOMENTS_MAX} 个，只留真正改变走向的：决定（decision）、结果（result）、失败（failure）、转向（pivot），每个一句话，turn 填它发生的那一个回合。没有就留空数组。`,
   '5. header：goal 是这个会话的目标，state 是现在的状态，next 是下一步（没有就填 null），各一句话。',
   `6. 一句话就是一个通顺的句子：不超过 ${SENTENCE_MAX_CHARS} 个字符，分句之间照常用逗号、顿号或分号，中间不出现句号、问号、感叹号或换行，也不要用空格代替标点。`,
@@ -152,26 +163,41 @@ function excerpt(row: MessageRow): string {
 }
 
 /**
- * The slice the next update of a session may write, and the prompt for it. The outline starts at the last turn the
- * map already took in: that turn may not have been over when it was read, which is also why a digest that adds no
- * turn still makes the map due.
+ * What the next update of a session may write, or null when there is nothing to write: every chapter is closed and
+ * no turn came after them. One update takes in at most `SLICE_TURNS` turns the map has not read yet.
  */
-export function buildMapPrompt(db: DatabaseSync, sessionKey: string): { system: string; prompt: string; slice: MapSlice } {
+export function mapSlice(db: DatabaseSync, sessionKey: string): MapSlice | null {
+  const turns = (db.prepare('SELECT n FROM turns WHERE session_key=? ORDER BY n').all(sessionKey) as Array<{ n: number }>).map((turn) => turn.n);
+  const { as_of_turn: asOf } = db.prepare('SELECT as_of_turn FROM session_maps WHERE session_key=?').get(sessionKey) as { as_of_turn: number };
+  const { closed_through: closedThrough } = db
+    .prepare('SELECT coalesce(max(turn_end), 0) AS closed_through FROM session_chapters WHERE session_key=? AND closed=1')
+    .get(sessionKey) as { closed_through: number };
+  const firstTurn = turns.find((n) => n > closedThrough);
+  if (firstTurn === undefined) return null;
+  const unread = turns.filter((n) => n > asOf);
+  const lastTurn = unread.length > 0 ? unread[Math.min(unread.length, SLICE_TURNS) - 1] : asOf;
+  return { firstTurn, lastTurn, turns: turns.filter((n) => n <= lastTurn), isLast: lastTurn === turns.at(-1) };
+}
+
+/**
+ * The prompt for one update. The outline starts at the last turn the map already took in: that turn may not have been
+ * over when it was read, which is also why a digest that adds no turn still makes the map due.
+ */
+export function buildMapPrompt(db: DatabaseSync, sessionKey: string, slice: MapSlice): { system: string; prompt: string } {
   const map = db.prepare('SELECT header, as_of_turn FROM session_maps WHERE session_key=?').get(sessionKey) as {
     header: string | null;
     as_of_turn: number;
   };
-  const known = db.prepare('SELECT n FROM turns WHERE session_key=? ORDER BY n').all(sessionKey) as Array<{ n: number }>;
-  const newest = known.at(-1)!.n;
   const closed = db
     .prepare('SELECT position, title, outcome, turn_start, turn_end FROM session_chapters WHERE session_key=? AND closed=1 ORDER BY position')
     .all(sessionKey) as Array<{ position: number; title: string; outcome: string; turn_start: number; turn_end: number }>;
   const open = db
     .prepare('SELECT title, asked, outcome, key_moments, turn_start, turn_end FROM session_chapters WHERE session_key=? AND closed=0')
     .get(sessionKey) as OpenChapter | undefined;
-  const firstTurn = (closed.at(-1)?.turn_end ?? 0) + 1;
-  const lastTurn = Math.min(newest, map.as_of_turn + SLICE_TURNS);
-  const outlineStart = Math.max(1, map.as_of_turn);
+  const { firstTurn, lastTurn } = slice;
+  // Never further back than the chapters that may still change: after a session was resumed, the last turn read can
+  // lie in a chapter that closed when it ended.
+  const outlineStart = Math.max(firstTurn, map.as_of_turn);
 
   const turns = db
     .prepare('SELECT n, ts_start, tool_calls, tool_failures FROM turns WHERE session_key=? AND n BETWEEN ? AND ? ORDER BY n')
@@ -188,6 +214,12 @@ export function buildMapPrompt(db: DatabaseSync, sessionKey: string): { system: 
       `助手：${answer ? excerpt(answer) : '（这一回合没有文字回答）'}`,
     ].join('\n');
   });
+
+  const missing: string[] = [];
+  for (const [index, turn] of turns.entries()) {
+    const previous = index === 0 ? turn.n : turns[index - 1].n;
+    if (turn.n - previous > 1) missing.push(turn.n - previous === 2 ? String(previous + 1) : `${previous + 1}–${turn.n - 1}`);
+  }
 
   const facts: string[] = [];
   const digests = db
@@ -230,7 +262,9 @@ export function buildMapPrompt(db: DatabaseSync, sessionKey: string): { system: 
     '## 现有的头部',
     header ? JSON.stringify(header) : '（没有）',
     '',
-    `## 回合大纲（你提交的最后一章必须结束于回合 ${lastTurn}${map.as_of_turn > 0 ? `；回合 ${map.as_of_turn} 上次已经读过，当时可能还没结束，这里重新给出` : ''}）`,
+    `## 回合大纲（你提交的最后一章必须结束于回合 ${lastTurn}${map.as_of_turn >= firstTurn ? `；回合 ${map.as_of_turn} 上次已经读过，当时可能还没结束，这里重新给出` : ''}）`,
+    // The model otherwise ends a chapter on the number before the next one, which may not exist.
+    ...(missing.length > 0 ? [`回合号不连续，没有回合 ${missing.join('、')}；first_turn 和 last_turn 都必须是大纲里有的回合。`] : []),
     '<outline>',
     outline.join('\n\n'),
     '</outline>',
@@ -241,8 +275,7 @@ export function buildMapPrompt(db: DatabaseSync, sessionKey: string): { system: 
     '</facts>',
   ].join('\n');
 
-  const turnsRead = new Set(known.map((turn) => turn.n).filter((n) => n <= lastTurn));
-  return { system: SYSTEM_PROMPT, prompt, slice: { firstTurn, lastTurn, turns: turnsRead, isLast: lastTurn === newest } };
+  return { system: SYSTEM_PROMPT, prompt };
 }
 
 // ---- run ---------------------------------------------------------------------------------------------------------
@@ -255,11 +288,17 @@ export type MapOutcome =
  * Takes the next slice of a session's turns into its map with one model call. The model submits through a tool that
  * rejects a draft breaking a cap, citing a turn that does not exist or reaching into a closed chapter, up to
  * `MAP_ATTEMPTS` times within the call. An accepted draft replaces the open chapter and adds the ones after it; closed
- * chapters are not touched. A failure writes nothing but the count (pausing kinds aside: those are not the session's
- * fault), so the next run takes the same slice.
+ * chapters are not touched. A chapter closes when the next one opens, and the last one when the session has ended. A
+ * failure writes nothing but the count (pausing kinds aside: those are not the session's fault), so the next run takes
+ * the same slice. A map with nothing left to write stops being due without a call.
  */
 export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: LlmRunner, sessionKey: string, opts: { model: string }): Promise<MapOutcome> {
-  const { system, prompt, slice } = buildMapPrompt(db, sessionKey);
+  const slice = mapSlice(db, sessionKey);
+  if (slice === null) {
+    const { as_of_turn: asOfTurn } = db.prepare('UPDATE session_maps SET due_since=NULL WHERE session_key=? RETURNING as_of_turn').get(sessionKey) as { as_of_turn: number };
+    return { status: 'mapped', asOfTurn };
+  }
+  const { system, prompt } = buildMapPrompt(db, sessionKey, slice);
   const submission: { draft: MapDraft | null; attempts: number } = { draft: null, attempts: 0 };
   const call: LlmCall = {
     role: 'digest',
@@ -300,6 +339,8 @@ export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: 
   transaction(db, () => {
     db.prepare('DELETE FROM session_chapters WHERE session_key=? AND closed=0').run(sessionKey);
     const closed = Number(db.prepare('SELECT count(*) AS n FROM session_chapters WHERE session_key=?').get(sessionKey)!.n);
+    const { lifecycle } = db.prepare('SELECT lifecycle FROM sessions WHERE key=?').get(sessionKey) as { lifecycle: string };
+    const closesLast = slice.isLast && lifecycle !== 'live';
     const insert = db.prepare(
       `INSERT INTO session_chapters (session_key, position, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -314,8 +355,7 @@ export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: 
         JSON.stringify(chapter.key_moments.map((moment) => ({ ...moment, text: moment.text.trim() }))),
         chapter.first_turn,
         chapter.last_turn,
-        // A chapter closes when the next one opens: only the last stays open.
-        index < draft.chapters.length - 1 ? 1 : 0,
+        index < draft.chapters.length - 1 || closesLast ? 1 : 0,
         nowIso,
       );
     }
@@ -346,6 +386,34 @@ export function pickSessionMap(db: DatabaseSync, backfill: boolean): string | nu
     )
     .get(MAP_MAX_FAILURES, backfill ? 1 : 0) as { session_key: string } | undefined;
   return row?.session_key ?? null;
+}
+
+/**
+ * Gives every map that stopped after `MAP_MAX_FAILURES` rejected updates another round of tries. Returns how many.
+ */
+export function retryFailedMaps(db: DatabaseSync): number {
+  return Number(db.prepare('UPDATE session_maps SET failures=0 WHERE failures>=? AND due_since IS NOT NULL').run(MAP_MAX_FAILURES).changes);
+}
+
+/** How many maps wait to be brought up to date, and how many of those stopped after their failures. */
+export function mapQueue(db: DatabaseSync): { due: number; stopped: number } {
+  const row = db
+    .prepare('SELECT count(*) AS due, coalesce(sum(failures>=?), 0) AS stopped FROM session_maps WHERE due_since IS NOT NULL')
+    .get(MAP_MAX_FAILURES)!;
+  return { due: Number(row.due), stopped: Number(row.stopped) };
+}
+
+/**
+ * Closes the last chapter of every session that has ended with its map complete: nothing due, nothing waiting for a
+ * digest, no turn the map has not read. From then on that chapter is frozen like the others; a session that is
+ * resumed starts a new one. (Until this runs, `getSessionMap` already reads an ended session's last chapter as closed.)
+ */
+export function closeEndedChapters(db: DatabaseSync): void {
+  db.exec(`UPDATE session_chapters SET closed=1 WHERE closed=0 AND session_key IN (
+    SELECT m.session_key FROM session_maps m JOIN sessions s ON s.key=m.session_key
+    WHERE m.due_since IS NULL AND s.lifecycle<>'live'
+      AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_key=m.session_key AND t.n>m.as_of_turn)
+      AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.session_key=m.session_key AND c.digested=0 AND c.digest_block_id IS NULL))`);
 }
 
 /**

@@ -188,6 +188,7 @@ export function readSession(
     "SELECT substr(text, 1, 120) AS text, refused FROM context_turn_events WHERE session_key=? AND n=? AND kind='assistant' ORDER BY first_event DESC LIMIT 1",
   );
   const refusedEvent = db.prepare('SELECT 1 FROM context_turn_events WHERE session_key=? AND n=? AND refused=1 LIMIT 1');
+  const turnsWhere = db.prepare('SELECT count(*) AS n FROM turns WHERE session_key=? AND n>? AND n<?');
   const outline = turns.reverse().map((t) => {
     const first = openingMessage.get(key, t.n);
     const last = finalAnswer.get(key, t.n);
@@ -217,9 +218,10 @@ export function readSession(
     projects: (sessionLinks(db).get(key) ?? []).map((p) => p.title),
     card: card.card ? (JSON.parse(card.card) as SessionCard) : null,
     card_as_of_turn: card.card_as_of_turn,
-    card_lag: card.card_as_of_turn === null ? null : total - card.card_as_of_turn,
+    // Counted, not subtracted: turn numbers can have gaps.
+    card_lag: card.card_as_of_turn === null ? null : turnsWhere.get(key, card.card_as_of_turn, total + 1)!.n as number,
     turns: outline,
-    earlier: turns.length ? turns[0].n - 1 : 0,
+    earlier: turns.length ? (turnsWhere.get(key, 0, turns[0].n)!.n as number) : 0,
     no_turn_index: total === 0,
     earlier_digests: digests.length
       ? Number(db.prepare('SELECT count(*) n FROM digests WHERE session_key=? AND id<?').get(key, digests.at(-1)!.id)!.n)

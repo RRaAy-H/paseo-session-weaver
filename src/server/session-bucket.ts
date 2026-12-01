@@ -15,6 +15,15 @@ export type SessionState = {
   since: string | null;
 };
 
+/**
+ * When an agent that hit an error counts as failed. `unread_error` is Paseo's own rule since 0.17: an error is a
+ * notification like a finish, failed until the user has looked at it. `error_remains` is Better Paseo's task board:
+ * failed for as long as the agent is in error or still carries its last error, read or not (the daemon keeps the error
+ * until the next turn: a usage limit, a quota).
+ */
+export type FailedRule = 'unread_error' | 'error_remains';
+export const FAILED_RULE: FailedRule = 'unread_error';
+
 /** Paseo's order of urgency: a session several observations disagree on shows the most urgent one. */
 const URGENCY: SessionBucket[] = ['needs_input', 'failed', 'running', 'review', 'done'];
 const REASON_CHARS = 120;
@@ -22,20 +31,20 @@ const REASON_CHARS = 120;
 export type AgentFacts = Pick<SourceView, 'raw_status' | 'attention' | 'agent_state'>;
 
 /**
- * One Paseo agent's bucket. Paseo's rule, with the two deliberate differences of Better Paseo's task board: a new
- * agent that is still initializing counts as running (loading a known agent's history also initializes it, with a
- * user message already there and no turn in flight: that one stays settled), and a settled agent that still carries
- * its last error is failed even after the user opened it, since the daemon keeps the error until the next turn (a
- * usage limit, a quota). Background work the agent left running counts as running, as in Paseo since 0.17.
+ * One Paseo agent's bucket: Paseo's rule (`deriveAgentStateBucket`, with background work the agent left running
+ * counting as running), `rule` deciding when an error is a failure, and one deliberate difference taken from Better
+ * Paseo's task board: a new agent that is still initializing counts as running (loading a known agent's history also
+ * initializes it, with a user message already there and no turn in flight: that one stays settled).
  */
-export function agentBucket(agent: AgentFacts): Pick<SessionState, 'bucket' | 'reason'> {
+export function agentBucket(agent: AgentFacts, rule: FailedRule = FAILED_RULE): Pick<SessionState, 'bucket' | 'reason'> {
   const status = agent.raw_status;
-  // A row an older collector wrote only has the summary string: `permission:<count>` or `error:<message>`.
+  // A row an older collector wrote only has the summary string: `permission:<count>` or `error:<message>`. Whether
+  // the user has looked at its error is not known; it stays visible until a collector reports that.
   const state: AgentState = agent.agent_state ?? {
     pending_permissions: agent.attention?.startsWith('permission:') ? Number(agent.attention.slice('permission:'.length)) : 0,
     has_pending_question: false,
-    requires_attention: false,
-    attention_reason: null,
+    requires_attention: status === 'error',
+    attention_reason: status === 'error' ? 'error' : null,
     attention_at: null,
     last_error: agent.attention?.startsWith('error:') ? agent.attention.slice('error:'.length) : null,
     last_user_message_at: null,
@@ -47,11 +56,12 @@ export function agentBucket(agent: AgentFacts): Pick<SessionState, 'bucket' | 'r
   if (state.pending_permissions > 0 || state.attention_reason === 'permission') {
     return { bucket: 'needs_input', reason: state.has_pending_question ? 'question' : 'permission' };
   }
-  if (status === 'error' || state.attention_reason === 'error') return failed;
+  const isUnreadError = state.requires_attention && state.attention_reason === 'error';
+  if (rule === 'unread_error' ? isUnreadError : status === 'error' || state.attention_reason === 'error') return failed;
   if (status === 'running' || state.background_running > 0) return { bucket: 'running', reason: null };
   const isRestoring = status === 'initializing' && state.last_user_message_at !== null && !state.has_active_turn;
   if (status === 'initializing' && !isRestoring && !state.requires_attention) return { bucket: 'running', reason: null };
-  if (state.last_error && (status === 'idle' || status === 'closed' || isRestoring)) return failed;
+  if (rule === 'error_remains' && state.last_error && (status === 'idle' || status === 'closed' || isRestoring)) return failed;
   if (state.requires_attention) return { bucket: 'review', reason: 'finished' };
   return { bucket: 'done', reason: null };
 }
@@ -66,11 +76,12 @@ export function sessionState(
   session: { status_changed_at: string | null },
   effective: EffectiveStatus,
   observations: SourceView[],
+  rule: FailedRule = FAILED_RULE,
 ): SessionState {
   let best: SessionState | null = null;
   for (const o of observations) {
     if (o.kind !== 'paseo' || !(o.lifecycle === 'live' || (o.lifecycle === 'ended' && o.end_reason === 'closed'))) continue;
-    const derived = agentBucket(o);
+    const derived = agentBucket(o, rule);
     const isUnconfirmed = derived.bucket === 'running' && !o.fresh;
     const state: SessionState = {
       bucket: isUnconfirmed ? 'done' : derived.bucket,

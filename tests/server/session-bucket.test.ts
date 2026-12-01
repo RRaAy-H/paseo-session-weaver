@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 
-import { agentBucket } from '../../src/server/session-bucket.ts';
+import { agentBucket, FAILED_RULE, sessionState } from '../../src/server/session-bucket.ts';
+import type { FailedRule } from '../../src/server/session-bucket.ts';
 import { listSessions, OFFLINE_AFTER_MS } from '../../src/server/sessions-repo.ts';
 import type { AgentObservation, AgentState } from '../../src/shared/ingest-v2.ts';
 import { agent, herdrSession, herdrSnapshot, call, HERDR_TOKEN, PaseoWriter, startCenter } from '../helpers/center.ts';
@@ -18,13 +19,59 @@ const SETTLED: AgentState = {
   background_running: 0,
 };
 
-/** The bucket of an agent in Paseo status `status` whose state differs from a settled one by `state`. */
+let rule: FailedRule;
+
+/** The bucket, under `rule`, of an agent in Paseo status `status` whose state differs from a settled one by `state`. */
 function bucket(status: string, state: Partial<AgentState> = {}): string {
-  return agentBucket({ raw_status: status, attention: null, agent_state: { ...SETTLED, ...state } }).bucket;
+  return agentBucket({ raw_status: status, attention: null, agent_state: { ...SETTLED, ...state } }, rule).bucket;
 }
 
-// The cases of Better Paseo's test/unit/tasks-agent-state-bucket.test.ts, which repeats @getpaseo/protocol's own.
-describe('the bucket of one agent follows Paseo', () => {
+test('the rule in force is Paseo 0.17: an error counts as failed until the user has looked at it', () => {
+  expect(FAILED_RULE).toBe('unread_error');
+});
+
+describe('under unread_error, the rule of Paseo 0.17', () => {
+  beforeEach(() => {
+    rule = 'unread_error';
+  });
+
+  test('an error the user has not looked at is failed, also while the agent runs', () => {
+    expect(bucket('error', { requires_attention: true, attention_reason: 'error' })).toBe('failed');
+    expect(bucket('running', { requires_attention: true, attention_reason: 'error' })).toBe('failed');
+    expect(bucket('idle', { requires_attention: true, attention_reason: 'error', last_error: 'Rate limit exceeded.' })).toBe('failed');
+  });
+
+  test('once the user has looked at it the agent is no longer failed, though it stays in error and keeps the message', () => {
+    expect(bucket('error')).toBe('done');
+    expect(bucket('error', { attention_reason: 'error', last_error: 'Rate limit exceeded.' })).toBe('done');
+    expect(bucket('idle', { last_error: 'Rate limit exceeded.' })).toBe('done');
+    expect(bucket('closed', { last_error: 'Individual quota reached.' })).toBe('done');
+  });
+
+  test('a finish read later than an error is to review, not failed', () => {
+    expect(bucket('idle', { requires_attention: true, attention_reason: 'finished', last_error: 'x' })).toBe('review');
+  });
+
+  test('a pending permission still comes first, and the other buckets are as before', () => {
+    expect(bucket('error', { pending_permissions: 1, requires_attention: true, attention_reason: 'error' })).toBe('needs_input');
+    expect(bucket('running')).toBe('running');
+    expect(bucket('idle', { background_running: 1 })).toBe('running');
+    expect(bucket('initializing')).toBe('running');
+    expect(bucket('idle')).toBe('done');
+  });
+
+  test('a row an older collector wrote cannot say whether its error was read, so it stays failed', () => {
+    expect(agentBucket({ raw_status: 'error', attention: 'error:Usage limit reached.', agent_state: null }, rule)).toEqual({ bucket: 'failed', reason: 'Usage limit reached.' });
+  });
+});
+
+// The cases of Better Paseo's test/unit/tasks-agent-state-bucket.test.ts, which repeats @getpaseo/protocol's own as
+// they were before 0.17.
+describe('under error_remains, the rule of Better Paseo', () => {
+  beforeEach(() => {
+    rule = 'error_remains';
+  });
+
   test('a pending permission is needs_input before anything else', () => {
     expect(bucket('idle', { pending_permissions: 1 })).toBe('needs_input');
     expect(bucket('running', { pending_permissions: 2 })).toBe('needs_input');
@@ -84,7 +131,7 @@ describe('the bucket of one agent follows Paseo', () => {
 });
 
 describe('the reason says what the user is waited for', () => {
-  const reason = (status: string, state: Partial<AgentState>) => agentBucket({ raw_status: status, attention: null, agent_state: { ...SETTLED, ...state } }).reason;
+  const reason = (status: string, state: Partial<AgentState>) => agentBucket({ raw_status: status, attention: null, agent_state: { ...SETTLED, ...state } }, 'error_remains').reason;
 
   test('a pending question is told apart from a permission', () => {
     expect(reason('idle', { pending_permissions: 1 })).toBe('permission');
@@ -104,7 +151,7 @@ describe('the reason says what the user is waited for', () => {
 describe('a row an older collector wrote', () => {
   test('reads its permission count and error from the summary string', () => {
     expect(agentBucket({ raw_status: 'idle', attention: 'permission:2', agent_state: null })).toEqual({ bucket: 'needs_input', reason: 'permission' });
-    expect(agentBucket({ raw_status: 'error', attention: 'error:Usage limit reached.', agent_state: null })).toEqual({ bucket: 'failed', reason: 'Usage limit reached.' });
+    expect(agentBucket({ raw_status: 'error', attention: 'error:Usage limit reached.', agent_state: null }, 'error_remains')).toEqual({ bucket: 'failed', reason: 'Usage limit reached.' });
     expect(agentBucket({ raw_status: 'running', attention: null, agent_state: null }).bucket).toBe('running');
     expect(agentBucket({ raw_status: 'idle', attention: null, agent_state: null }).bucket).toBe('done');
   });
@@ -148,7 +195,7 @@ describe('sessions carry their bucket', () => {
   });
 
   test('a closed agent stays on the board until it is archived', async () => {
-    const failed = { ...SETTLED, last_error: 'Individual quota reached.' };
+    const failed: AgentState = { ...SETTLED, requires_attention: true, attention_reason: 'error', last_error: 'Individual quota reached.' };
     await writer.snapshot([idle('closed-1', { raw_status: 'closed', lifecycle: 'closed', state: failed })]);
     expect(view('closed-1').bucket).toBe('failed');
     await writer.snapshot([idle('closed-1', { raw_status: 'closed', lifecycle: 'archived', state: failed })]);
@@ -164,6 +211,13 @@ describe('sessions carry their bucket', () => {
     center.advance(OFFLINE_AFTER_MS + 1000);
     expect(view('run-1')).toMatchObject({ bucket: 'done', bucket_reason: 'offline', effective_status: 'offline' });
     expect(view('unread-1').bucket).toBe('review');
+  });
+
+  test('the other rule can be asked for: an error already looked at is failed again', async () => {
+    await writer.snapshot([idle('seen-1', { state: { ...SETTLED, last_error: 'Individual quota reached.' } })]);
+    const seen = view('seen-1');
+    expect(seen.bucket).toBe('done');
+    expect(sessionState(seen, seen.effective_status, seen.sources, 'error_remains')).toMatchObject({ bucket: 'failed', reason: 'Individual quota reached.' });
   });
 
   test('a session only herdr reports follows its herdr status', async () => {

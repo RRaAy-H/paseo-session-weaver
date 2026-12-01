@@ -46,7 +46,13 @@ function indexTurnEvents(db: DatabaseSync, sessionKey: string, events: TurnEvent
   const recount = db.prepare(`UPDATE turns SET tool_failures=tool_failures+?,
     ts_start=CASE WHEN first_key=? THEN ? ELSE ts_start END, ts_end=CASE WHEN last_key=? THEN ? ELSE ts_end END
     WHERE session_key=? AND n=?`);
+  const replayed = db.prepare(
+    "SELECT 1 FROM source_events WHERE session_key=? AND event_key=? AND disposition IN ('replay','overlap_unverified') LIMIT 1",
+  );
   for (const e of events) {
+    // What a reloaded agent's history delivers again (see `commitBatch`: a message under another id, or a row without
+    // an id that is not newer than what was received) is evidence only: not a turn, nor an item of one.
+    if (replayed.get(sessionKey, e.event_key)) continue;
     const previous = prior.get(sessionKey, e.event_key);
     if (previous) {
       if (previous.kind !== e.kind || previous.turn_id !== e.turn_id) {
