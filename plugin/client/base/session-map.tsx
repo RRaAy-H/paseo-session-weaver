@@ -419,7 +419,7 @@ function Roadmap({ map, chapterGroups, liveChildren, allShown, jump }: {
   allShown: readonly RoadmapChild[];
   jump: JumpController;
 }): ReactElement {
-  const { openSettings, theme: { colors } } = useBase();
+  const { openSettings } = useBase();
   const [expandedChapters, setExpandedChapters] = useState<Record<string, boolean>>({});
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
 
@@ -451,14 +451,8 @@ function Roadmap({ map, chapterGroups, liveChildren, allShown, jump }: {
   const toggleTurn = (fullKey: string): void => setExpandedTurns((prev) => ({ ...prev, [fullKey]: !(prev[fullKey] ?? (fullKey === defaultOpenTurnKey)) }));
 
   return <View style={{ paddingTop: 10 }}>
-    <View style={{
-      flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
-      columnGap: 12, rowGap: 6, marginBottom: 12,
-    }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        <View style={{ width: 2.5, height: 11, borderRadius: 1.5, backgroundColor: colors.border }} />
-        <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Map</Txt>
-      </View>
+    <View style={{ gap: 6, marginBottom: 12 }}>
+      <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Map</Txt>
       <RoadmapLegend items={allShown} />
     </View>
     {chapterGroups.map(({ chapter, children }, index) => {
