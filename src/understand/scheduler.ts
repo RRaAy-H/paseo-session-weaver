@@ -405,7 +405,7 @@ export class Scheduler {
     if (queuedMap !== null) return this.sessionMap(now, queuedMap);
 
     if (this.summarizeTurns) {
-      const bgTurns = pickTurnHeaderSession(this.db, (key) => this.cooling(`turn_headers:${key}`, now));
+      const bgTurns = pickTurnHeaderSession(this.db, (key) => this.cooling(`turn_headers:${key}`, now), this.deps.now());
       if (bgTurns !== null) return this.turnHeaders(now, bgTurns, false);
     }
 
@@ -471,12 +471,13 @@ export class Scheduler {
   }
 
   private pickPriorityTurnHeaderSession(now: number): string | null {
+    const nowDate = this.deps.now();
     for (const key of [...this.priorityTurnHeaders]) {
       if (this.cooling(`turn_headers:${key}`, now)) {
         this.priorityTurnHeaders.delete(key);
         continue;
       }
-      if (!hasPendingTurnHeaders(this.db, key)) {
+      if (!hasPendingTurnHeaders(this.db, key, nowDate)) {
         this.priorityTurnHeaders.delete(key);
         continue;
       }

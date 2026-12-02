@@ -140,7 +140,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     onSessionMapViewed: (sessionKey) => {
       if (!center?.scheduler) return;
       center.scheduler.prioritizeSessionMap?.(sessionKey);
-      if (hasPendingTurnHeaders(center.db, sessionKey)) {
+      if (hasPendingTurnHeaders(center.db, sessionKey, new Date())) {
         center.scheduler.prioritizeTurnHeaders?.(sessionKey);
       }
     },

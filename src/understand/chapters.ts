@@ -9,6 +9,7 @@ import { sessionProjectName } from '../domain/project-names.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import { defineTool } from '../mcp/define-tool.ts';
 import { transaction } from '../server/db.ts';
+import { sessionEffectiveStatus } from '../server/sources-repo.ts';
 import { neutralizeTags } from './digest.ts';
 import type { Digest } from './digest.ts';
 import { isPausing, recordRun } from './llm.ts';
@@ -442,12 +443,14 @@ export function queueMapBackfill(db: DatabaseSync, now: Date, limit: number): nu
 }
 
 /**
- * Highest turn number of `sessionKey` ready to be included in an on-demand Session Map: skips empty/refused turns and
- * skips a live session's brand-new newest turn while it still has only a user prompt and zero tool/assistant progress.
+ * Highest turn number of `sessionKey` ready to be included in an on-demand Session Map: skips empty/refused turns,
+ * skips a live session's active newest turn while the model is still working/outputting, and skips a brand-new user
+ * prompt before any tool/assistant progress arrives.
  */
-function latestEligibleMapTurn(db: DatabaseSync, sessionKey: string, lifecycle: string): number {
+function latestEligibleMapTurn(db: DatabaseSync, sessionKey: string, lifecycle: string, now: Date): number {
   const maxRow = db.prepare('SELECT coalesce(max(n), 0) AS n FROM turns WHERE session_key=?').get(sessionKey) as { n: number };
   if (maxRow.n === 0) return 0;
+  const isWorking = sessionEffectiveStatus(db, sessionKey, now) === 'working';
   const rows = db
     .prepare(
       `SELECT t.n, t.tool_calls,
@@ -461,7 +464,7 @@ function latestEligibleMapTurn(db: DatabaseSync, sessionKey: string, lifecycle: 
     .all(sessionKey) as Array<{ n: number; tool_calls: number; has_assistant: number; has_content: number }>;
   for (const row of rows) {
     if (!row.has_content) continue;
-    if (lifecycle === 'live' && row.n === maxRow.n && row.tool_calls === 0 && !row.has_assistant) continue;
+    if (row.n === maxRow.n && (isWorking || (lifecycle === 'live' && row.tool_calls === 0 && !row.has_assistant))) continue;
     return row.n;
   }
   return 0;
@@ -479,7 +482,7 @@ export function requestSessionMapNow(db: DatabaseSync, now: Date, sessionKey: st
     .get(sessionKey) as { lifecycle: string; ignored: number; merged_into: string | null } | undefined;
   if (!session || session.ignored !== 0 || session.merged_into !== null) return false;
 
-  const latestTurn = latestEligibleMapTurn(db, sessionKey, session.lifecycle);
+  const latestTurn = latestEligibleMapTurn(db, sessionKey, session.lifecycle, now);
   if (latestTurn === 0) return false;
 
   const existing = db

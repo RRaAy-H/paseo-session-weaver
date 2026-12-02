@@ -158,6 +158,89 @@ describe('turn dossiers, caching, refresh, and batching', () => {
     expect(readSessionTurnHeaders(center.db, key)).toEqual([{ turn: 1, title: 'Complete feature A with passing tests' }]);
   });
 
+  test('skips an actively working newest turn until the model stops outputting, while still summarizing earlier finished turns', async () => {
+    await pushEvents([
+      event('u:1', 1, { kind: 'user', turn_id: 't1', text: 'First finished turn' }),
+      event('a:1', 2, { kind: 'assistant', turn_id: 't1', text: 'Completed turn 1.' }),
+    ]);
+
+    // Transition agent to actively working on turn 2 (even with tool calls + intermediate assistant text).
+    await writer.snapshot([agent('a', { native_id: SHORT, native_id_origin: 'runtime', raw_status: 'working', status: 'working', title: 'turn headers test' })]);
+    await pushEvents([
+      event('u:2', 3, { kind: 'user', turn_id: 't2', text: 'Keep optimizing the sidebar' }),
+      event('t:2a', 4, {
+        kind: 'tool',
+        turn_id: 't2',
+        tool: { name: 'edit_file', input: '{"Path":"a.ts"}', input_truncated: null, output: 'ok', output_truncated: null, error: null, status: 'completed', exit_code: 0 },
+      }),
+      event('a:2a', 5, { kind: 'assistant', turn_id: 't2', text: 'Working on tests now…' }),
+    ]);
+
+    // Turn 1 (already finished) is eligible; active Turn 2 is skipped while working so no tokens are wasted mid-turn.
+    expect(pendingTurnsForHeaders(center.db, key, TURN_HEADER_BATCH, center.now).map((t) => t.n)).toEqual([1]);
+
+    // Summarize turn 1; turn 2 stays deferred while model is still working.
+    const m1 = submitting({ headers: [{ turn: 1, title: 'Finish initial turn' }] });
+    await runTurnHeaders(center.db, deps, m1.runner, key, { model: MODEL });
+    expect(hasPendingTurnHeaders(center.db, key, center.now)).toBe(false);
+
+    // Once the model stops outputting (idle), Turn 2 becomes eligible and gets summarized once with final content.
+    await pushEvents([event('a:2b', 6, { kind: 'assistant', turn_id: 't2', text: 'All sidebar optimizations done and verified.' })]);
+    await writer.snapshot([agent('a', { native_id: SHORT, native_id_origin: 'runtime', raw_status: 'idle', status: 'idle', title: 'turn headers test' })]);
+    expect(pendingTurnsForHeaders(center.db, key, TURN_HEADER_BATCH, center.now).map((t) => t.n)).toEqual([2]);
+  });
+
+  test('includes session overview, chapter outcomes, and previous turn outline in prompt for coherent follow-up headers', async () => {
+    await pushEvents([
+      event('u:1', 1, { kind: 'user', turn_id: 't1', text: 'Redesign Overview and move Legend into Map section' }),
+      event('a:1', 2, { kind: 'assistant', turn_id: 't1', text: 'Updated Overview typography and moved Legend to Map.' }),
+      event('u:2', 3, { kind: 'user', turn_id: 't2', text: 'Remove vertical bar before MAP heading' }),
+      event('a:2', 4, { kind: 'assistant', turn_id: 't2', text: 'Removed vertical bar and put Legend on its own line.' }),
+      event('u:3', 5, { kind: 'user', turn_id: 't3', text: 'ok push it' }),
+      event('a:3', 6, { kind: 'assistant', turn_id: 't3', text: 'Pushed all commits to origin/main.' }),
+    ]);
+
+    const nowIso = center.now.toISOString();
+    center.db.prepare('INSERT INTO session_maps (session_key, header, as_of_turn, updated_at) VALUES (?, ?, 2, ?)').run(
+      key,
+      JSON.stringify({
+        goal: { text: 'Polish Session Map sidebar UX and multi-agent tracking', turns: [1] },
+        state: { text: 'Overview and Legend refined; ready to ship', turns: [2] },
+        next: null,
+      }),
+      nowIso,
+    );
+    center.db.prepare(
+      `INSERT INTO session_chapters (session_key, position, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
+       VALUES (?, 1, 'Refine Overview and Map Legend', ?, ?, '[]', 1, 2, 1, ?)`,
+    ).run(
+      key,
+      JSON.stringify({ text: 'Redesign Overview and Legend placement.', turns: [1] }),
+      JSON.stringify({ text: 'Overview typography and Map-scoped Legend shipped.', turns: [2] }),
+      nowIso,
+    );
+    // Cache Turn 1's header; leave Turn 2 uncached to verify both cached headers and compact raw outlines appear.
+    center.db.prepare('INSERT INTO session_turn_headers (session_key, n, title, last_key, updated_at) VALUES (?, 1, ?, ?, ?)').run(
+      key,
+      'Redesign Overview layout and relocate Legend to Map',
+      'a:1',
+      nowIso,
+    );
+
+    const turn3Only = pendingTurnsForHeaders(center.db, key, 1, center.now);
+    expect(turn3Only.map((t) => t.n)).toEqual([3]);
+    const { prompt } = buildTurnHeadersPrompt(center.db, key, turn3Only);
+
+    expect(prompt).toContain('<overview>');
+    expect(prompt).toContain('Polish Session Map sidebar UX and multi-agent tracking');
+    expect(prompt).toContain('<chapters>');
+    expect(prompt).toContain('Overview typography and Map-scoped Legend shipped.');
+    expect(prompt).toContain('<previous_outline>');
+    expect(prompt).toContain('回合 1：Redesign Overview layout and relocate Legend to Map');
+    expect(prompt).toContain('回合 2：');
+    expect(prompt).toContain('Remove vertical bar before MAP heading');
+  });
+
   test('skips a live session newest turn while it only has a user prompt and summarizes once reply arrives', async () => {
     await pushEvents([
       event('u:1', 1, { kind: 'user', turn_id: 't1', text: 'Brand new prompt still thinking' }),
