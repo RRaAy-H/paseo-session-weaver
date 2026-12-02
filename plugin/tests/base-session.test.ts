@@ -2,6 +2,7 @@ import type { PluginButton, PluginClientContext } from '@getpaseo/plugin/client'
 import { expect, test } from 'vitest';
 
 import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
+import { buildTurnAnchors, effectiveAnchorWeight, normalizeForMatch } from '../client/base/session-chat-jump.ts';
 import {
   chapterSummary, followAgents, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter,
 } from '../client/base/session-map-model.ts';
@@ -177,4 +178,42 @@ test('the long preview session produces a clean 2-level roadmap with direct turn
   const allChildren = res.value.chapters.flatMap((chapter) => roadmapChildren(chapter));
   expect(allChildren.length).toBeGreaterThanOrEqual(18);
   expect(allChildren.every((child) => child.address.startsWith('s:') && child.address.includes('#') && Number.isFinite(child.turn))).toBe(true);
+});
+
+test('chat jump anchors prioritise strong user prompts, strip Markdown/URLs, and handle short or callback turns', () => {
+  expect(normalizeForMatch('  “Hello”\t\n  World  ')).toBe('"hello" world');
+  expect(effectiveAnchorWeight('选永久保留不脱敏')).toBe(16);
+  expect(effectiveAnchorWeight('ok')).toBe(2);
+
+  // URL in user prompt is stripped so plugins that replace URLs with link titles still match.
+  const withUrl = buildTurnAnchors([
+    { kind: 'user', text: 'ok 没问题 按照这个计划开始写详细开发计划 https://github.com/example/repo' },
+  ]);
+  expect(withUrl[0]?.source).toBe('user');
+  expect(withUrl[0]?.strong).toBe(true);
+  expect(withUrl[0]?.normalized).toBe('ok 没问题 按照这个计划开始写详细开发计划');
+
+  // Short generic user prompt ("ok") yields to strong assistant text stripped of Markdown markers.
+  const shortUser = buildTurnAnchors([
+    { kind: 'user', text: 'ok' },
+    { kind: 'assistant', text: '## 问题 1：你说得对\n- **远端已经登记。** 我刚查了配置。' },
+  ]);
+  expect(shortUser[0]?.source).toBe('assistant');
+  expect(shortUser[0]?.strong).toBe(true);
+  expect(shortUser[0]?.normalized).toBe('问题 1：你说得对');
+
+  // Subagent callback boilerplate is deprioritised below normal assistant prose.
+  const callbackTurn = buildTurnAnchors([
+    { kind: 'assistant', text: 'Agent d346f632-60b3-410b-9cc2-17ef56584b4d (hello) finished.\n<agent-response>\n---' },
+    { kind: 'assistant', text: 'B15、B16 完成了（`25d26d0`）。这次部署换到新建工作树。' },
+  ]);
+  expect(callbackTurn[0]?.normalized).toContain('b15、b16 完成了（25d26d0）');
+
+  // Tool-only turn still yields a searchable tool input anchor, and fallback summary stays last.
+  const toolOnly = buildTurnAnchors(
+    [{ kind: 'tool', text: '', tool: { name: 'Bash', input: 'npm test -- replay --grep far-behind' } }],
+    'Replay in pages of 500 edits',
+  );
+  expect(toolOnly.some((a) => a.source === 'tool' && a.normalized.includes('npm test -- replay'))).toBe(true);
+  expect(toolOnly[toolOnly.length - 1]?.source).toBe('summary');
 });

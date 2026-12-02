@@ -1,35 +1,55 @@
 import type { PluginCleanup } from '@getpaseo/plugin';
-import type { PluginClientContext } from '@getpaseo/plugin/client';
-import { useState, type ReactElement } from 'react';
-import { Pressable, View } from 'react-native';
+import { useRpc, type PluginClientContext } from '@getpaseo/plugin/client';
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState, type ReactElement, type RefObject } from 'react';
+import { Platform, Pressable, View } from 'react-native';
 
-import { chapterAddress } from '../../../src/context/address.ts';
-import { baseSessionMap } from '../../shared/base.ts';
+import { baseRecord, baseSessionMap } from '../../shared/base.ts';
 
 import { projectRoute, recordRoute } from './address.ts';
 import { BaseSurface, useBase, useBaseQuery, useNow } from './data.ts';
 import { ago } from './layout.ts';
 import { addressLabel } from './record-model.ts';
 import { Frame, ScrollTarget, Statement, type Chapter, type SessionMap } from './record.tsx';
+import { buildTurnAnchors, jumpToTurnInChat } from './session-chat-jump.ts';
 import {
-  followAgents, MOMENT_KINDS, roadmapChildren, shortTurn, shortTurnSpan, type MomentKind, type RoadmapChild, type RoadmapChildKind,
+  followAgents, MOMENT_KINDS, roadmapChildren, shortTurn, shortTurnSpan, turnOf, type MomentKind, type RoadmapChild, type RoadmapChildKind,
 } from './session-map-model.ts';
 import { Button, LinkButton, Loaded, SESSION_STATE_LABELS, SessionMark, SourceChip, SourceList, Spacer, ToneChip, Txt, type SessionState } from './ui.tsx';
 
 // The Session map: a clean 2-level chronological roadmap beside the conversation.
 // Top shows only the session's state and Goal (no Now / Next clutter). Under it, a vertical timeline rail of
-// Level-1 chapters and concise Level-2 nodes; tapping any Level-2 node jumps straight to that turn in the viewer.
-// All richer chapter prose and header fields remain stored in full for the record viewer and Steward.
+// Level-1 chapters and concise Level-2 nodes. Inside Paseo's agent panel, tapping any Level-2 node (or a chapter's
+// turn range) scrolls the adjacent Paseo conversation window directly to that turn without leaving the session.
 
 const PANEL_ID = 'session-map';
 const PILL_ID = 'session-map';
 const HEADER_LABEL_WIDTH = 36;
+const LOCATING_BANNER_DELAY_MS = 250;
+const LOCATED_BADGE_MS = 1600;
 
 const MOMENT_LABELS: Record<MomentKind, string> = {
   decision: 'decision',
   result: 'result',
   failure: 'failure',
   pivot: 'pivot',
+};
+
+type JumpNotice = {
+  turn: number;
+  address: string;
+  reason: 'no_chat' | 'no_record' | 'not_in_chat';
+};
+
+type JumpController = {
+  locatingKey: string | undefined;
+  locatingTurn: number | undefined;
+  showLocatingBanner: boolean;
+  locatedKey: string | undefined;
+  notice: JumpNotice | undefined;
+  jump(input: { key: string; address: string; turn: number; fallbackSummary?: string }): void;
+  cancel(): void;
+  dismissNotice(): void;
 };
 
 /** The Session map panel and the pill that opens it on every agent's composer. */
@@ -51,28 +71,157 @@ export function registerSessionMap(
   ];
 }
 
-/** The map of the session that runs in one agent, which is all a panel beside a conversation knows. */
+/** The map of the session that runs in one agent, sitting right beside Paseo's conversation window. */
 function SessionMapPanel({ agentId, serverId }: { agentId: string; serverId: string }): ReactElement {
   const { navigation } = useBase();
   const query = useBaseQuery(baseSessionMap, { agentId, serverId });
   const map = query.data && 'value' in query.data && query.data.value !== null ? query.data.value : undefined;
-  return <Frame scrollTopOnPhone top={<Top map={map} onOpen={navigation && (() => navigation.openAgent({ agentId, serverId }))} />}>
-    <Loaded query={query}>{(value) => value === null
-      ? <Empty title="Not collected yet" text="Task Manager has no record of this session. It appears here once its first turns are collected from this host." />
-      : <Roadmap key={value.session} map={value} />}</Loaded>
-  </Frame>;
+  return <SessionMapView map={map} query={query} inAgentPanel
+    onOpen={navigation && (() => navigation.openAgent({ agentId, serverId }))}
+    emptyTitle="Not collected yet"
+    emptyText="Task Manager has no record of this session. It appears here once its first turns are collected from this host." />;
 }
 
-/** The map of a session opened by its short address (`s:<short>`), e.g. from a Steward citation. */
+/** The map of a session opened standalone by its short address (`s:<short>`), e.g. from a Steward citation. */
 export function SessionMapByAddress({ address }: { address: string }): ReactElement {
   const { navigation } = useBase();
   const query = useBaseQuery(baseSessionMap, { session: address });
   const map = query.data && 'value' in query.data && query.data.value !== null ? query.data.value : undefined;
-  return <Frame scrollTopOnPhone top={<Top map={map} onOpen={map?.agent && navigation ? () => navigation.openAgent(map.agent!) : undefined} />}>
-    <Loaded query={query}>{(value) => value === null
-      ? <Empty title="Session not found" text={`No collected session matches ${address}.`} />
-      : <Roadmap key={value.session} map={value} />}</Loaded>
-  </Frame>;
+  return <SessionMapView map={map} query={query} inAgentPanel={false}
+    onOpen={map?.agent && navigation ? () => navigation.openAgent(map.agent!) : undefined}
+    emptyTitle="Session not found"
+    emptyText={`No collected session matches ${address}.`} />;
+}
+
+function SessionMapView({ map, query, inAgentPanel, onOpen, emptyTitle, emptyText }: {
+  map: SessionMap | undefined;
+  query: ReturnType<typeof useBaseQuery<typeof baseSessionMap.input, typeof baseSessionMap.output>>;
+  inAgentPanel: boolean;
+  onOpen: (() => void) | undefined;
+  emptyTitle: string;
+  emptyText: string;
+}): ReactElement {
+  const panelRef = useRef<View>(null);
+  const jump = useChatJump(map, panelRef, inAgentPanel);
+  return <View ref={panelRef} collapsable={false} style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+    <Frame scrollTopOnPhone top={<Top map={map} onOpen={onOpen} />}>
+      <Loaded query={query}>{(value) => value === null
+        ? <Empty title={emptyTitle} text={emptyText} />
+        : <Roadmap key={value.session} map={value} jump={jump} />}</Loaded>
+    </Frame>
+    <JumpBanner jump={jump} />
+  </View>;
+}
+
+/** Coordinates jumping from a roadmap item straight to that turn inside the adjacent Paseo conversation window. */
+function useChatJump(map: SessionMap | undefined, panelRef: RefObject<View | null>, inAgentPanel: boolean): JumpController {
+  const { host, openScreen } = useBase();
+  const readRecord = useRpc(baseRecord);
+  const cache = useQueryClient();
+
+  const [locating, setLocating] = useState<{ key: string; turn: number }>();
+  const [showLocatingBanner, setShowLocatingBanner] = useState(false);
+  const [locatedKey, setLocatedKey] = useState<string>();
+  const [notice, setNotice] = useState<JumpNotice>();
+
+  const abortRef = useRef<AbortController | null>(null);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const locatedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimers = (): void => {
+    if (bannerTimerRef.current !== null) { clearTimeout(bannerTimerRef.current); bannerTimerRef.current = null; }
+    if (locatedTimerRef.current !== null) { clearTimeout(locatedTimerRef.current); locatedTimerRef.current = null; }
+  };
+
+  useEffect(() => {
+    abortRef.current?.abort();
+    clearTimers();
+    setLocating(undefined);
+    setShowLocatingBanner(false);
+    setLocatedKey(undefined);
+    setNotice(undefined);
+  }, [map?.session]);
+
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    clearTimers();
+  }, []);
+
+  const cancel = (): void => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (bannerTimerRef.current !== null) { clearTimeout(bannerTimerRef.current); bannerTimerRef.current = null; }
+    setLocating(undefined);
+    setShowLocatingBanner(false);
+  };
+
+  const jump: JumpController['jump'] = ({ key, address, turn, fallbackSummary }) => {
+    if (!inAgentPanel) {
+      const route = recordRoute(address);
+      if (route) openScreen(route);
+      return;
+    }
+
+    cancel();
+    setNotice(undefined);
+    setLocatedKey(undefined);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLocating({ key, turn });
+    bannerTimerRef.current = setTimeout(() => {
+      if (!controller.signal.aborted) setShowLocatingBanner(true);
+    }, LOCATING_BANNER_DELAY_MS);
+
+    void (async () => {
+      try {
+        const res = await cache.fetchQuery({
+          queryKey: ['task-base', host.id, 'record', { address }],
+          queryFn: () => readRecord({ address }),
+          staleTime: Infinity,
+        });
+        if (controller.signal.aborted) return;
+
+        const record = res && 'value' in res ? res.value : null;
+        const items = record?.kind === 'turn' ? record.items : [];
+        const anchors = buildTurnAnchors(items, fallbackSummary);
+        const turnRatio = Math.max(0, Math.min(1, turn / Math.max(1, map?.turns ?? turn)));
+        const panelElement = panelRef.current as unknown as HTMLElement | null;
+
+        const outcome = Platform.OS === 'web'
+          ? await jumpToTurnInChat({ panelElement, anchors, turnRatio, signal: controller.signal })
+          : ({ status: 'not_found', reason: 'no_chat' } as const);
+        if (controller.signal.aborted) return;
+
+        if (bannerTimerRef.current !== null) { clearTimeout(bannerTimerRef.current); bannerTimerRef.current = null; }
+        setLocating(undefined);
+        setShowLocatingBanner(false);
+
+        if (outcome.status === 'jumped') {
+          setLocatedKey(key);
+          locatedTimerRef.current = setTimeout(() => setLocatedKey((cur) => (cur === key ? undefined : cur)), LOCATED_BADGE_MS);
+        } else if (outcome.status === 'not_found') {
+          setNotice({ turn, address, reason: outcome.reason });
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        if (bannerTimerRef.current !== null) { clearTimeout(bannerTimerRef.current); bannerTimerRef.current = null; }
+        setLocating(undefined);
+        setShowLocatingBanner(false);
+        setNotice({ turn, address, reason: 'no_record' });
+      }
+    })();
+  };
+
+  return {
+    locatingKey: locating?.key,
+    locatingTurn: locating?.turn,
+    showLocatingBanner,
+    locatedKey,
+    notice,
+    jump,
+    cancel,
+    dismissNotice: () => setNotice(undefined),
+  };
 }
 
 function Top({ map, onOpen }: { map: SessionMap | undefined; onOpen: (() => void) | undefined }): ReactElement {
@@ -147,23 +296,57 @@ function NodeMark({ kind }: { kind: RoadmapChildKind }): ReactElement {
   }[kind]]} />;
 }
 
-/** One-tap jump link to a chapter in the record viewer, kept as a sibling of the chapter collapse control. */
-function JumpLink({ label, accessibilityLabel, onPress }: { label: string; accessibilityLabel: string; onPress(): void }): ReactElement {
+/** Compact turn-range jump button on a Level-1 chapter row, kept as a sibling of the collapse control. */
+function JumpLink({ label, accessibilityLabel, isActive, onPress }: {
+  label: string; accessibilityLabel: string; isActive?: boolean; onPress(): void;
+}): ReactElement {
   const { colors } = useBase().theme;
   const [isHovered, setHovered] = useState(false);
-  return <Pressable accessibilityRole="link" accessibilityLabel={accessibilityLabel} hitSlop={6} onPress={onPress}
+  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} hitSlop={6} onPress={onPress}
     onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
     style={({ pressed }) => ({
       flexShrink: 0, paddingVertical: 1, paddingHorizontal: 5, borderRadius: 4,
-      backgroundColor: isHovered ? colors.surface2 : 'transparent',
+      backgroundColor: isHovered || isActive ? colors.surface2 : 'transparent',
       opacity: pressed ? 0.7 : 1,
     })}>
-    <Txt size="small" tone={isHovered ? 'accent' : 'muted'} lines={1}>{label} ›</Txt>
+    <Txt size="small" tone={isHovered || isActive ? 'accent' : 'muted'} lines={1}>{label}</Txt>
   </Pressable>;
 }
 
+/** Subtle pinned footer bar shown only while paging older history or if a turn cannot be matched in the chat window. */
+function JumpBanner({ jump }: { jump: JumpController }): ReactElement | null {
+  const { openScreen, theme: { colors } } = useBase();
+  if (jump.showLocatingBanner && jump.locatingTurn !== undefined) {
+    return <View style={{
+      flexDirection: 'row', alignItems: 'center', gap: 8,
+      paddingVertical: 8, paddingHorizontal: 12, borderTopWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1,
+    }}>
+      <Txt size="small" tone="muted" style={{ flex: 1, minWidth: 0 }}>Locating turn {jump.locatingTurn} in Paseo chat…</Txt>
+      <LinkButton label="Cancel" onPress={jump.cancel} />
+    </View>;
+  }
+  if (!jump.notice) return null;
+  const { turn, address, reason } = jump.notice;
+  const message = reason === 'no_chat'
+    ? `Keep the chat pane visible beside this map to jump directly to turn ${turn}.`
+    : reason === 'no_record'
+      ? `Turn ${turn} has no saved text to match in the chat.`
+      : `Turn ${turn} is not in the messages currently loaded in this chat.`;
+  const route = recordRoute(address);
+  return <View style={{
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 4,
+    paddingVertical: 8, paddingHorizontal: 12, borderTopWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1,
+  }}>
+    <Txt size="small" tone="muted" style={{ flex: 1, minWidth: 140 }}>{message}</Txt>
+    {route && <LinkButton label="View saved turn" onPress={() => { jump.dismissNotice(); openScreen(route); }} />}
+    <Pressable accessibilityRole="button" accessibilityLabel="Dismiss notice" hitSlop={6} onPress={jump.dismissNotice}>
+      <Txt size="small" tone="muted">×</Txt>
+    </Pressable>
+  </View>;
+}
+
 /** Strictly 2-level chronological roadmap: Level-1 chapters along a rail, each showing concise Level-2 jump nodes. */
-function Roadmap({ map }: { map: SessionMap }): ReactElement {
+function Roadmap({ map, jump }: { map: SessionMap; jump: JumpController }): ReactElement {
   const { openSettings } = useBase();
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
 
@@ -177,9 +360,10 @@ function Roadmap({ map }: { map: SessionMap }): ReactElement {
 
   return <View style={{ paddingTop: 12 }}>
     {map.chapters.map((chapter, index) => {
-      const node = <ChapterNode key={chapter.position} session={map.session} chapter={chapter}
+      const node = <ChapterNode key={chapter.position} chapter={chapter}
         isFirst={index === 0} isLast={index === map.chapters.length - 1}
-        isOpen={!collapsed[chapter.position]} onToggle={() => toggleChapter(chapter.position)} />;
+        isOpen={!collapsed[chapter.position]} onToggle={() => toggleChapter(chapter.position)}
+        jump={jump} />;
       // The chapter in progress is the last; an ended session also opens on its last chapter.
       return index === map.chapters.length - 1 ? <ScrollTarget key={chapter.position}>{node}</ScrollTarget> : node;
     })}
@@ -201,47 +385,51 @@ function Rail({ isFirst, isLast, isCurrent }: { isFirst: boolean; isLast: boolea
   </View>;
 }
 
-/** One Level-2 roadmap item: concise summary + turn locator. Pressing anywhere jumps directly to that turn. */
-function RoadmapItem({ child }: { child: RoadmapChild }): ReactElement {
-  const { openScreen, theme: { colors } } = useBase();
+/** One Level-2 roadmap item: concise summary + turn locator. Pressing scrolls the Paseo session window to that turn. */
+function RoadmapItem({ child, jump }: { child: RoadmapChild; jump: JumpController }): ReactElement {
+  const { colors } = useBase().theme;
   const [isHovered, setHovered] = useState(false);
-  const route = recordRoute(child.address);
+  const isLocating = jump.locatingKey === child.key;
+  const isLocated = jump.locatedKey === child.key;
   const label = child.kind === 'summary' ? `${child.text}, turn ${child.turn}` : `${MOMENT_LABELS[child.kind]}: ${child.text}, turn ${child.turn}`;
+  const suffix = isLocating ? ' …' : isLocated ? ' ✓' : ' ›';
 
-  return <Pressable accessibilityRole="link" accessibilityLabel={`Open ${label}`}
-    disabled={route === undefined} onPress={() => route && openScreen(route)}
+  return <Pressable accessibilityRole="button" accessibilityLabel={`Jump to ${label}`}
+    onPress={() => jump.jump({ key: child.key, address: child.address, turn: child.turn, fallbackSummary: child.text })}
     onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
     style={({ pressed }) => ({
       flexDirection: 'row', alignItems: 'flex-start', gap: 7,
       paddingVertical: 5, paddingHorizontal: 7, marginHorizontal: -4, borderRadius: 6,
-      backgroundColor: isHovered ? colors.surface2 : 'transparent',
+      backgroundColor: isHovered || isLocating || isLocated ? colors.surface2 : 'transparent',
       opacity: pressed ? 0.72 : 1,
     })}>
     <View style={{ marginTop: 4 }}><NodeMark kind={child.kind} /></View>
     <Txt size="row" lines={2} style={{ flex: 1, minWidth: 0 }}>{child.text}</Txt>
-    <Txt size="small" tone={isHovered ? 'accent' : 'muted'} lines={1} style={{ flexShrink: 0, paddingTop: 1 }}>
-      {shortTurn(child.address)}{route ? ' ›' : ''}
+    <Txt size="small" tone={isHovered || isLocating || isLocated ? 'accent' : 'muted'} lines={1} style={{ flexShrink: 0, paddingTop: 1 }}>
+      {shortTurn(child.address)}{suffix}
     </Txt>
   </Pressable>;
 }
 
 /** Level-1 chapter node on the roadmap rail with collapsible Level-2 children directly underneath. */
 function ChapterNode({
-  session, chapter, isFirst, isLast, isOpen, onToggle,
+  chapter, isFirst, isLast, isOpen, onToggle, jump,
 }: {
-  session: string;
   chapter: Chapter;
   isFirst: boolean;
   isLast: boolean;
   isOpen: boolean;
   onToggle(): void;
+  jump: JumpController;
 }): ReactElement {
-  const { openScreen, theme: { colors } } = useBase();
+  const { colors } = useBase().theme;
   const isCurrent = !chapter.closed;
-  const address = chapterAddress(session.slice('s:'.length), chapter.position);
-  const chapterRoute = recordRoute(address);
+  const chapterKey = `chapter/${chapter.position}`;
   const turnsLabel = shortTurnSpan(chapter.first_turn, chapter.last_turn);
   const children = roadmapChildren(chapter);
+  const isLocating = jump.locatingKey === chapterKey;
+  const isLocated = jump.locatedKey === chapterKey;
+  const chapterSuffix = isLocating ? ' …' : isLocated ? ' ✓' : ' ›';
 
   return <View style={{ flexDirection: 'row', columnGap: 10 }}>
     <Rail isFirst={isFirst} isLast={isLast} isCurrent={isCurrent} />
@@ -262,15 +450,21 @@ function ChapterNode({
           <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0 }}>{chapter.title}</Txt>
           {isCurrent && <ToneChip label="open" tone="accent" />}
         </View>}
-        {chapterRoute
-          ? <JumpLink label={turnsLabel} accessibilityLabel={`Open chapter ${chapter.position} in viewer`} onPress={() => openScreen(chapterRoute)} />
-          : <Txt size="small" tone="muted">{turnsLabel}</Txt>}
+        <JumpLink label={`${turnsLabel}${chapterSuffix}`}
+          accessibilityLabel={`Jump to start of chapter ${chapter.position}`}
+          isActive={isLocating || isLocated}
+          onPress={() => jump.jump({
+            key: chapterKey,
+            address: chapter.first_turn,
+            turn: turnOf(chapter.first_turn),
+            fallbackSummary: chapter.asked.text || chapter.title,
+          })} />
       </View>
 
       {isOpen && children.length > 0 && <View style={{
         marginLeft: 4, marginTop: 4, paddingLeft: 11, borderLeftWidth: 1, borderLeftColor: colors.border, gap: 1,
       }}>
-        {children.map((child) => <RoadmapItem key={child.key} child={child} />)}
+        {children.map((child) => <RoadmapItem key={child.key} child={child} jump={jump} />)}
       </View>}
     </View>
   </View>;
