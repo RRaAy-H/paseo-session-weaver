@@ -24,7 +24,7 @@ type Setting = 'priority' | 'area' | 'template';
 
 // Positions are interface text, so they follow the interface; what they quote stays in the project's own language.
 const LANGUAGE = 'en';
-const COLUMN_WIDTH = 900;
+const COLUMN_WIDTH = 1440;
 // A session: its title and why it waits, how long it has, and where it opens.
 const SESSION_COLUMNS: Column[] = [{ flex: 1 }, 78, 104];
 const SESSION_COLUMNS_NARROW: Column[] = [{ flex: 1 }, 44];
