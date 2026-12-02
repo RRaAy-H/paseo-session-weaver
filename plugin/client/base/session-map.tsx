@@ -1,8 +1,11 @@
 import type { PluginCleanup } from '@getpaseo/plugin';
-import { useRpc, type PluginClientContext } from '@getpaseo/plugin/client';
+import {
+  useComposers, useRpc,
+  type PluginButtonIconProps, type PluginClientContext, type PluginComposer,
+} from '@getpaseo/plugin/client';
 import { Icon } from '@getpaseo/plugin/client/ui';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ReactElement, type RefObject } from 'react';
+import { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { Platform, Pressable, View } from 'react-native';
 
 import { baseRecord, baseSessionMap } from '../../shared/base.ts';
@@ -11,10 +14,13 @@ import { projectRoute, recordRoute } from './address.ts';
 import { BaseSurface, useBase, useBaseQuery } from './data.ts';
 import { addressLabel } from './record-model.ts';
 import { Frame, ScrollTarget, type Chapter, type SessionMap } from './record.tsx';
-import { buildDirectAnchors, buildTurnAnchors, jumpToTurnInChat, type TurnAnchor } from './session-chat-jump.ts';
 import {
-  followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, roadmapChildren, shortTurnSpan, turnOf,
-  type RoadmapChild, type RoadmapChildKind, type TurnGroup,
+  buildDirectAnchors, buildTurnAnchors, detectActiveAgentInDom, jumpToTurnInChat,
+  observePillVisibility, subscribeActiveAgentDomEvents, type TurnAnchor,
+} from './session-chat-jump.ts';
+import {
+  createWorkspaceAgentTracker, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, roadmapChildren, shortTurnSpan, turnOf,
+  type RoadmapChild, type RoadmapChildKind, type TurnGroup, type WorkspaceAgentTracker,
 } from './session-map-model.ts';
 import { Button, LinkButton, Loaded, SourceChip, SourceList, Spacer, ToneChip, Txt } from './ui.tsx';
 
@@ -69,30 +75,169 @@ type JumpController = {
   dismissNotice(): void;
 };
 
-/** The Session map panel and the pill that opens it on every agent's composer. */
+/** Swallows missing-provider errors if an older host or test renders without `PluginComposersProvider`. */
+class OptionalComposerBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError(): { failed: boolean } { return { failed: true }; }
+  override render(): ReactNode { return this.state.failed ? null : this.props.children; }
+}
+
+/** Subscribes to Paseo's focused agent tab via `useComposers({ focused: true })` and maps it to its `agentId`. */
+function FocusedComposerBridge({
+  agents,
+  resolveByAgent,
+  onFocusedAgent,
+}: {
+  agents: readonly string[];
+  resolveByAgent: ((agentId: string) => PluginComposer | undefined) | undefined;
+  onFocusedAgent(agentId: string | null): void;
+}): null {
+  const [focused] = useComposers({ focused: true });
+  useEffect(() => {
+    if (!focused || !resolveByAgent) {
+      onFocusedAgent(null);
+      return;
+    }
+    let matched: string | null = null;
+    for (const agentId of agents) {
+      if (resolveByAgent(agentId) === focused) {
+        matched = agentId;
+        break;
+      }
+    }
+    onFocusedAgent(matched);
+  }, [focused, agents, resolveByAgent, onFocusedAgent]);
+  return null;
+}
+
+/** Renders the Map pill icon while registering its mounted anchor + visibility transitions with `tracker`. */
+function createTrackedMapIcon(tracker: WorkspaceAgentTracker, fallbackWorkspaceId: string, fallbackAgentId: string) {
+  return function TrackedMapIcon(props: PluginButtonIconProps): ReactElement {
+    const workspaceId = props.workspaceId || fallbackWorkspaceId;
+    const agentId = props.context === 'agent' ? props.agentId : fallbackAgentId;
+    const ref = useRef<View>(null);
+    useEffect(() => {
+      const node = ref.current;
+      tracker.setPillElement(workspaceId, agentId, node);
+      const stopObserve = Platform.OS === 'web'
+        ? observePillVisibility(node, () => tracker.ping())
+        : () => {};
+      return () => {
+        stopObserve();
+        tracker.setPillElement(workspaceId, agentId, null);
+      };
+    }, [workspaceId, agentId]);
+    return <View ref={ref} collapsable={false}>
+      <Icon name="Map" size={props.size} color={props.color} />
+    </View>;
+  };
+}
+
+/**
+ * Registers ONE workspace-scoped Session map panel in the Explorer (never duplicating tabs across agents in the same
+ * workspace) plus the composer `Map` pill on every agent. The single Explorer panel automatically follows whichever
+ * agent session window is currently active in that workspace.
+ */
 export function registerSessionMap(
-  client: Pick<PluginClientContext, 'addAgentPanel' | 'addComposerPill' | 'openPanel' | 'paseo' | 'openScreen' | 'openSettings'>,
+  client: Pick<PluginClientContext, 'addWorkspacePanel' | 'addComposerPill' | 'openPanel' | 'paseo' | 'openScreen' | 'openSettings'> &
+    Partial<Pick<PluginClientContext, 'composers'>>,
 ): PluginCleanup[] {
+  const tracker = createWorkspaceAgentTracker();
+  const resolveByAgent = client.composers
+    ? (agentId: string): PluginComposer | undefined => client.composers!({ agentId })[0]
+    : undefined;
+
   return [
-    client.addAgentPanel({
-      // The Explorer sits beside the conversation; the user may still drag the tab into a pane of its own.
+    client.addWorkspacePanel({
+      // One Explorer tab per workspace that automatically follows the workspace's active agent session.
       id: PANEL_ID, title: 'Session map', icon: 'Map', locations: ['explorer', 'workspace'],
       Component: (props) => <BaseSurface surface={{ ...props, openScreen: client.openScreen, openSettings: client.openSettings }}>
-        <SessionMapPanel agentId={props.params.agentId} serverId={props.host.id} />
+        <WorkspaceSessionMapPanel workspaceId={props.workspaceId} serverId={props.host.id}
+          tracker={tracker} resolveByAgent={resolveByAgent} />
       </BaseSurface>,
     }),
     followAgents(client, PILL_ID, ({ agentId, workspaceId }) => ({
-      title: 'Open the session map', icon: 'Map', label: 'Map',
-      behavior: { kind: 'action', onPress: () => client.openPanel(PANEL_ID, { workspaceId, agentId, location: 'explorer' }) },
-    })),
+      title: 'Open the session map',
+      icon: createTrackedMapIcon(tracker, workspaceId, agentId),
+      label: 'Map',
+      behavior: {
+        kind: 'action',
+        onPress: () => {
+          tracker.select(workspaceId, agentId);
+          client.openPanel(PANEL_ID, { workspaceId, location: 'explorer' });
+        },
+      },
+    }), tracker),
   ];
 }
 
+/** Single Explorer Session map panel for a workspace: silently tracks and follows whichever agent tab is active. */
+function WorkspaceSessionMapPanel({
+  workspaceId,
+  serverId,
+  tracker,
+  resolveByAgent,
+}: {
+  workspaceId: string;
+  serverId: string;
+  tracker: WorkspaceAgentTracker;
+  resolveByAgent: ((agentId: string) => PluginComposer | undefined) | undefined;
+}): ReactElement {
+  const panelRef = useRef<View>(null);
+  const trackerVersion = useSyncExternalStore(tracker.subscribe, tracker.getVersion, tracker.getVersion);
+  const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
+  const [domTick, setDomTick] = useState(0);
+
+  const agents = useMemo(() => tracker.agentsIn(workspaceId), [tracker, workspaceId, trackerVersion]);
+  const handleFocusedAgent = useCallback((agentId: string | null) => {
+    setFocusedAgentId((prev) => (prev === agentId ? prev : agentId));
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    return subscribeActiveAgentDomEvents(() => setDomTick((tick) => tick + 1));
+  }, []);
+
+  const domAgentId = useMemo(() => {
+    if (Platform.OS !== 'web') return null;
+    const panelEl = panelRef.current as unknown as HTMLElement | null;
+    return detectActiveAgentInDom(agents, tracker.pillElementsIn(workspaceId), panelEl);
+  }, [agents, tracker, workspaceId, trackerVersion, domTick]);
+
+  const detectedAgentId = focusedAgentId ?? domAgentId;
+  useEffect(() => {
+    if (detectedAgentId) tracker.select(workspaceId, detectedAgentId);
+  }, [tracker, workspaceId, detectedAgentId]);
+
+  const activeAgentId = tracker.resolveActive(workspaceId, detectedAgentId);
+  const agentAnchorElement = activeAgentId ? tracker.getPillElement(workspaceId, activeAgentId) : null;
+
+  return <View ref={panelRef} collapsable={false} style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+    {resolveByAgent && <OptionalComposerBoundary>
+      <FocusedComposerBridge agents={agents} resolveByAgent={resolveByAgent} onFocusedAgent={handleFocusedAgent} />
+    </OptionalComposerBoundary>}
+    {activeAgentId
+      ? <SessionMapPanel agentId={activeAgentId} serverId={serverId} panelRef={panelRef} agentAnchorElement={agentAnchorElement} />
+      : <Frame top={<View />}><Empty title="No active session" text="Select or start an agent in this workspace to view its Session map." /></Frame>}
+  </View>;
+}
+
 /** The map of the session that runs in one agent, sitting right beside Paseo's conversation window. */
-function SessionMapPanel({ agentId, serverId }: { agentId: string; serverId: string }): ReactElement {
+function SessionMapPanel({
+  agentId,
+  serverId,
+  panelRef,
+  agentAnchorElement,
+}: {
+  agentId: string;
+  serverId: string;
+  panelRef: RefObject<View | null>;
+  agentAnchorElement: unknown;
+}): ReactElement {
   const query = useBaseQuery(baseSessionMap, { agentId, serverId });
   const map = query.data && 'value' in query.data && query.data.value !== null ? query.data.value : undefined;
   return <SessionMapView map={map} query={query} inAgentPanel
+    panelRef={panelRef} agentAnchorElement={agentAnchorElement}
     onOpen={undefined}
     emptyTitle="Not collected yet"
     emptyText="Task Manager has no record of this session. It appears here once its first turns are collected from this host." />;
@@ -109,23 +254,26 @@ export function SessionMapByAddress({ address }: { address: string }): ReactElem
     emptyText={`No collected session matches ${address}.`} />;
 }
 
-function SessionMapView({ map, query, inAgentPanel, onOpen, emptyTitle, emptyText }: {
+function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, agentAnchorElement, onOpen, emptyTitle, emptyText }: {
   map: SessionMap | undefined;
   query: ReturnType<typeof useBaseQuery<typeof baseSessionMap.input, typeof baseSessionMap.output>>;
   inAgentPanel: boolean;
+  panelRef?: RefObject<View | null>;
+  agentAnchorElement?: unknown;
   onOpen: (() => void) | undefined;
   emptyTitle: string;
   emptyText: string;
 }): ReactElement {
-  const panelRef = useRef<View>(null);
-  const jump = useChatJump(map, panelRef, inAgentPanel);
+  const ownPanelRef = useRef<View>(null);
+  const panelRef = externalPanelRef ?? ownPanelRef;
+  const jump = useChatJump(map, panelRef, inAgentPanel, agentAnchorElement);
 
   const sessionNodes = map?.nodes ?? [];
   const chapterGroups = map ? map.chapters.map((chapter) => ({ chapter, children: roadmapChildren(chapter, sessionNodes) })) : [];
   const liveChildren = liveRoadmapChildren(sessionNodes);
   const allShown: RoadmapChild[] = [...chapterGroups.flatMap((g) => g.children), ...liveChildren];
 
-  return <View ref={panelRef} collapsable={false} style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+  return <View ref={externalPanelRef ? undefined : ownPanelRef} collapsable={false} style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
     <Frame scrollTopOnPhone top={<Top map={map} inAgentPanel={inAgentPanel} onOpen={onOpen} />}>
       <Loaded query={query}>{(value) => value === null
         ? <Empty title={emptyTitle} text={emptyText} />
@@ -142,7 +290,12 @@ function anchorSourceFor(kind: RoadmapChildKind | undefined): TurnAnchor['source
 }
 
 /** Coordinates jumping from a roadmap item straight to that exact item inside the adjacent Paseo conversation window. */
-function useChatJump(map: SessionMap | undefined, panelRef: RefObject<View | null>, inAgentPanel: boolean): JumpController {
+function useChatJump(
+  map: SessionMap | undefined,
+  panelRef: RefObject<View | null>,
+  inAgentPanel: boolean,
+  agentAnchorElement?: unknown,
+): JumpController {
   const { host, openScreen } = useBase();
   const readRecord = useRpc(baseRecord);
   const cache = useQueryClient();
@@ -230,7 +383,7 @@ function useChatJump(map: SessionMap | undefined, panelRef: RefObject<View | nul
           }
         }
 
-        const outcome = await jumpToTurnInChat({ panelElement, anchors, turnRatio, signal: controller.signal });
+        const outcome = await jumpToTurnInChat({ panelElement, agentAnchorElement, anchors, turnRatio, signal: controller.signal });
         if (controller.signal.aborted) return;
 
         if (bannerTimerRef.current !== null) { clearTimeout(bannerTimerRef.current); bannerTimerRef.current = null; }

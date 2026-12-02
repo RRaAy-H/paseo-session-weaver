@@ -226,22 +226,181 @@ export function railDotOpacity(index: number, total: number): number {
   return Number((0.2 + 0.62 * recency).toFixed(2));
 }
 
-type Agent = { id: string; workspaceId?: string | null };
+type Agent = {
+  id: string;
+  workspaceId?: string | null;
+  background?: boolean;
+  lastActivityAt?: string | null;
+  updatedAt?: string | null;
+};
+
+export type WorkspaceAgentInfo = {
+  id: string;
+  workspaceId: string;
+  background?: boolean;
+  activityAt?: string | null;
+};
+
+/**
+ * Tracks all agents per workspace, mounted composer pill anchors, and the last active agent for each workspace so a
+ * single Explorer `Session map` panel cleanly follows whichever agent window is active without duplicating tabs.
+ */
+export type WorkspaceAgentTracker = {
+  setAgents(agents: readonly WorkspaceAgentInfo[]): void;
+  upsertAgent(agent: WorkspaceAgentInfo): void;
+  removeAgent(agentId: string): void;
+  agentsIn(workspaceId: string): readonly string[];
+  select(workspaceId: string, agentId: string): void;
+  setPillElement(workspaceId: string, agentId: string, element: unknown): void;
+  getPillElement(workspaceId: string, agentId: string): unknown;
+  pillElementsIn(workspaceId: string): ReadonlyArray<{ agentId: string; element: unknown }>;
+  /** Notifies subscribers that a mounted pill's visibility changed without replacing its element ref. */
+  ping(): void;
+  resolveActive(workspaceId: string, detectedAgentId?: string | null): string | undefined;
+  subscribe(listener: () => void): () => void;
+  getVersion(): number;
+};
+
+function compareActivityDesc(a: WorkspaceAgentInfo, b: WorkspaceAgentInfo): number {
+  const ta = a.activityAt ? Date.parse(a.activityAt) : 0;
+  const tb = b.activityAt ? Date.parse(b.activityAt) : 0;
+  if (tb !== ta) return tb - ta;
+  return a.id.localeCompare(b.id);
+}
+
+/** Creates an isolated reactive tracker for workspace agents and the active session inside each workspace. */
+export function createWorkspaceAgentTracker(): WorkspaceAgentTracker {
+  const agents = new Map<string, WorkspaceAgentInfo>();
+  const selected = new Map<string, string>();
+  const pillElements = new Map<string, { workspaceId: string; element: unknown }>();
+  const listeners = new Set<() => void>();
+  let version = 0;
+
+  const notify = (): void => {
+    version += 1;
+    for (const listener of [...listeners]) listener();
+  };
+
+  const agentsIn = (workspaceId: string): readonly string[] => {
+    const inWorkspace: WorkspaceAgentInfo[] = [];
+    for (const info of agents.values()) {
+      if (info.workspaceId === workspaceId) inWorkspace.push(info);
+    }
+    const foreground = inWorkspace.filter((info) => !info.background);
+    const ordered = (foreground.length > 0 ? foreground : inWorkspace).sort(compareActivityDesc);
+    return ordered.map((info) => info.id);
+  };
+
+  const pruneStaleSelections = (): void => {
+    for (const [workspaceId, agentId] of [...selected.entries()]) {
+      const info = agents.get(agentId);
+      if (!info || info.workspaceId !== workspaceId) selected.delete(workspaceId);
+    }
+  };
+
+  return {
+    setAgents(list) {
+      agents.clear();
+      for (const info of list) agents.set(info.id, info);
+      pruneStaleSelections();
+      notify();
+    },
+    upsertAgent(info) {
+      const prev = agents.get(info.id);
+      if (prev && prev.workspaceId !== info.workspaceId && selected.get(prev.workspaceId) === info.id) {
+        selected.delete(prev.workspaceId);
+      }
+      agents.set(info.id, info);
+      notify();
+    },
+    removeAgent(agentId) {
+      const prev = agents.get(agentId);
+      agents.delete(agentId);
+      pillElements.delete(agentId);
+      if (prev && selected.get(prev.workspaceId) === agentId) selected.delete(prev.workspaceId);
+      notify();
+    },
+    agentsIn,
+    select(workspaceId, agentId) {
+      if (selected.get(workspaceId) === agentId) return;
+      selected.set(workspaceId, agentId);
+      notify();
+    },
+    setPillElement(workspaceId, agentId, element) {
+      if (element === null || element === undefined) {
+        if (pillElements.delete(agentId)) notify();
+        return;
+      }
+      const prev = pillElements.get(agentId);
+      if (prev && prev.workspaceId === workspaceId && prev.element === element) return;
+      pillElements.set(agentId, { workspaceId, element });
+      notify();
+    },
+    getPillElement(workspaceId, agentId) {
+      const entry = pillElements.get(agentId);
+      return entry && entry.workspaceId === workspaceId ? entry.element : null;
+    },
+    pillElementsIn(workspaceId) {
+      const result: Array<{ agentId: string; element: unknown }> = [];
+      for (const [agentId, entry] of pillElements.entries()) {
+        if (entry.workspaceId === workspaceId && entry.element) {
+          result.push({ agentId, element: entry.element });
+        }
+      }
+      return result;
+    },
+    ping() {
+      notify();
+    },
+    resolveActive(workspaceId, detectedAgentId) {
+      const known = agentsIn(workspaceId);
+      const knownSet = new Set(known);
+      if (detectedAgentId && (knownSet.size === 0 || knownSet.has(detectedAgentId))) {
+        return detectedAgentId;
+      }
+      const explicit = selected.get(workspaceId);
+      if (explicit && (knownSet.size === 0 || knownSet.has(explicit))) {
+        return explicit;
+      }
+      return known[0];
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    getVersion: () => version,
+  };
+}
 
 /**
  * Puts `button` on the composer of every agent Paseo lists, and keeps it there as agents come, move workspace and go:
- * a pill belongs to one agent in one workspace. Returns what removes them all and stops following.
+ * a pill belongs to one agent in one workspace. Optionally feeds live workspace agent membership into `tracker`.
+ * Returns what removes them all and stops following.
  */
 export function followAgents(
-  client: Pick<PluginClientContext, 'paseo' | 'addComposerPill'>, id: string, button: (agent: { agentId: string; workspaceId: string }) => PluginButton,
+  client: Pick<PluginClientContext, 'paseo' | 'addComposerPill'>,
+  id: string,
+  button: (agent: { agentId: string; workspaceId: string }) => PluginButton,
+  tracker?: Pick<WorkspaceAgentTracker, 'setAgents' | 'upsertAgent' | 'removeAgent'>,
 ): () => void {
   const pills = new Map<string, { workspaceId: string; registration: PluginButtonRegistration }>();
   const lifetime = new AbortController();
+  const toInfo = (agent: Agent): WorkspaceAgentInfo | null => (
+    agent.workspaceId
+      ? {
+        id: agent.id,
+        workspaceId: agent.workspaceId,
+        background: agent.background,
+        activityAt: agent.lastActivityAt ?? agent.updatedAt ?? null,
+      }
+      : null
+  );
   const remove = (agentId: string): void => {
     pills.get(agentId)?.registration.remove();
     pills.delete(agentId);
   };
-  const add = ({ id: agentId, workspaceId }: Agent): void => {
+  const add = (agent: Agent): void => {
+    const { id: agentId, workspaceId } = agent;
     // An agent still being created has no workspace yet, and an update can arrive after the cleanup.
     if (!workspaceId || lifetime.signal.aborted || pills.get(agentId)?.workspaceId === workspaceId) return;
     remove(agentId);
@@ -252,12 +411,24 @@ export function followAgents(
       snapshot({ entries }) {
         const listed = new Set(entries.map(({ agent }) => agent.id));
         for (const agentId of [...pills.keys()]) if (!listed.has(agentId)) remove(agentId);
-        for (const { agent } of entries) add(agent);
+        const infos: WorkspaceAgentInfo[] = [];
+        for (const { agent } of entries) {
+          add(agent);
+          const info = toInfo(agent);
+          if (info) infos.push(info);
+        }
+        tracker?.setAgents(infos);
       },
       update(message) {
         if (message.type !== 'agent_update') return;
-        if (message.payload.kind === 'remove') remove(message.payload.agentId);
-        else add(message.payload.agent);
+        if (message.payload.kind === 'remove') {
+          remove(message.payload.agentId);
+          tracker?.removeAgent(message.payload.agentId);
+        } else {
+          add(message.payload.agent);
+          const info = toInfo(message.payload.agent);
+          if (info) tracker?.upsertAgent(info);
+        }
       },
     });
   }).catch((error: unknown) => {

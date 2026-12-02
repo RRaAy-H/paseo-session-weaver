@@ -4,7 +4,7 @@ import { expect, test } from 'vitest';
 import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
 import { buildDirectAnchors, buildTurnAnchors, effectiveAnchorWeight, normalizeForMatch } from '../client/base/session-chat-jump.ts';
 import {
-  chapterSummary, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
+  chapterSummary, createWorkspaceAgentTracker, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
 import { baseMapQueue, baseSessionMap } from '../shared/base.ts';
@@ -258,4 +258,53 @@ test('groupByTurn prefers LLM turn headers with prompt fallback and railDotOpaci
   expect([0, 1, 2, 3, 4].map((i) => railDotOpacity(i, 5))).toEqual([0.2, 0.41, 0.61, 0.82, 1]);
   expect(railDotOpacity(0, 1)).toBe(1);
   expect([railDotOpacity(0, 2), railDotOpacity(1, 2)]).toEqual([0.72, 1]);
+});
+
+test('createWorkspaceAgentTracker follows active sessions per workspace and isolates workspaces cleanly', () => {
+  const tracker = createWorkspaceAgentTracker();
+  const events: number[] = [];
+  const stop = tracker.subscribe(() => events.push(tracker.getVersion()));
+
+  tracker.setAgents([
+    { id: 'a1', workspaceId: 'w1', activityAt: '2026-12-01T10:00:00Z' },
+    { id: 'a2', workspaceId: 'w1', activityAt: '2026-12-01T11:00:00Z' },
+    { id: 'bg', workspaceId: 'w1', background: true, activityAt: '2026-12-01T12:00:00Z' },
+    { id: 'b1', workspaceId: 'w2', activityAt: '2026-12-01T09:00:00Z' },
+  ]);
+
+  // Ignores background agents when foreground ones exist; falls back to most recently active foreground agent.
+  expect(tracker.agentsIn('w1')).toEqual(['a2', 'a1']);
+  expect(tracker.resolveActive('w1')).toBe('a2');
+  expect(tracker.resolveActive('w2')).toBe('b1');
+
+  // Detected focused/visible agent takes priority over fallback and explicit selection.
+  tracker.select('w1', 'a1');
+  expect(tracker.resolveActive('w1')).toBe('a1');
+  expect(tracker.resolveActive('w1', 'a2')).toBe('a2');
+  // Foreign agent ID from another workspace cannot hijack w1.
+  expect(tracker.resolveActive('w1', 'b1')).toBe('a1');
+
+  // Pill anchor tracking and ping() notify subscribers on visibility changes.
+  const beforePing = tracker.getVersion();
+  const anchor = { id: 'pill-a1' };
+  tracker.setPillElement('w1', 'a1', anchor);
+  expect(tracker.getPillElement('w1', 'a1')).toBe(anchor);
+  expect(tracker.pillElementsIn('w1')).toEqual([{ agentId: 'a1', element: anchor }]);
+  tracker.ping();
+  expect(tracker.getVersion()).toBeGreaterThan(beforePing + 1);
+
+  // Removing the selected agent clears stale selection and falls back to remaining agent.
+  tracker.removeAgent('a1');
+  expect(tracker.resolveActive('w1')).toBe('a2');
+  expect(tracker.getPillElement('w1', 'a1')).toBeNull();
+
+  // Moving last agent out of w1 yields undefined (clean empty state).
+  tracker.upsertAgent({ id: 'a2', workspaceId: 'w2', activityAt: '2026-12-01T13:00:00Z' });
+  expect(tracker.agentsIn('w1')).toEqual(['bg']);
+  tracker.removeAgent('bg');
+  expect(tracker.resolveActive('w1')).toBeUndefined();
+  expect(tracker.resolveActive('w2')).toBe('a2');
+
+  stop();
+  expect(events.length).toBeGreaterThan(0);
 });

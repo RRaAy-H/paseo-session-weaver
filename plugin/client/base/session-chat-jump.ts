@@ -217,13 +217,121 @@ function visibleChats(root: ParentNode): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(CHAT_SCROLL_SELECTOR)).filter(isVisible);
 }
 
+function isDomElement(value: unknown): value is HTMLElement {
+  return Boolean(value && typeof value === 'object' && 'getBoundingClientRect' in value && 'parentElement' in value);
+}
+
+/** Finds the nearest pane container holding an agent's composer pill and its single visible chat scroll container. */
+function findAgentPane(pillElement: HTMLElement): { pane: HTMLElement; chat: HTMLElement } | null {
+  if (!pillElement.isConnected || !isVisible(pillElement)) return null;
+  for (let current: Element | null = pillElement.parentElement; current; current = current.parentElement) {
+    const chats = visibleChats(current);
+    if (chats.length === 1) return { pane: current as HTMLElement, chat: chats[0]! };
+    if (chats.length > 1) return null;
+  }
+  return null;
+}
+
 /**
- * Finds the visible Paseo `[data-testid="agent-chat-scroll"]` belonging to the same pane as `panelElement`.
- * Climbs ancestors until one holds a visible chat; if multiple chats sit side-by-side, chooses the one closest
- * to `panelElement` horizontally (preferring the chat immediately to the left of the Explorer sidebar).
+ * Detects which agent in a workspace is currently active in Paseo's web DOM:
+ *   1. If `document.activeElement` sits inside one visible agent pane (outside `panelElement`), returns that agent.
+ *   2. If exactly one mounted composer pill in this workspace is visible on screen, returns that agent (handles
+ *      tabbed multi-agent workspaces immediately on every tab switch).
+ *   3. If `window.location.href` contains a whole-segment match for one of the workspace's agent IDs, returns it.
  */
-export function findChatScrollContainer(panelElement: HTMLElement | null): HTMLElement | null {
+export function detectActiveAgentInDom(
+  agentIds: readonly string[],
+  pillElements: ReadonlyArray<{ agentId: string; element: unknown }>,
+  panelElement: HTMLElement | null,
+): string | null {
+  if (typeof document === 'undefined') return null;
+
+  const visiblePills: Array<{ agentId: string; element: HTMLElement }> = [];
+  for (const entry of pillElements) {
+    if (isDomElement(entry.element) && entry.element.isConnected && isVisible(entry.element)) {
+      visiblePills.push({ agentId: entry.agentId, element: entry.element });
+    }
+  }
+
+  // 1. Focus inside a visible agent pane (disambiguates split-view workspaces with 2+ visible agent panes).
+  const activeEl = document.activeElement;
+  if (activeEl && (!panelElement || !panelElement.contains(activeEl))) {
+    for (const { agentId, element } of visiblePills) {
+      const found = findAgentPane(element);
+      if (found && found.pane.contains(activeEl)) return agentId;
+    }
+  }
+
+  // 2. Single visible agent pane in this workspace (standard multi-tab workspace).
+  if (visiblePills.length === 1) return visiblePills[0]!.agentId;
+
+  // 3. URL segment match (e.g. `/agents/<agentId>` or `?p.agent=<agentId>`).
+  if (typeof window !== 'undefined' && window.location?.href) {
+    const href = window.location.href;
+    for (const agentId of agentIds) {
+      if (agentId.length < 4) continue;
+      const escaped = agentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`(?:^|[/?=&#])${escaped}(?:$|[/?=&#])`).test(href)) return agentId;
+    }
+  }
+
+  return null;
+}
+
+/** Observes visibility transitions of a mounted composer pill on web (catches display:none tab switches). */
+export function observePillVisibility(element: unknown, onChange: () => void): () => void {
+  if (!isDomElement(element) || typeof IntersectionObserver === 'undefined') return () => {};
+  let lastVisible: boolean | undefined;
+  const observer = new IntersectionObserver((entries) => {
+    const nextVisible = entries.some((entry) => entry.isIntersecting);
+    if (nextVisible !== lastVisible) {
+      lastVisible = nextVisible;
+      onChange();
+    }
+  });
+  observer.observe(element);
+  return () => observer.disconnect();
+}
+
+/** Subscribes to passive web focus/navigation events while the workspace Session Map panel is mounted. */
+export function subscribeActiveAgentDomEvents(onChange: () => void): () => void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+  let queued = false;
+  const schedule = (): void => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      onChange();
+    });
+  };
+  document.addEventListener('focusin', schedule, true);
+  document.addEventListener('pointerdown', schedule, true);
+  window.addEventListener('popstate', schedule);
+  window.addEventListener('hashchange', schedule);
+  return () => {
+    document.removeEventListener('focusin', schedule, true);
+    document.removeEventListener('pointerdown', schedule, true);
+    window.removeEventListener('popstate', schedule);
+    window.removeEventListener('hashchange', schedule);
+  };
+}
+
+/**
+ * Finds the visible Paseo `[data-testid="agent-chat-scroll"]` belonging to the active agent pane.
+ * Prefers climbing from `agentAnchorElement` (that agent's own composer pill) so split-pane workspaces always target
+ * the exact active agent's chat, then falls back to climbing from `panelElement`.
+ */
+export function findChatScrollContainer(
+  panelElement: HTMLElement | null,
+  agentAnchorElement?: unknown,
+): HTMLElement | null {
   if (typeof document === 'undefined' || typeof NodeFilter === 'undefined') return null;
+
+  if (isDomElement(agentAnchorElement)) {
+    const exact = findAgentPane(agentAnchorElement);
+    if (exact) return exact.chat;
+  }
 
   const pickClosest = (chats: HTMLElement[]): HTMLElement | null => {
     if (chats.length === 0) return null;
@@ -588,14 +696,15 @@ async function requestOlderPage(input: {
  */
 export async function jumpToTurnInChat(input: {
   panelElement: HTMLElement | null;
+  agentAnchorElement?: unknown;
   anchors: readonly TurnAnchor[];
   turnRatio: number;
   signal: AbortSignal;
 }): Promise<TurnJumpOutcome> {
-  const { panelElement, anchors, turnRatio, signal } = input;
+  const { panelElement, agentAnchorElement, anchors, turnRatio, signal } = input;
   if (signal.aborted) return { status: 'aborted' };
 
-  const chat = findChatScrollContainer(panelElement);
+  const chat = findChatScrollContainer(panelElement, agentAnchorElement);
   if (!chat) return { status: 'not_found', reason: 'no_chat' };
   if (anchors.length === 0) return { status: 'not_found', reason: 'no_record' };
 

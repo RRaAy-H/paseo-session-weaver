@@ -24,7 +24,8 @@ function RecordOrSession({ params }: Pick<PluginScreenProps, 'params'>) {
  * Every screen receives `useBase` and can open the Steward pane (`useOpenSteward`).
  */
 export function registerBaseScreens(
-  client: Pick<PluginClientContext, 'addScreen' | 'addCommandCenterItem' | 'openScreen' | 'openSettings' | 'addAgentPanel' | 'addComposerPill' | 'openPanel' | 'paseo'>,
+  client: Pick<PluginClientContext, 'addScreen' | 'addCommandCenterItem' | 'openScreen' | 'openSettings' | 'addWorkspacePanel' | 'addComposerPill' | 'openPanel' | 'paseo'> &
+    Partial<Pick<PluginClientContext, 'composers'>>,
 ): PluginCleanup[] {
   const screen = (id: string, title: string, Content: ComponentType<Pick<PluginScreenProps, 'params'>>, defaultSteward?: string): PluginCleanup => client.addScreen({
     id, title, Component: (props) => {
