@@ -71,7 +71,7 @@ describe('settings screen metadata & helpers', () => {
     const formatted = formatOverviewBody('# task-manager\n\nHello.\n![img](assets/foo.png)\nSee [guide](README.md).\n');
     expect(formatted).not.toContain('# task-manager');
     expect(formatted).not.toContain('assets/foo.png');
-    expect(formatted).toContain('https://github.com/yiju-zhao/paseo-task-manager/blob/main/plugin/README.md');
+    expect(formatted).toContain('https://github.com/yiju-zhao/paseo-session-weaver/blob/main/plugin/README.md');
   });
 
   it('derives live status pills and tab alerts accurately from host, center, and map states', () => {

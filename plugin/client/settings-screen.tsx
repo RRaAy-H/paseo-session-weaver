@@ -127,7 +127,7 @@ export function formatOverviewBody(raw: string): string {
   return raw
     .replace(/^# .*\n/, '')
     .replace(/^!\[.*?\]\(.*?\)\s*$/gm, '')
-    .replace('(README.md)', '(https://github.com/yiju-zhao/paseo-task-manager/blob/main/plugin/README.md)')
+    .replace('(README.md)', '(https://github.com/yiju-zhao/paseo-session-weaver/blob/main/plugin/README.md)')
     .trim();
 }
 

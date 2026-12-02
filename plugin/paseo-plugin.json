@@ -9,6 +9,16 @@
   "build": [
     [
       "npm",
+      "--prefix",
+      "..",
+      "ci",
+      "--omit=dev",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund"
+    ],
+    [
+      "npm",
       "ci",
       "--omit=dev",
       "--ignore-scripts",

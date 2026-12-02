@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createPaseoClient } from '@getpaseo/client';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
@@ -34,8 +35,17 @@ import { selectSource } from './sources.ts';
 import { upstreamReader } from './upstream.ts';
 import { RemoteWorkspaces, type UnknownFileCount } from './workspaces.ts';
 
-declare const PLUGIN_BUILD_DIRECTORY: string;
-declare const CHECKOUT_WEB_DIR: string;
+declare const PLUGIN_BUILD_DIRECTORY: string | undefined;
+declare const CHECKOUT_WEB_DIR: string | undefined;
+
+const pluginBuildDirectory = () =>
+  typeof PLUGIN_BUILD_DIRECTORY === 'string'
+    ? PLUGIN_BUILD_DIRECTORY
+    : resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const checkoutWebDir = () =>
+  typeof CHECKOUT_WEB_DIR === 'string'
+    ? CHECKOUT_WEB_DIR
+    : resolve(pluginBuildDirectory(), '..', 'dist', 'web');
 
 export default function contribute(server: Pick<PluginServerContext, 'registerSettings' | 'handle' | 'addHook'>) {
   const stored = server.registerSettings(settings);
@@ -50,7 +60,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       connectTimeoutMs: 3000, reconnect: { enabled: false } });
     try {
       await client.connect();
-      const entry = (await client.listPlugins()).find(p => p.path === PLUGIN_BUILD_DIRECTORY);
+      const entry = (await client.listPlugins()).find(p => p.path === pluginBuildDirectory());
       const identity = entry?.installation?.identity;
       return !!identity && identity.kind !== 'directory' && !!identity.registry?.id;
     } finally { await client.close(); }
@@ -99,7 +109,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     starting ??= (async () => {
       config = pluginConfig(cfg);
       center = await startCenter({
-        config, configDir: dirname(cfg.configPath), webDir: CHECKOUT_WEB_DIR, log, upstream,
+        config, configDir: dirname(cfg.configPath), webDir: checkoutWebDir(), log, upstream,
         plugin: { paseoHostSelection }, paseoRunner: analysis.run, claudeModels,
         afterBatch: enforceLimit, toolUsage: () => storage?.status(),
         openDatabase: path => openPluginDatabase(cfg, path, fresh),

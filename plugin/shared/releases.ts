@@ -1,7 +1,7 @@
 import { defineRpc } from '@getpaseo/plugin';
 import { z } from 'zod';
 
-export const repository = 'https://github.com/yiju-zhao/paseo-task-manager';
+export const repository = 'https://github.com/yiju-zhao/paseo-session-weaver';
 export const latestRelease = defineRpc({
   name: 'releases.latest',
   input: z.object({}),

@@ -5,7 +5,7 @@ import pkg from '../package.json' with { type: 'json' };
 const metadata = z.object({ tag_name: z.string().min(1), published_at: z.string(), body: z.string().nullable() });
 
 export async function readLatestRelease(fetcher = fetch) {
-  const response = await fetcher('https://api.github.com/repos/yiju-zhao/paseo-task-manager/releases/latest', {
+  const response = await fetcher('https://api.github.com/repos/yiju-zhao/paseo-session-weaver/releases/latest', {
     headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'task-manager/' + pkg.version },
     signal: AbortSignal.timeout(8000),
   });
