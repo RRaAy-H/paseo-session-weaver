@@ -2,26 +2,33 @@ import { useRpc } from '@getpaseo/plugin/client';
 import { ExternalLink, Markdown } from '@getpaseo/plugin/client/ui';
 import type { PluginTheme } from '@getpaseo/plugin';
 import { useQuery } from '@tanstack/react-query';
-import { Text, View } from 'react-native';
+import { ScrollView, Text, View } from 'react-native';
 import { SettingsAction, SettingsSection, useSettingsLook } from './settings-look.tsx';
 import notes from '../CHANGELOG.md';
 import pkg from '../package.json' with { type: 'json' };
 import { latestRelease, repository } from '../shared/releases.ts';
+
+/** Bounded scroll height so a growing changelog never stretches the Version settings section taller. */
+export const RELEASE_NOTES_MAX_HEIGHT = {
+  desktop: 340,
+  compact: 280,
+} as const;
 
 const comparisons = {
   newer: 'Update available', same: 'Installed version matches', older: 'Installed version is ahead', unknown: 'Published release',
 };
 
 export function ReleaseNotes({ colors }: { colors: PluginTheme['colors'] }) {
-  const { font } = useSettingsLook();
+  const { compact, font } = useSettingsLook();
   const read = useRpc(latestRelease);
   const check = useQuery({ queryKey: ['task-manager-published-release', pkg.version], queryFn: () => read({}),
     enabled: false, retry: false, staleTime: Infinity });
   const release = check.data;
+  const maxHeight = compact ? RELEASE_NOTES_MAX_HEIGHT.compact : RELEASE_NOTES_MAX_HEIGHT.desktop;
   return <SettingsSection title="Release notes">
     <SettingsAction label={'Installed build · v' + pkg.version} actionLabel={check.isFetching ? 'Checking…' : 'Check for updates'}
       disabled={check.isFetching} onPress={() => void check.refetch()} />
-    <View style={{ gap: 8, padding: 16 }}>
+    {(check.isError || check.isSuccess) && <View style={{ gap: 6, paddingHorizontal: 16, paddingVertical: 12, borderTopWidth: 1, borderTopColor: colors.border }}>
       {check.isError && <Text style={{ ...font(-1), color: colors.statusWarning }}>Could not check published releases. Try again.</Text>}
       {check.isSuccess && (release ? <View style={{ gap: 4 }}>
         <Text style={{ color: release.comparison === 'newer' ? colors.accent : colors.foreground, fontWeight: '600' }}>
@@ -32,7 +39,10 @@ export function ReleaseNotes({ colors }: { colors: PluginTheme['colors'] }) {
         <ExternalLink href={repository + '/releases/tag/' + encodeURIComponent(release.tag)}>View published release</ExternalLink>
       </View> : <Text style={{ ...font(-1), color: colors.foregroundMuted }}>No public release found for this repository.</Text>)}
       {check.isSuccess && <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>Checked {new Date(check.dataUpdatedAt).toLocaleString()}</Text>}
+    </View>}
+    <ScrollView nestedScrollEnabled style={{ maxHeight, borderTopWidth: 1, borderTopColor: colors.border }}
+      contentContainerStyle={{ padding: 16 }}>
       <Markdown>{notes}</Markdown>
-    </View>
+    </ScrollView>
   </SettingsSection>;
 }

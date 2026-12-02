@@ -38,6 +38,6 @@ await build({ entryPoints: ['server/plugin.ts'], bundle: true, format: 'esm', pl
   outfile: 'server/bundle.mjs' });
 // Source archives can be built without a Git checkout.
 const revision = spawnSync('git', ['describe', '--always', '--dirty', '--abbrev=10', '--exclude', '*'], { encoding: 'utf8' });
-await build({ loader: { '.jpg': 'dataurl', '.md': 'text' }, define: { TASK_MANAGER_REVISION: JSON.stringify(revision.status === 0 ? revision.stdout.trim() : null) },
+await build({ loader: { '.jpg': 'dataurl', '.png': 'dataurl', '.md': 'text' }, define: { TASK_MANAGER_REVISION: JSON.stringify(revision.status === 0 ? revision.stdout.trim() : null) },
   entryPoints: ['client/plugin.tsx'], bundle: true, format: 'esm', platform: 'browser', jsx: 'automatic',
   external: [...external, 'react', 'react/jsx-runtime', 'react-native', '@tanstack/react-query'], outfile: 'client/bundle.mjs' });

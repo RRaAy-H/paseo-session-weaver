@@ -1,13 +1,15 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { findSvgIconProblem } from '@getpaseo/plugin';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-native', () => ({ Platform: { OS: 'web' }, Pressable: 'Pressable', ScrollView: 'ScrollView', Switch: 'Switch', Text: 'Text', TextInput: 'TextInput', View: 'View' }));
+vi.mock('react-native', () => ({ Image: 'Image', Platform: { OS: 'web' }, Pressable: 'Pressable', ScrollView: 'ScrollView', Switch: 'Switch', Text: 'Text', TextInput: 'TextInput', View: 'View' }));
 vi.mock('@getpaseo/plugin/client', () => ({ useHosts: vi.fn(), usePaseo: vi.fn(), useRpc: vi.fn(), useSettings: vi.fn(), useSubscription: vi.fn() }));
 vi.mock('@getpaseo/plugin/client/ui', () => ({ ExternalLink: 'ExternalLink', Icon: 'Icon', Markdown: 'Markdown', SettingsRow: 'SettingsRow' }));
 vi.mock('../OVERVIEW.md', () => ({ default: '# task-manager\n\nBody text. See [setup guide](README.md).\n![old](assets/x.png)\n' }));
 vi.mock('../CHANGELOG.md', () => ({ default: '# Changelog\n' }));
+vi.mock('../assets/icon-64.png', () => ({ default: 'data:image/png;base64,AA==' }));
 
 type SettingsTabName = 'Sources' | 'Projects' | 'Models' | 'System' | 'Version';
 type SettingsTone = 'muted' | 'accent' | 'success' | 'warning' | 'danger';
@@ -27,8 +29,12 @@ type SettingsScreenExports = {
 
 // Keep react-native and *.md client imports out of server tsconfig while still exercising the live client module in Vitest.
 const settingsScreenPath = ['..', 'client', 'settings-screen.tsx'].join('/');
+const brandPath = ['..', 'client', 'brand.ts'].join('/');
+const releaseNotesPath = ['..', 'client', 'release-notes.tsx'].join('/');
 const { CORE_FEATURES, SECTION_MIN_HEIGHTS, deriveSettingsStatus, formatOverviewBody, resolveSettingsTab, SETTINGS_TABS } =
   (await import(/* @vite-ignore */ settingsScreenPath)) as SettingsScreenExports;
+const { SESSION_WEAVER_ICON } = (await import(/* @vite-ignore */ brandPath)) as { SESSION_WEAVER_ICON: { svg: string } };
+const { RELEASE_NOTES_MAX_HEIGHT } = (await import(/* @vite-ignore */ releaseNotesPath)) as { RELEASE_NOTES_MAX_HEIGHT: { desktop: number; compact: number } };
 
 const PLUGIN_DIR = resolve(import.meta.dirname, '..');
 const readPluginFile = (relativePath: string) => readFileSync(resolve(PLUGIN_DIR, relativePath), 'utf8');
@@ -54,6 +60,11 @@ describe('settings screen metadata & helpers', () => {
     }
     expect(SECTION_MIN_HEIGHTS.showcaseWide).toBeGreaterThanOrEqual(300);
     expect(SECTION_MIN_HEIGHTS.tabPanelDesktop).toBeGreaterThanOrEqual(400);
+    expect(RELEASE_NOTES_MAX_HEIGHT.desktop).toBeGreaterThan(200);
+    expect(RELEASE_NOTES_MAX_HEIGHT.desktop).toBeLessThan(SECTION_MIN_HEIGHTS.tabPanelDesktop);
+    expect(RELEASE_NOTES_MAX_HEIGHT.compact).toBeGreaterThan(180);
+    expect(findSvgIconProblem(SESSION_WEAVER_ICON.svg)).toBeNull();
+    expect(existsSync(resolve(PLUGIN_DIR, 'assets/icon-64.png'))).toBe(true);
   });
 
   it('formats overview markdown by removing top heading, images, and expanding README links', () => {
@@ -150,6 +161,8 @@ describe('OVERVIEW.md, manifest, and React Native compatibility', () => {
 
   it('keeps all edited settings files React Native compatible and free of stale previews or private names', () => {
     const files = [
+      'client/brand.ts',
+      'client/release-notes.tsx',
       'client/settings-screen.tsx',
       'client/settings-look.tsx',
       'client/settings-controls.tsx',
@@ -164,5 +177,7 @@ describe('OVERVIEW.md, manifest, and React Native compatibility', () => {
       expect(content).not.toMatch(/assets\/previews\/(?:board|inbox|steward)\.jpg/);
       expect(content).not.toMatch(/\b(?:OneSent|OneHome)\b/);
     }
+    const releaseNotesSource = readPluginFile('client/release-notes.tsx');
+    expect(releaseNotesSource).toContain('<ScrollView nestedScrollEnabled');
   });
 });

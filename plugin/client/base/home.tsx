@@ -2,11 +2,12 @@ import type { RpcOutput } from '@getpaseo/plugin';
 import type { PluginSidebarItemProps } from '@getpaseo/plugin/client';
 import { SidebarRow } from '@getpaseo/plugin/client/ui';
 import { useDeferredValue, useState, type ReactElement, type ReactNode } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { Image, Pressable, Text, TextInput, View } from 'react-native';
 
 import { TEMPLATE_IDS, TEMPLATES, type TemplateId } from '../../../src/domain/modules/templates.ts';
 import { PRIORITIES, type Priority } from '../../../src/shared/vocab.ts';
 import { baseAreas, baseHome, baseSearch } from '../../shared/base.ts';
+import { SESSION_WEAVER_ICON, SESSION_WEAVER_MARK_URI } from '../brand.ts';
 import { useOpenSteward } from '../steward.tsx';
 
 import { projectRoute, recordRoute, SCREENS } from './address.ts';
@@ -41,7 +42,7 @@ export function HomeSidebarRow({ openScreen, currentScreen, theme }: PluginSideb
   const home = useBaseQuery(baseHome, { language: LANGUAGE });
   const lines = home.data && 'value' in home.data ? home.data.value.lines : [];
   const waiting = lines.filter((line) => line.tier === 'focus').reduce((sum, line) => sum + waitingOf(line), 0);
-  return <SidebarRow label="Session Weaver" icon="ListTodo" active={!!currentScreen} onPress={() => openScreen({ screenId: SCREENS.home })}
+  return <SidebarRow label="Session Weaver" icon={SESSION_WEAVER_ICON} active={!!currentScreen} onPress={() => openScreen({ screenId: SCREENS.home })}
     trailing={waiting > 0 ? <Text style={{ color: theme.colors.foregroundMuted }}>{waiting}</Text> : undefined} />;
 }
 
@@ -72,12 +73,16 @@ function Bar({ home, query, onQuery, onCreate }: { home: Home | undefined; query
   const steward = <Button label="Ask Steward" kind="primary" onPress={() => openSteward()} />;
   const create = <Button label={isNarrow ? '+ New' : '+ New project'} accessibilityLabel="New project" onPress={onCreate} />;
   const settings = <Button label="Settings" kind="line" onPress={() => openSettings('collection')} />;
+  const brand = <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+    <Image accessibilityLabel="Session Weaver" source={{ uri: SESSION_WEAVER_MARK_URI }} style={{ width: 26, height: 26, borderRadius: 6 }} />
+    <Txt size="title" isBold>Session Weaver</Txt>
+  </View>;
   if (isNarrow) return <>
-    <Txt size="title" isBold>Session Weaver</Txt><Spacer />{steward}{create}
+    {brand}<Spacer />{steward}{create}
     <View style={{ flexBasis: '100%' }}>{status}</View>
     {search}{review}{settings}
   </>;
-  return <><View><Txt size="title" isBold>Session Weaver</Txt>{status}</View><Spacer />{search}{review}{steward}{create}{settings}</>;
+  return <><View style={{ gap: 2 }}>{brand}{status}</View><Spacer />{search}{review}{steward}{create}{settings}</>;
 }
 
 function NewProject({ onClose }: { onClose(): void }): ReactElement {

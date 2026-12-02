@@ -1,4 +1,5 @@
 import type { PluginClientContext } from '@getpaseo/plugin/client';
+import { SESSION_WEAVER_ICON } from './brand.ts';
 import { SettingsScreen } from './settings-screen.tsx';
 import { stewardTimeline } from './steward-timeline.tsx';
 import { BoardSurface } from './board-ui.tsx';
@@ -13,11 +14,11 @@ export default function contribute(client: PluginClientContext) {
   const registrations = [
     ...stewardTimeline(client),
     ...registerBaseScreens(client),
-    client.addSettingsScreen({ id: 'collection', title: 'Session Weaver', icon: 'ListTodo', Component: props =>
+    client.addSettingsScreen({ id: 'collection', title: 'Session Weaver', icon: SESSION_WEAVER_ICON, Component: props =>
       <SettingsScreen {...props} embedded /> }),
     client.addSidebarHeaderItem({ id: 'board', title: 'Session Weaver', Component: props =>
       <BaseSurface surface={{ ...props, ...links }}><HomeSidebarRow {...props} /></BaseSurface> }),
-    client.addWorkspacePanel({ id: 'project-brief', title: 'Project Brief', icon: 'ListTodo', Component: props => {
+    client.addWorkspacePanel({ id: 'project-brief', title: 'Project Brief', icon: SESSION_WEAVER_ICON, Component: props => {
       const surface = { ...props, ...links };
       return <BaseSurface surface={surface}><BoardSurface surface={surface}><StewardThreads>
         <StewardHost active openSource={client.openScreen}><WorkspacePanel {...props} /></StewardHost>
