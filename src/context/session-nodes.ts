@@ -600,14 +600,56 @@ function selectChapterNodes(
   return kept.length <= MAX_CHAPTER_NODES ? kept : kept.slice(-MAX_CHAPTER_NODES);
 }
 
+const GOAL_CMD_RE = /^\s*\/goal(?:\s+([\s\S]*))?$/i;
+const GOAL_STOP_RE = /^(?:off|stop|cancel|clear|end|done|reset)\b/i;
+
+/**
+ * Detects whether the user activated `/goal` in this session (returning the latest active goal statement, or `null`
+ * if `/goal` was never invoked or was later stopped). Matches only slash-command invocations at message start so
+ * casual mentions of `/goal` mid-sentence never false-positive.
+ */
+export function extractActiveGoalFromItems(
+  byTurn: Map<number, readonly ParsedItem[]>,
+  fallbackOverview?: string | null,
+): string | null {
+  const turns = [...byTurn.keys()].sort((a, b) => a - b);
+  let active: string | null = null;
+  for (const n of turns) {
+    for (const item of byTurn.get(n) ?? []) {
+      if (item.kind !== 'user' || item.refused) continue;
+      const match = item.text.match(GOAL_CMD_RE);
+      if (!match) continue;
+      const arg = (match[1] ?? '').trim();
+      if (arg !== '' && GOAL_STOP_RE.test(arg)) {
+        active = null;
+      } else if (arg !== '') {
+        active = summarizeMessage(arg, 160);
+      } else {
+        active = fallbackOverview?.trim() || 'Goal mode active';
+      }
+    }
+  }
+  return active;
+}
+
 /**
  * Extracts item-level 5-type roadmap nodes for every chapter in `map` (plus any live unmapped turns beyond
- * `as_of_turn` so ongoing turns are immediately jumpable in Paseo's chat window).
+ * `as_of_turn` so ongoing turns are immediately jumpable in Paseo's chat window), along with any active `/goal`.
  */
 export function extractSessionNodes(db: DatabaseSync, sessionKey: string, map: SessionMap): SessionRoadmapNode[] {
-  const byTurn = loadSessionItemsByTurn(db, sessionKey);
-  if (byTurn.size === 0) return [];
+  return extractSessionExtras(db, sessionKey, map).nodes;
+}
 
+/** Reads `context_turn_events` once to produce both the 5-type roadmap `nodes` and optional `active_goal`. */
+export function extractSessionExtras(
+  db: DatabaseSync,
+  sessionKey: string,
+  map: SessionMap,
+): { nodes: SessionRoadmapNode[]; active_goal: string | null } {
+  const byTurn = loadSessionItemsByTurn(db, sessionKey);
+  if (byTurn.size === 0) return { nodes: [], active_goal: null };
+
+  const active_goal = extractActiveGoalFromItems(byTurn, map.header?.goal.text ?? null);
   const result: SessionRoadmapNode[] = [];
   for (const chapter of map.chapters) {
     result.push(...selectChapterNodes(map.session, chapter, byTurn));
@@ -626,5 +668,5 @@ export function extractSessionNodes(db: DatabaseSync, sessionKey: string, map: S
     }
   }
 
-  return result;
+  return { nodes: result, active_goal };
 }

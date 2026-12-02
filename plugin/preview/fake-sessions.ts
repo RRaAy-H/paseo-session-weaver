@@ -147,6 +147,7 @@ export function sessionMapOf(session: Session) {
     } : null,
     chapters, as_of_turn: asOfTurn, turns, turns_behind: turns - asOfTurn,
     nodes,
+    active_goal: null,
   };
 }
 

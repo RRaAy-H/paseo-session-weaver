@@ -4,7 +4,7 @@ import { expect, test } from 'vitest';
 import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
 import { buildDirectAnchors, buildTurnAnchors, effectiveAnchorWeight, normalizeForMatch } from '../client/base/session-chat-jump.ts';
 import {
-  chapterSummary, followAgents, liveRoadmapChildren, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
+  chapterSummary, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
 import { baseMapQueue, baseSessionMap } from '../shared/base.ts';
@@ -237,4 +237,21 @@ test('chat jump anchors prioritise strong user prompts, strip Markdown/URLs, and
   );
   expect(toolOnly.some((a) => a.source === 'tool' && a.normalized.includes('npm test -- replay'))).toBe(true);
   expect(toolOnly[toolOnly.length - 1]?.source).toBe('summary');
+});
+
+test('groupByTurn builds Level-2 turn headers and railDotOpacity fades smoothly from newest to oldest', () => {
+  const groups = groupByTurn([
+    { key: 'n:8.1', kind: 'user', text: 'Optimize map and settings', turn: 8, address: 's:ab12#8.1', matchTexts: [] },
+    { key: 'n:8.11', kind: 'subagent', text: 'Subagents (2) · Map, Settings', turn: 8, address: 's:ab12#8.11', matchTexts: [] },
+    { key: 'n:8.118', kind: 'output', text: 'Done and reloaded', turn: 8, address: 's:ab12#8.118', matchTexts: [] },
+    { key: 'n:9.12', kind: 'output', text: 'Autonomous milestone output', turn: 9, address: 's:ab12#9.12', matchTexts: [] },
+  ]);
+  expect(groups.map((g) => [g.key, g.turn, g.title, g.items.length])).toEqual([
+    ['turn/8', 8, 'Optimize map and settings', 3],
+    ['turn/9', 9, 'Autonomous milestone output', 1],
+  ]);
+
+  expect([0, 1, 2, 3, 4].map((i) => railDotOpacity(i, 5))).toEqual([0.2, 0.41, 0.61, 0.82, 1]);
+  expect(railDotOpacity(0, 1)).toBe(1);
+  expect([railDotOpacity(0, 2), railDotOpacity(1, 2)]).toEqual([0.72, 1]);
 });

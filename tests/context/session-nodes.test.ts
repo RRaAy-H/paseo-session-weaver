@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { extractTurnNodes, needlesFromText, summarizeMessage } from '../../src/context/session-nodes.ts';
+import { extractActiveGoalFromItems, extractTurnNodes, needlesFromText, summarizeMessage } from '../../src/context/session-nodes.ts';
 
 describe('session-nodes item-level roadmap extractor', () => {
   it('extracts user prompts, final model output, high-signal tools, subagents, and questions while filtering exploratory noise', () => {
@@ -45,5 +45,24 @@ describe('session-nodes item-level roadmap extractor', () => {
 
     expect(summarizeMessage('Answers to your questions:\n选方案 A 推荐的')).toBe('选方案 A 推荐的');
     expect(needlesFromText('推送')).toEqual(['推送']);
+  });
+
+  it('detects active /goal slash commands only at message start and clears them when stopped', () => {
+    const item = (turn: number, text: string) => ({ turn, index: 1, kind: 'user', text, refused: false, tool: null });
+
+    // Casual mention of /goal mid-sentence does NOT activate Goal display.
+    expect(extractActiveGoalFromItems(new Map([[1, [item(1, '如果有 /goal 激活才显示')]]]), 'Session overview')).toBeNull();
+
+    // Real /goal invocation sets active_goal.
+    expect(extractActiveGoalFromItems(new Map([[1, [item(1, '/goal 继续推进不到目标不要停')]]]), 'Session overview')).toBe('继续推进不到目标不要停');
+
+    // Bare /goal falls back to overview text.
+    expect(extractActiveGoalFromItems(new Map([[1, [item(1, '/goal')]]]), 'Ship v2 cleanly')).toBe('Ship v2 cleanly');
+
+    // Stopping /goal clears it.
+    expect(extractActiveGoalFromItems(new Map([
+      [1, [item(1, '/goal Finish migration')]],
+      [2, [item(2, '/goal stop')]],
+    ]))).toBeNull();
   });
 });

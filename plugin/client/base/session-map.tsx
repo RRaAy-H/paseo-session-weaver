@@ -8,25 +8,26 @@ import { Platform, Pressable, View } from 'react-native';
 import { baseRecord, baseSessionMap } from '../../shared/base.ts';
 
 import { projectRoute, recordRoute } from './address.ts';
-import { BaseSurface, useBase, useBaseQuery, useNow } from './data.ts';
-import { ago } from './layout.ts';
+import { BaseSurface, useBase, useBaseQuery } from './data.ts';
 import { addressLabel } from './record-model.ts';
 import { Frame, ScrollTarget, Statement, type Chapter, type SessionMap } from './record.tsx';
 import { buildDirectAnchors, buildTurnAnchors, jumpToTurnInChat, type TurnAnchor } from './session-chat-jump.ts';
 import {
-  followAgents, liveRoadmapChildren, roadmapChildren, shortTurn, shortTurnSpan, turnOf, type RoadmapChild, type RoadmapChildKind,
+  followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, roadmapChildren, shortTurnSpan, turnOf,
+  type RoadmapChild, type RoadmapChildKind, type TurnGroup,
 } from './session-map-model.ts';
-import { Button, LinkButton, Loaded, SESSION_STATE_LABELS, SessionMark, SourceChip, SourceList, Spacer, ToneChip, Txt, type SessionState } from './ui.tsx';
+import { Button, LinkButton, Loaded, SourceChip, SourceList, Spacer, ToneChip, Txt } from './ui.tsx';
 
-// The Session map: a clean 2-level chronological roadmap beside the conversation.
-// Top shows only the session's state and Goal (no Now / Next clutter). Under it, a vertical timeline rail of
-// Level-1 chapters and concise, item-level Level-2 anchors (user prompt, model output, high-signal tool/error,
-// subagent delegation, clarifying question). Clicking any node scrolls the adjacent Paseo conversation window
-// straight to that exact item without leaving the session.
+// The Session map: a clean 3-level chronological roadmap beside the conversation.
+// Top starts directly with Overview (plus optional active `/goal` when invoked) followed by the Legend.
+// Below it sits the timeline rail:
+//   Level 1: Chapters along a recency-faded dot rail (no chevrons; history collapsed, only current expanded).
+//   Level 2: Turn headers inside each chapter (history collapsed, only current turn expanded).
+//   Level 3: Item-level anchors (prompt, output, tool, error, subagent, question) that jump directly in Paseo chat.
 
 const PANEL_ID = 'session-map';
 const PILL_ID = 'session-map';
-const HEADER_LABEL_WIDTH = 36;
+const HEADER_LABEL_WIDTH = 56;
 const LOCATING_BANNER_DELAY_MS = 250;
 const LOCATED_BADGE_MS = 1600;
 
@@ -90,11 +91,10 @@ export function registerSessionMap(
 
 /** The map of the session that runs in one agent, sitting right beside Paseo's conversation window. */
 function SessionMapPanel({ agentId, serverId }: { agentId: string; serverId: string }): ReactElement {
-  const { navigation } = useBase();
   const query = useBaseQuery(baseSessionMap, { agentId, serverId });
   const map = query.data && 'value' in query.data && query.data.value !== null ? query.data.value : undefined;
   return <SessionMapView map={map} query={query} inAgentPanel
-    onOpen={navigation && (() => navigation.openAgent({ agentId, serverId }))}
+    onOpen={undefined}
     emptyTitle="Not collected yet"
     emptyText="Task Manager has no record of this session. It appears here once its first turns are collected from this host." />;
 }
@@ -120,11 +120,17 @@ function SessionMapView({ map, query, inAgentPanel, onOpen, emptyTitle, emptyTex
 }): ReactElement {
   const panelRef = useRef<View>(null);
   const jump = useChatJump(map, panelRef, inAgentPanel);
+
+  const sessionNodes = map?.nodes ?? [];
+  const chapterGroups = map ? map.chapters.map((chapter) => ({ chapter, children: roadmapChildren(chapter, sessionNodes) })) : [];
+  const liveChildren = liveRoadmapChildren(sessionNodes);
+  const allShown: RoadmapChild[] = [...chapterGroups.flatMap((g) => g.children), ...liveChildren];
+
   return <View ref={panelRef} collapsable={false} style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-    <Frame scrollTopOnPhone top={<Top map={map} onOpen={onOpen} />}>
+    <Frame scrollTopOnPhone top={<Top map={map} inAgentPanel={inAgentPanel} onOpen={onOpen} legendItems={allShown} />}>
       <Loaded query={query}>{(value) => value === null
         ? <Empty title={emptyTitle} text={emptyText} />
-        : <Roadmap key={value.session} map={value} jump={jump} />}</Loaded>
+        : <Roadmap key={value.session} map={value} chapterGroups={chapterGroups} liveChildren={liveChildren} jump={jump} />}</Loaded>
     </Frame>
     <JumpBanner jump={jump} />
   </View>;
@@ -260,39 +266,45 @@ function useChatJump(map: SessionMap | undefined, panelRef: RefObject<View | nul
   };
 }
 
-function Top({ map, onOpen }: { map: SessionMap | undefined; onOpen: (() => void) | undefined }): ReactElement {
-  return <View style={{ paddingVertical: 10, gap: 7 }}>
-    {/* Paseo's tab already says "Session map"; the session's title is what a phone, where the map covers the conversation, would lose. */}
-    <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+/**
+ * Top bar: inside Paseo's agent panel, starts directly with Overview (plus optional active `/goal`) and the Legend
+ * directly above the timeline — stripping away redundant title/status/project metadata already shown in Paseo.
+ */
+function Top({ map, inAgentPanel, onOpen, legendItems }: {
+  map: SessionMap | undefined;
+  inAgentPanel: boolean;
+  onOpen: (() => void) | undefined;
+  legendItems: readonly RoadmapChild[];
+}): ReactElement {
+  const { openScreen } = useBase();
+  const hasStandaloneHeader = !inAgentPanel;
+  const hasOverview = Boolean(map?.header);
+  const activeGoal = map?.active_goal ?? null;
+  const legend = <RoadmapLegend items={legendItems} />;
+
+  if (!hasStandaloneHeader && !hasOverview && !activeGoal && legendItems.length === 0) {
+    return <View />;
+  }
+
+  return <View style={{ paddingVertical: 10, gap: 8 }}>
+    {hasStandaloneHeader && <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
       <Txt isBold lines={1} style={{ flexShrink: 1 }}>{map?.title ?? 'Session map'}</Txt>
-      {map && map.chapters.length > 0 && <Txt size="small" tone="muted" style={{ flexShrink: 0 }}>{map.chapters.length} {map.chapters.length === 1 ? 'chapter' : 'chapters'}</Txt>}
+      {map && map.projects.length > 0 && <LinkButton label={map.projects[0]!.title} onPress={() => openScreen(projectRoute(map.projects[0]!.id))} />}
       <Spacer />
       {onOpen && <LinkButton label="Open in Paseo" onPress={onOpen} />}
-    </View>
-    {map && <StateLine map={map} />}
-    {map && map.turns_behind > 0 && map.chapters.length > 0 && <Txt size="small" tone="warning">
-      {map.turns_behind} {map.turns_behind === 1 ? 'turn' : 'turns'} behind: the map covers turns up to {map.as_of_turn} of {map.turns}.
-    </Txt>}
-    {map?.header && <HeaderLine label="Goal" statement={map.header.goal} />}
+    </View>}
+    {map?.header && <HeaderLine label="Overview" statement={map.header.goal} />}
+    {activeGoal && <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+      <View style={{ width: HEADER_LABEL_WIDTH, flexShrink: 0, flexDirection: 'row', alignItems: 'center' }}>
+        <ToneChip label="/goal" tone="accent" />
+      </View>
+      <Txt size="row" style={{ flex: 1, minWidth: 0 }}>{activeGoal}</Txt>
+    </View>}
+    {legend}
   </View>;
 }
 
-/** The session's state in Paseo's terms, why and since when, and the projects it belongs to. */
-function StateLine({ map }: { map: SessionMap }): ReactElement {
-  const { openScreen } = useBase();
-  const now = useNow();
-  const state = map.bucket === 'done' ? undefined : (map.bucket as SessionState);
-  const facts = [state ? SESSION_STATE_LABELS[state] : 'Done', map.bucket_reason, map.bucket_since && ago(map.bucket_since, now)].filter((fact) => fact !== null);
-  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 6, rowGap: 2 }}>
-    {state && <SessionMark state={state} />}
-    <Txt size="small" tone="muted">{facts.join(' · ')} ·</Txt>
-    {map.projects.length === 0
-      ? <Txt size="small" tone="muted">No project</Txt>
-      : map.projects.map((project) => <LinkButton key={project.id} label={project.title} onPress={() => openScreen(projectRoute(project.id))} />)}
-  </View>;
-}
-
-/** The session's goal statement, with expandable source links to its backing turns. */
+/** The session's Overview sentence, with expandable source links to its backing turns. */
 function HeaderLine({ label, statement }: { label: string; statement: SessionMap['chapters'][number]['asked'] }): ReactElement {
   const [isOpen, setOpen] = useState(false);
   return <View>
@@ -312,7 +324,7 @@ function Empty({ title, text, action }: { title: string; text: string; action?: 
   </View>;
 }
 
-/** Crisp role icon for each Level-2 item-level node: prompt, output, tool, error, subagent, question, or fallback dot. */
+/** Crisp role icon for each Level-3 item anchor: prompt, output, tool, error, subagent, question, or fallback dot. */
 function NodeMark({ kind, status }: { kind: RoadmapChildKind; status?: 'ok' | 'failed' }): ReactElement {
   const { colors } = useBase().theme;
   if (kind === 'summary') {
@@ -336,7 +348,7 @@ function NodeMark({ kind, status }: { kind: RoadmapChildKind; status?: 'ok' | 'f
   </View>;
 }
 
-/** Compact turn-range jump button on a Level-1 chapter row, kept as a sibling of the collapse control. */
+/** Compact turn-range jump button on a Level-1 chapter row, kept as a sibling of the chapter toggle. */
 function JumpLink({ label, accessibilityLabel, isActive, onPress }: {
   label: string; accessibilityLabel: string; isActive?: boolean; onPress(): void;
 }): ReactElement {
@@ -385,50 +397,93 @@ function JumpBanner({ jump }: { jump: JumpController }): ReactElement | null {
   </View>;
 }
 
-/** Strictly 2-level chronological roadmap: Level-1 chapters along a rail, each showing concise Level-2 item anchors. */
-function Roadmap({ map, jump }: { map: SessionMap; jump: JumpController }): ReactElement {
+/**
+ * 3-level chronological roadmap:
+ *   Level 1: Chapters along a recency-graded timeline rail (history collapsed, only current expanded by default).
+ *   Level 2: Turn headers inside each chapter (history collapsed, only current turn expanded by default).
+ *   Level 3: Item-level anchors that jump directly inside Paseo's conversation window.
+ */
+function Roadmap({ map, chapterGroups, liveChildren, jump }: {
+  map: SessionMap;
+  chapterGroups: ReadonlyArray<{ chapter: Chapter; children: readonly RoadmapChild[] }>;
+  liveChildren: readonly RoadmapChild[];
+  jump: JumpController;
+}): ReactElement {
   const { openSettings } = useBase();
-  const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
-  const sessionNodes = map.nodes ?? [];
-  const liveChildren = liveRoadmapChildren(sessionNodes);
+  const [expandedChapters, setExpandedChapters] = useState<Record<string, boolean>>({});
+  const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
 
-  if (map.chapters.length === 0 && liveChildren.length === 0) {
+  if (chapterGroups.length === 0 && liveChildren.length === 0) {
     return <Empty title="No map yet" text={`This session has ${map.turns} ${map.turns === 1 ? 'turn' : 'turns'}. Its map is written once they have been summarised; sessions from before maps existed are queued from settings.`}
       action={<Button label="Open settings" kind="line" onPress={() => openSettings('collection')} />} />;
   }
 
-  const chapterGroups = map.chapters.map((chapter) => ({ chapter, children: roadmapChildren(chapter, sessionNodes) }));
-  const allShown: RoadmapChild[] = [...chapterGroups.flatMap((g) => g.children), ...liveChildren];
-  const toggleChapter = (position: number): void => setCollapsed((prev) => ({ ...prev, [position]: !prev[position] }));
   const hasLiveSection = liveChildren.length > 0;
+  const totalTimelineNodes = chapterGroups.length + (hasLiveSection ? 1 : 0);
+  const currentChapterKey = hasLiveSection
+    ? 'live'
+    : `chapter/${chapterGroups[chapterGroups.length - 1]!.chapter.position}`;
+
+  // Default-open turn: only the very latest turn inside the current/latest Level-1 node.
+  const latestChildren = hasLiveSection
+    ? liveChildren
+    : chapterGroups[chapterGroups.length - 1]!.children;
+  const latestTurnGroups = groupByTurn(latestChildren);
+  const defaultOpenTurnKey = latestTurnGroups.length > 0
+    ? `${currentChapterKey}/${latestTurnGroups[latestTurnGroups.length - 1]!.key}`
+    : undefined;
+
+  const isChapterOpen = (key: string): boolean => expandedChapters[key] ?? (key === currentChapterKey);
+  const toggleChapter = (key: string): void => setExpandedChapters((prev) => ({ ...prev, [key]: !(prev[key] ?? (key === currentChapterKey)) }));
+
+  const isTurnOpen = (fullKey: string): boolean => expandedTurns[fullKey] ?? (fullKey === defaultOpenTurnKey);
+  const toggleTurn = (fullKey: string): void => setExpandedTurns((prev) => ({ ...prev, [fullKey]: !(prev[fullKey] ?? (fullKey === defaultOpenTurnKey)) }));
 
   return <View style={{ paddingTop: 12 }}>
     {chapterGroups.map(({ chapter, children }, index) => {
+      const chapterKey = `chapter/${chapter.position}`;
       const isLast = !hasLiveSection && index === chapterGroups.length - 1;
-      const node = <ChapterNode key={chapter.position} chapter={chapter} childrenNodes={children}
-        isFirst={index === 0} isLast={isLast}
-        isOpen={!collapsed[chapter.position]} onToggle={() => toggleChapter(chapter.position)}
+      const isCurrentNode = chapterKey === currentChapterKey;
+      const dotOpacity = railDotOpacity(index, totalTimelineNodes);
+      const node = <ChapterNode key={chapter.position} chapter={chapter} chapterKey={chapterKey}
+        turnGroups={groupByTurn(children)}
+        isFirst={index === 0} isLast={isLast} isCurrent={isCurrentNode} dotOpacity={dotOpacity}
+        isOpen={isChapterOpen(chapterKey)} onToggle={() => toggleChapter(chapterKey)}
+        isTurnOpen={isTurnOpen} onToggleTurn={toggleTurn}
         jump={jump} />;
       return isLast ? <ScrollTarget key={chapter.position}>{node}</ScrollTarget> : node;
     })}
     {hasLiveSection && <ScrollTarget>
-      <LiveChapterNode childrenNodes={liveChildren} isFirst={chapterGroups.length === 0} jump={jump} />
+      <LiveChapterNode turnGroups={groupByTurn(liveChildren)} isFirst={chapterGroups.length === 0}
+        isOpen={isChapterOpen('live')} onToggle={() => toggleChapter('live')}
+        isTurnOpen={isTurnOpen} onToggleTurn={toggleTurn}
+        jump={jump} />
     </ScrollTarget>}
-    <RoadmapLegend items={allShown} />
   </View>;
 }
 
-/** The vertical line and milestone dot beside a Level-1 chapter; the open chapter's dot is larger and accented. */
-function Rail({ isFirst, isLast, isCurrent }: { isFirst: boolean; isLast: boolean; isCurrent: boolean }): ReactElement {
+/**
+ * Vertical timeline rail beside a Level-1 node: current dot is accented at full opacity; historical dots use
+ * `colors.foreground` faded smoothly from near (darker/crisper) to far (lighter/softer) via `dotOpacity`.
+ */
+function Rail({ isFirst, isLast, isCurrent, dotOpacity }: {
+  isFirst: boolean; isLast: boolean; isCurrent: boolean; dotOpacity: number;
+}): ReactElement {
   const { colors } = useBase().theme;
+  const dotTop = isCurrent ? 9 : 6;
+  const dotCenter = isCurrent ? 14 : 10;
   return <View style={{ width: 14, flexShrink: 0 }}>
     <View style={{
-      position: 'absolute', left: isCurrent ? 5.5 : 6, width: isCurrent ? 2 : 1, top: isFirst ? 9 : 0, backgroundColor: isCurrent ? colors.accent : colors.border,
-      ...(isLast ? { height: isFirst ? 0 : 10 } : { bottom: 0 }),
+      position: 'absolute', left: isCurrent ? 5.5 : 6, width: isCurrent ? 2 : 1, top: isFirst ? dotCenter : 0,
+      backgroundColor: isCurrent ? colors.accent : colors.border,
+      ...(isLast ? { height: isFirst ? 0 : dotCenter } : { bottom: 0 }),
     }} />
+    {!isCurrent && <View style={{
+      position: 'absolute', left: 2.5, top: dotTop, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.surface0,
+    }} />}
     <View style={isCurrent
-      ? { position: 'absolute', left: 1, top: 5, width: 11, height: 11, borderRadius: 5.5, backgroundColor: colors.accent }
-      : { position: 'absolute', left: 2, top: 6, width: 9, height: 9, borderRadius: 4.5, backgroundColor: colors.foregroundMuted }} />
+      ? { position: 'absolute', left: 1.5, top: dotTop, width: 10, height: 10, borderRadius: 5, backgroundColor: colors.accent }
+      : { position: 'absolute', left: 2.5, top: dotTop, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.foreground, opacity: dotOpacity }} />
   </View>;
 }
 
@@ -441,14 +496,14 @@ function childRoleLabel(child: RoadmapChild): string {
   return 'summary';
 }
 
-/** One Level-2 roadmap item: role icon + concise summary + turn locator. Pressing scrolls Paseo chat directly to that item. */
+/** Level-3 item anchor inside an expanded turn: icon + concise summary + direct jump into Paseo chat. */
 function RoadmapItem({ child, jump }: { child: RoadmapChild; jump: JumpController }): ReactElement {
   const { colors } = useBase().theme;
   const [isHovered, setHovered] = useState(false);
   const isLocating = jump.locatingKey === child.key;
   const isLocated = jump.locatedKey === child.key;
   const role = childRoleLabel(child);
-  const suffix = isLocating ? ' …' : isLocated ? ' ✓' : ' ›';
+  const marker = isLocating ? '…' : isLocated ? '✓' : '›';
 
   return <Pressable accessibilityRole="button" accessibilityLabel={`Jump to ${role}: ${child.text}, turn ${child.turn}`}
     onPress={() => jump.jump({
@@ -462,57 +517,101 @@ function RoadmapItem({ child, jump }: { child: RoadmapChild; jump: JumpControlle
     onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
     style={({ pressed }) => ({
       flexDirection: 'row', alignItems: 'flex-start', gap: 7,
-      paddingVertical: 5, paddingHorizontal: 7, marginHorizontal: -4, borderRadius: 6,
+      paddingVertical: 4, paddingHorizontal: 6, marginHorizontal: -4, borderRadius: 6,
       backgroundColor: isHovered || isLocating || isLocated ? colors.surface2 : 'transparent',
       opacity: pressed ? 0.72 : 1,
     })}>
     <View style={{ marginTop: 3 }}><NodeMark kind={child.kind} status={child.status} /></View>
     <Txt size="row" lines={2} style={{ flex: 1, minWidth: 0 }}>{child.text}</Txt>
     <Txt size="small" tone={isHovered || isLocating || isLocated ? 'accent' : 'muted'} lines={1} style={{ flexShrink: 0, paddingTop: 1 }}>
-      {shortTurn(child.address)}{suffix}
+      {marker}
     </Txt>
   </Pressable>;
 }
 
-/** Level-1 chapter node on the roadmap rail with collapsible Level-2 item anchors directly underneath. */
-function ChapterNode({
-  chapter, childrenNodes, isFirst, isLast, isOpen, onToggle, jump,
-}: {
-  chapter: Chapter;
-  childrenNodes: readonly RoadmapChild[];
-  isFirst: boolean;
-  isLast: boolean;
+/** Level-2 turn header inside a chapter: expands on press to reveal that turn's Level-3 item anchors. */
+function TurnNode({ group, isOpen, onToggle, jump }: {
+  group: TurnGroup;
   isOpen: boolean;
   onToggle(): void;
   jump: JumpController;
 }): ReactElement {
   const { colors } = useBase().theme;
-  const isCurrent = !chapter.closed;
-  const chapterKey = `chapter/${chapter.position}`;
+  const [isHovered, setHovered] = useState(false);
+
+  return <View style={{ marginBottom: isOpen ? 3 : 1 }}>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }}
+      accessibilityLabel={`Turn ${group.turn}: ${group.title}`} onPress={onToggle}
+      onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+      style={({ pressed }) => ({
+        flexDirection: 'row', alignItems: 'center', gap: 6,
+        paddingVertical: 4, paddingHorizontal: 6, marginHorizontal: -6, borderRadius: 6,
+        backgroundColor: isHovered ? colors.surface2 : 'transparent',
+        opacity: pressed ? 0.75 : 1,
+      })}>
+      <Txt size="small" tone="muted" style={{ width: 9 }}>{isOpen ? '▾' : '▸'}</Txt>
+      <Txt size="small" tone={isOpen ? 'accent' : 'muted'} isBold={isOpen} style={{ flexShrink: 0 }}>t{group.turn}</Txt>
+      <Txt size="row" lines={1} isBold={isOpen} style={{ flex: 1, minWidth: 0 }}>{group.title}</Txt>
+      {!isOpen && <Txt size="small" tone="muted" style={{ flexShrink: 0 }}>{group.items.length}</Txt>}
+    </Pressable>
+
+    {isOpen && <View style={{
+      marginLeft: 4, marginTop: 2, paddingLeft: 11, borderLeftWidth: 1, borderLeftColor: colors.border, gap: 1,
+    }}>
+      {group.items.map((child) => <RoadmapItem key={child.key} child={child} jump={jump} />)}
+    </View>}
+  </View>;
+}
+
+/** Level-1 chapter node on the roadmap rail: no chevron arrow; title sits flush with rail and expands Level-2 turns underneath. */
+function ChapterNode({
+  chapter, chapterKey, turnGroups, isFirst, isLast, isCurrent, dotOpacity, isOpen, onToggle, isTurnOpen, onToggleTurn, jump,
+}: {
+  chapter: Chapter;
+  chapterKey: string;
+  turnGroups: readonly TurnGroup[];
+  isFirst: boolean;
+  isLast: boolean;
+  isCurrent: boolean;
+  dotOpacity: number;
+  isOpen: boolean;
+  onToggle(): void;
+  isTurnOpen(fullKey: string): boolean;
+  onToggleTurn(fullKey: string): void;
+  jump: JumpController;
+}): ReactElement {
+  const { colors } = useBase().theme;
+  const [isHovered, setHovered] = useState(false);
   const turnsLabel = shortTurnSpan(chapter.first_turn, chapter.last_turn);
   const isLocating = jump.locatingKey === chapterKey;
   const isLocated = jump.locatedKey === chapterKey;
   const chapterSuffix = isLocating ? ' …' : isLocated ? ' ✓' : ' ›';
-  const firstChild = childrenNodes[0];
+  const firstChild = turnGroups[0]?.items[0];
+  const hasChildren = turnGroups.length > 0;
 
   return <View style={{ flexDirection: 'row', columnGap: 10 }}>
-    <Rail isFirst={isFirst} isLast={isLast} isCurrent={isCurrent} />
-    <View style={[{ flex: 1, minWidth: 0, paddingBottom: isLast ? 4 : 12 }, isCurrent && {
+    <Rail isFirst={isFirst} isLast={isLast} isCurrent={isCurrent} dotOpacity={dotOpacity} />
+    <View style={[{ flex: 1, minWidth: 0, paddingBottom: isLast ? 4 : 11 }, isCurrent && {
       paddingTop: 8, paddingHorizontal: 10, paddingBottom: 8, marginTop: -3, marginBottom: 6,
       borderWidth: 1, borderColor: colors.accent, borderRadius: 8, backgroundColor: colors.surface1,
     }]}>
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
-        {childrenNodes.length > 0 ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }}
+        {hasChildren ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }}
           accessibilityLabel={`Chapter ${chapter.position}: ${chapter.title}`} onPress={onToggle}
-          style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
-          <Txt size="small" tone="muted" style={{ width: 10, paddingTop: 1 }}>{isOpen ? '▾' : '▸'}</Txt>
+          onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+          style={({ pressed }) => ({
+            flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6,
+            paddingVertical: 1, paddingHorizontal: 4, marginHorizontal: -4, borderRadius: 5,
+            backgroundColor: isHovered ? colors.surface2 : 'transparent',
+            opacity: pressed ? 0.75 : 1,
+          })}>
           <Txt size="row" tone="muted" style={{ flexShrink: 0 }}>{chapter.position}</Txt>
           <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0 }}>{chapter.title}</Txt>
-          {isCurrent && <ToneChip label="open" tone="accent" />}
+          {!chapter.closed && <ToneChip label="open" tone="accent" />}
         </Pressable> : <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
           <Txt size="row" tone="muted" style={{ flexShrink: 0 }}>{chapter.position}</Txt>
           <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0 }}>{chapter.title}</Txt>
-          {isCurrent && <ToneChip label="open" tone="accent" />}
+          {!chapter.closed && <ToneChip label="open" tone="accent" />}
         </View>}
         <JumpLink label={`${turnsLabel}${chapterSuffix}`}
           accessibilityLabel={`Jump to start of chapter ${chapter.position}`}
@@ -527,42 +626,56 @@ function ChapterNode({
           })} />
       </View>
 
-      {isOpen && childrenNodes.length > 0 && <View style={{
-        marginLeft: 4, marginTop: 4, paddingLeft: 11, borderLeftWidth: 1, borderLeftColor: colors.border, gap: 1,
+      {isOpen && hasChildren && <View style={{
+        marginLeft: 14, marginTop: 5, gap: 2,
       }}>
-        {childrenNodes.map((child) => <RoadmapItem key={child.key} child={child} jump={jump} />)}
+        {turnGroups.map((group) => {
+          const fullKey = `${chapterKey}/${group.key}`;
+          return <TurnNode key={fullKey} group={group} isOpen={isTurnOpen(fullKey)} onToggle={() => onToggleTurn(fullKey)} jump={jump} />;
+        })}
       </View>}
     </View>
   </View>;
 }
 
 /** Live unmapped turns arriving after the last closed chapter, immediately jumpable without waiting for summarisation. */
-function LiveChapterNode({ childrenNodes, isFirst, jump }: {
-  childrenNodes: readonly RoadmapChild[]; isFirst: boolean; jump: JumpController;
+function LiveChapterNode({ turnGroups, isFirst, isOpen, onToggle, isTurnOpen, onToggleTurn, jump }: {
+  turnGroups: readonly TurnGroup[];
+  isFirst: boolean;
+  isOpen: boolean;
+  onToggle(): void;
+  isTurnOpen(fullKey: string): boolean;
+  onToggleTurn(fullKey: string): void;
+  jump: JumpController;
 }): ReactElement {
   const { colors } = useBase().theme;
-  const firstTurn = childrenNodes[0]!.turn;
-  const lastTurn = childrenNodes[childrenNodes.length - 1]!.turn;
+  const firstTurn = turnGroups[0]!.turn;
+  const lastTurn = turnGroups[turnGroups.length - 1]!.turn;
   const span = firstTurn === lastTurn ? `t${firstTurn}` : `t${firstTurn}–${lastTurn}`;
   return <View style={{ flexDirection: 'row', columnGap: 10 }}>
-    <Rail isFirst={isFirst} isLast isCurrent />
+    <Rail isFirst={isFirst} isLast isCurrent dotOpacity={1} />
     <View style={{
       flex: 1, minWidth: 0, paddingTop: 8, paddingHorizontal: 10, paddingBottom: 8, marginTop: -3, marginBottom: 6,
       borderWidth: 1, borderColor: colors.accent, borderRadius: 8, backgroundColor: colors.surface1,
     }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }}
+        accessibilityLabel="Latest turns" onPress={onToggle}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <Txt size="row" isBold style={{ flex: 1, minWidth: 0 }}>Latest turns</Txt>
         <ToneChip label="live" tone="accent" />
         <Txt size="small" tone="muted">{span}</Txt>
-      </View>
-      <View style={{ marginLeft: 4, marginTop: 4, paddingLeft: 11, borderLeftWidth: 1, borderLeftColor: colors.border, gap: 1 }}>
-        {childrenNodes.map((child) => <RoadmapItem key={child.key} child={child} jump={jump} />)}
-      </View>
+      </Pressable>
+      {isOpen && <View style={{ marginLeft: 10, marginTop: 5, gap: 2 }}>
+        {turnGroups.map((group) => {
+          const fullKey = `live/${group.key}`;
+          return <TurnNode key={fullKey} group={group} isOpen={isTurnOpen(fullKey)} onToggle={() => onToggleTurn(fullKey)} jump={jump} />;
+        })}
+      </View>}
     </View>
   </View>;
 }
 
-/** Compact one-line legend at the bottom showing only the node kinds present in this session. */
+/** Compact one-line legend placed below Overview and above the timeline, showing only node kinds in this session. */
 function RoadmapLegend({ items }: { items: readonly RoadmapChild[] }): ReactElement | null {
   const present = new Set<LegendKey>();
   for (const item of items) {
@@ -574,10 +687,10 @@ function RoadmapLegend({ items }: { items: readonly RoadmapChild[] }): ReactElem
   }
   const active = LEGEND_ORDER.filter((key) => present.has(key));
   if (active.length === 0) return null;
-  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 4, marginTop: 10 }}>
+  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12, rowGap: 4 }}>
     {active.map((key) => {
       const meta = LEGEND_META[key];
-      return <View key={key} style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+      return <View key={key} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
         <NodeMark kind={meta.kind} status={meta.status} />
         <Txt size="label" tone="muted">{meta.label}</Txt>
       </View>;

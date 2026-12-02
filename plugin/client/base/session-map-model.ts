@@ -38,7 +38,7 @@ export type SessionNode = {
   match_texts: readonly string[];
 };
 
-/** One Level-2 child node under a chapter in the roadmap, jumping directly to its item/turn inside Paseo chat. */
+/** One Level-3 item anchor inside a Level-2 turn group, jumping directly to its item/turn inside Paseo chat. */
 export type RoadmapChild = {
   key: string;
   kind: RoadmapChildKind;
@@ -47,6 +47,14 @@ export type RoadmapChild = {
   turn: number;
   address: string;
   matchTexts: readonly string[];
+};
+
+/** One Level-2 turn header inside a Level-1 chapter, expanding to show that turn's Level-3 item anchors. */
+export type TurnGroup = {
+  key: string;
+  turn: number;
+  title: string;
+  items: RoadmapChild[];
 };
 
 /** A moment in the reader's time zone, as the mockups write it: `28 Nov 09:15`, with the year when it is not this one. */
@@ -159,6 +167,48 @@ export function roadmapChildren(chapter: MapChapter, sessionNodes: readonly Sess
 /** Live item-level nodes from recent turns that arrived after the last closed chapter (or before any chapter exists). */
 export function liveRoadmapChildren(sessionNodes: readonly SessionNode[] = []): RoadmapChild[] {
   return sessionNodes.filter((node) => node.chapter === null).map(toChild);
+}
+
+/**
+ * Groups a chapter's Level-3 item anchors into chronological Level-2 turn headers (`t<N>`).
+ * Each turn header takes the turn's user prompt when present, otherwise its primary output or first item.
+ */
+export function groupByTurn(children: readonly RoadmapChild[]): TurnGroup[] {
+  const byTurn = new Map<number, RoadmapChild[]>();
+  const order: number[] = [];
+  for (const child of children) {
+    let bucket = byTurn.get(child.turn);
+    if (!bucket) {
+      bucket = [];
+      byTurn.set(child.turn, bucket);
+      order.push(child.turn);
+    }
+    bucket.push(child);
+  }
+  return order.map((turn) => {
+    const items = byTurn.get(turn)!;
+    const lead = items.find((item) => item.kind === 'user')
+      ?? items.find((item) => item.kind === 'output')
+      ?? items[0]!;
+    return {
+      key: `turn/${turn}`,
+      turn,
+      title: lead.text,
+      items,
+    };
+  });
+}
+
+/**
+ * Computes timeline rail dot opacity by recency (newest = 1.0, fading smoothly from 0.82 for the most recent
+ * historical chapter down to 0.20 for the earliest chapter). Works naturally in both light and dark themes.
+ */
+export function railDotOpacity(index: number, total: number): number {
+  if (total <= 1 || index >= total - 1) return 1;
+  const historyCount = total - 1;
+  if (historyCount === 1) return 0.72;
+  const recency = Math.max(0, Math.min(1, index / (historyCount - 1)));
+  return Number((0.2 + 0.62 * recency).toFixed(2));
 }
 
 type Agent = { id: string; workspaceId?: string | null };

@@ -128,6 +128,7 @@ export const baseSessionMap = read('session-map', z.union([z.strictObject({ sess
   header: z.object({ goal: sourced, state: sourced, next: sourced.nullable() }).nullable(),
   chapters: chapter.array(), as_of_turn: z.int(), turns: z.int(), turns_behind: z.int(),
   nodes: roadmapNode.array().default([]),
+  active_goal: optionalText.default(null),
   projects: z.object({ id, title: text }).array(), agent: agent.nullable(),
 }).nullable());
 
