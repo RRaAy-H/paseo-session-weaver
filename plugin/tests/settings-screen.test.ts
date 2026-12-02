@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -116,15 +116,29 @@ describe('OVERVIEW.md, manifest, and React Native compatibility', () => {
     }
   });
 
-  it('keeps manifest metadata intact while reflecting current capabilities', () => {
+  it('keeps manifest metadata, icon, and gallery media intact while reflecting current capabilities', () => {
     const manifest = JSON.parse(readPluginFile('paseo-plugin.json')) as {
       id: string;
       name: string;
+      icon: string;
+      media: string[];
       requirements: { paseo: string };
       description: string;
     };
     expect(manifest.id).toBe('task-manager');
     expect(manifest.name).toBe('Session Weaver');
+    expect(manifest.icon).toBe('assets/icon.png');
+    expect(existsSync(resolve(PLUGIN_DIR, manifest.icon))).toBe(true);
+    expect(manifest.media[0]).toBe('assets/session-map.png');
+    expect(manifest.media).toEqual([
+      'assets/session-map.png',
+      'assets/home-areas.png',
+      'assets/project-page.png',
+      'assets/weekly-review.png',
+    ]);
+    for (const asset of manifest.media) {
+      expect(existsSync(resolve(PLUGIN_DIR, asset))).toBe(true);
+    }
     expect(manifest.requirements.paseo).toBe('>=0.17.0');
     expect(manifest.description).not.toMatch(/blockers|inbox/i);
     expect(manifest.description).toMatch(/project pages/i);

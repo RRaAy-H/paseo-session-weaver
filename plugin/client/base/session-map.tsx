@@ -19,7 +19,7 @@ import {
   observePillVisibility, subscribeActiveAgentDomEvents, type TurnAnchor,
 } from './session-chat-jump.ts';
 import {
-  createWorkspaceAgentTracker, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, roadmapChildren, shortTurnSpan, turnOf,
+  createWorkspaceAgentTracker, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, railTitleOpacity, roadmapChildren, shortTurnSpan, turnOf,
   type RoadmapChild, type RoadmapChildKind, type TurnGroup, type WorkspaceAgentTracker,
 } from './session-map-model.ts';
 import { Button, LinkButton, Loaded, SourceChip, SourceList, Spacer, ToneChip, Txt } from './ui.tsx';
@@ -613,9 +613,10 @@ function Roadmap({ map, chapterGroups, liveChildren, allShown, jump }: {
       const isLast = !hasLiveSection && index === chapterGroups.length - 1;
       const isCurrentNode = chapterKey === currentChapterKey;
       const dotOpacity = railDotOpacity(index, totalTimelineNodes);
+      const titleOpacity = railTitleOpacity(index, totalTimelineNodes);
       const node = <ChapterNode key={chapter.position} chapter={chapter} chapterKey={chapterKey}
         turnGroups={groupByTurn(children, turnHeaders)}
-        isFirst={index === 0} isLast={isLast} isCurrent={isCurrentNode} dotOpacity={dotOpacity}
+        isFirst={index === 0} isLast={isLast} isCurrent={isCurrentNode} dotOpacity={dotOpacity} titleOpacity={titleOpacity}
         isOpen={isChapterOpen(chapterKey)} onToggle={() => toggleChapter(chapterKey)}
         isTurnOpen={isTurnOpen} onToggleTurn={toggleTurn}
         jump={jump} />;
@@ -642,16 +643,16 @@ function Rail({ isFirst, isLast, isCurrent, dotOpacity }: {
   const dotCenter = isCurrent ? 14 : 10;
   return <View style={{ width: 14, flexShrink: 0 }}>
     <View style={{
-      position: 'absolute', left: isCurrent ? 5.5 : 6, width: isCurrent ? 2 : 1, top: isFirst ? dotCenter : 0,
+      position: 'absolute', left: 5.75, width: 2.5, top: isFirst ? dotCenter : 0,
       backgroundColor: isCurrent ? colors.accent : colors.border,
       ...(isLast ? { height: isFirst ? 0 : dotCenter } : { bottom: 0 }),
     }} />
     {!isCurrent && <View style={{
-      position: 'absolute', left: 2.5, top: dotTop, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.surface0,
+      position: 'absolute', left: 3, top: dotTop, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.surface0,
     }} />}
     <View style={isCurrent
-      ? { position: 'absolute', left: 1.5, top: dotTop, width: 10, height: 10, borderRadius: 5, backgroundColor: colors.accent }
-      : { position: 'absolute', left: 2.5, top: dotTop, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.foreground, opacity: dotOpacity }} />
+      ? { position: 'absolute', left: 2, top: dotTop, width: 10, height: 10, borderRadius: 5, backgroundColor: colors.accent }
+      : { position: 'absolute', left: 3, top: dotTop, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.foreground, opacity: dotOpacity }} />
   </View>;
 }
 
@@ -733,7 +734,7 @@ function TurnNode({ group, isOpen, onToggle, jump }: {
 
 /** Level-1 chapter node on the roadmap rail: no chevron arrow; title sits flush with rail and expands Level-2 turns underneath. */
 function ChapterNode({
-  chapter, chapterKey, turnGroups, isFirst, isLast, isCurrent, dotOpacity, isOpen, onToggle, isTurnOpen, onToggleTurn, jump,
+  chapter, chapterKey, turnGroups, isFirst, isLast, isCurrent, dotOpacity, titleOpacity, isOpen, onToggle, isTurnOpen, onToggleTurn, jump,
 }: {
   chapter: Chapter;
   chapterKey: string;
@@ -742,6 +743,7 @@ function ChapterNode({
   isLast: boolean;
   isCurrent: boolean;
   dotOpacity: number;
+  titleOpacity: number;
   isOpen: boolean;
   onToggle(): void;
   isTurnOpen(fullKey: string): boolean;
@@ -756,6 +758,8 @@ function ChapterNode({
   const chapterSuffix = isLocating ? ' …' : isLocated ? ' ✓' : ' ›';
   const firstChild = turnGroups[0]?.items[0];
   const hasChildren = turnGroups.length > 0;
+  const effectiveTitleOpacity = isCurrent ? 1 : (isOpen || isHovered) ? Math.max(titleOpacity, 0.92) : titleOpacity;
+  const positionOpacity = isCurrent ? 1 : Math.min(1, effectiveTitleOpacity + 0.12);
 
   return <View style={{ flexDirection: 'row', columnGap: 10 }}>
     <Rail isFirst={isFirst} isLast={isLast} isCurrent={isCurrent} dotOpacity={dotOpacity} />
@@ -773,12 +777,12 @@ function ChapterNode({
             backgroundColor: isHovered ? colors.surface2 : 'transparent',
             opacity: pressed ? 0.75 : 1,
           })}>
-          <Txt size="row" tone="muted" style={{ flexShrink: 0 }}>{chapter.position}</Txt>
-          <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0 }}>{chapter.title}</Txt>
+          <Txt size="row" tone="muted" style={{ flexShrink: 0, opacity: positionOpacity }}>{chapter.position}</Txt>
+          <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0, opacity: effectiveTitleOpacity }}>{chapter.title}</Txt>
           {!chapter.closed && <ToneChip label="open" tone="accent" />}
         </Pressable> : <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
-          <Txt size="row" tone="muted" style={{ flexShrink: 0 }}>{chapter.position}</Txt>
-          <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0 }}>{chapter.title}</Txt>
+          <Txt size="row" tone="muted" style={{ flexShrink: 0, opacity: positionOpacity }}>{chapter.position}</Txt>
+          <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0, opacity: effectiveTitleOpacity }}>{chapter.title}</Txt>
           {!chapter.closed && <ToneChip label="open" tone="accent" />}
         </View>}
         <JumpLink label={`${turnsLabel}${chapterSuffix}`}

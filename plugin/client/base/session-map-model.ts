@@ -226,6 +226,19 @@ export function railDotOpacity(index: number, total: number): number {
   return Number((0.2 + 0.62 * recency).toFixed(2));
 }
 
+/**
+ * Computes chapter title opacity by recency to mirror `railDotOpacity` in a readable grayscale curve:
+ * newest/current = 1.0, fading smoothly from 0.88 for the most recent historical chapter down to 0.38
+ * for the earliest historical chapter. Works naturally in both light and dark themes.
+ */
+export function railTitleOpacity(index: number, total: number): number {
+  if (total <= 1 || index >= total - 1) return 1;
+  const historyCount = total - 1;
+  if (historyCount === 1) return 0.78;
+  const recency = Math.max(0, Math.min(1, index / (historyCount - 1)));
+  return Number((0.38 + 0.5 * recency).toFixed(2));
+}
+
 type Agent = {
   id: string;
   workspaceId?: string | null;

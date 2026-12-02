@@ -4,7 +4,7 @@ import { expect, test } from 'vitest';
 import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
 import { buildDirectAnchors, buildTurnAnchors, effectiveAnchorWeight, normalizeForMatch } from '../client/base/session-chat-jump.ts';
 import {
-  chapterSummary, createWorkspaceAgentTracker, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
+  chapterSummary, createWorkspaceAgentTracker, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, railTitleOpacity, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
 import { baseMapQueue, baseSessionMap } from '../shared/base.ts';
@@ -258,6 +258,10 @@ test('groupByTurn prefers LLM turn headers with prompt fallback and railDotOpaci
   expect([0, 1, 2, 3, 4].map((i) => railDotOpacity(i, 5))).toEqual([0.2, 0.41, 0.61, 0.82, 1]);
   expect(railDotOpacity(0, 1)).toBe(1);
   expect([railDotOpacity(0, 2), railDotOpacity(1, 2)]).toEqual([0.72, 1]);
+
+  expect([0, 1, 2, 3, 4].map((i) => railTitleOpacity(i, 5))).toEqual([0.38, 0.55, 0.71, 0.88, 1]);
+  expect(railTitleOpacity(0, 1)).toBe(1);
+  expect([railTitleOpacity(0, 2), railTitleOpacity(1, 2)]).toEqual([0.78, 1]);
 });
 
 test('createWorkspaceAgentTracker follows active sessions per workspace and isolates workspaces cleanly', () => {
