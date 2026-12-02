@@ -14,6 +14,7 @@ type SettingsTone = 'muted' | 'accent' | 'success' | 'warning' | 'danger';
 type SettingsScreenExports = {
   SETTINGS_TABS: ReadonlyArray<{ name: SettingsTabName; icon: string; heading: string; hint: string }>;
   CORE_FEATURES: ReadonlyArray<{ id: string; icon: string; title: string; short: string; where: string; tab: SettingsTabName; tabCta: string; summary: string }>;
+  SECTION_MIN_HEIGHTS: { showcaseWide: number; tabPanelDesktop: number };
   resolveSettingsTab(requested?: string): SettingsTabName;
   formatOverviewBody(raw: string): string;
   deriveSettingsStatus(input: {
@@ -26,7 +27,7 @@ type SettingsScreenExports = {
 
 // Keep react-native and *.md client imports out of server tsconfig while still exercising the live client module in Vitest.
 const settingsScreenPath = ['..', 'client', 'settings-screen.tsx'].join('/');
-const { CORE_FEATURES, deriveSettingsStatus, formatOverviewBody, resolveSettingsTab, SETTINGS_TABS } =
+const { CORE_FEATURES, SECTION_MIN_HEIGHTS, deriveSettingsStatus, formatOverviewBody, resolveSettingsTab, SETTINGS_TABS } =
   (await import(/* @vite-ignore */ settingsScreenPath)) as SettingsScreenExports;
 
 const PLUGIN_DIR = resolve(import.meta.dirname, '..');
@@ -51,6 +52,8 @@ describe('settings screen metadata & helpers', () => {
       expect(feature.summary.length).toBeGreaterThan(20);
       expect(feature.where.length).toBeGreaterThan(0);
     }
+    expect(SECTION_MIN_HEIGHTS.showcaseWide).toBeGreaterThanOrEqual(300);
+    expect(SECTION_MIN_HEIGHTS.tabPanelDesktop).toBeGreaterThanOrEqual(400);
   });
 
   it('formats overview markdown by removing top heading, images, and expanding README links', () => {

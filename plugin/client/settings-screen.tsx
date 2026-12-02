@@ -2,7 +2,7 @@ import type { PluginTheme } from '@getpaseo/plugin';
 import { useRpc, useSettings, type PluginSurfaceProps } from '@getpaseo/plugin/client';
 import { Icon, Markdown, SettingsRow as HostRow } from '@getpaseo/plugin/client/ui';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 
 import manifest from '../paseo-plugin.json' with { type: 'json' };
@@ -103,6 +103,17 @@ export const CORE_FEATURES = [
 export type CoreFeatureId = (typeof CORE_FEATURES)[number]['id'];
 
 const TEMPLATE_NAMES = ['Build', 'Research', 'Decision', 'Pipeline', 'Operations', 'Recurring'] as const;
+
+/**
+ * Reserved section heights on desktop to prevent layout jump when switching inside a section:
+ * - `showcaseWide`: matches the tallest of the 4 feature previews so the guide card stays fixed-height across switches.
+ * - `tabPanelDesktop`: stabilizes shorter settings tabs (`Sources`, `Projects`, `System`) while letting tall tabs
+ *   (`Models`, `Version`) grow naturally inside Paseo's single outer scroll without nested scrollbars.
+ */
+export const SECTION_MIN_HEIGHTS = {
+  showcaseWide: 332,
+  tabPanelDesktop: 440,
+} as const;
 
 export function resolveSettingsTab(requested?: string): SettingsTab {
   if (!requested) return 'Sources';
@@ -372,7 +383,7 @@ function FeaturePreview({ id, colors, stacked }: { id: CoreFeatureId; colors: Co
   return <ReviewStewardPreview colors={colors} compact={stacked} />;
 }
 
-function SettingsIntro({ colors, compact, wide, stackedPreview, statusPill, onSelectTab }: {
+const SettingsIntro = memo(function SettingsIntro({ colors, compact, wide, stackedPreview, statusPill, onSelectTab }: {
   colors: Colors;
   compact: boolean;
   wide: boolean;
@@ -408,11 +419,12 @@ function SettingsIntro({ colors, compact, wide, stackedPreview, statusPill, onSe
       </Pressable>
     </View>
 
-    {/* Core capabilities showcase: all 4 pillars visible at a glance + native theme-aware preview */}
+    {/* Core capabilities showcase: all 4 pillars visible at a glance + fixed-height desktop stage to prevent layout jump */}
     {guideOpen && (
       <View style={{
         flexDirection: wide ? 'row' : 'column', overflow: 'hidden', borderRadius: 10,
         borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1,
+        minHeight: wide ? SECTION_MIN_HEIGHTS.showcaseWide : undefined,
       }}>
         {wide ? (
           <View accessibilityRole="tablist" accessibilityLabel="Session Weaver core features"
@@ -422,7 +434,7 @@ function SettingsIntro({ colors, compact, wide, stackedPreview, statusPill, onSe
               return <Pressable key={feature.id} accessibilityRole="tab" accessibilityLabel={feature.title}
                 accessibilityState={{ selected }} onPress={() => setSelectedId(feature.id)}
                 style={({ pressed }) => ({
-                  flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11, paddingRight: 14,
+                  flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11, paddingRight: 14,
                   paddingLeft: selected ? 11 : 14,
                   borderLeftWidth: selected ? 3 : 0, borderLeftColor: colors.accent,
                   borderTopWidth: index === 0 ? 0 : 1, borderTopColor: colors.border,
@@ -463,7 +475,7 @@ function SettingsIntro({ colors, compact, wide, stackedPreview, statusPill, onSe
         <View style={{
           flex: 1, minWidth: 0, backgroundColor: colors.surface0,
           borderLeftWidth: wide ? 1 : 0, borderColor: colors.border,
-          padding: compact ? 12 : 16, gap: 12, justifyContent: 'space-between',
+          padding: compact ? 12 : 16, gap: 12,
         }}>
           <View style={{ gap: 6 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
@@ -497,12 +509,14 @@ function SettingsIntro({ colors, compact, wide, stackedPreview, statusPill, onSe
             <Text style={{ ...font(-1), color: colors.foregroundMuted }}>{active.summary}</Text>
           </View>
 
-          {(wide || previewOpen) && <FeaturePreview id={active.id} colors={colors} stacked={stackedPreview} />}
+          {(wide || previewOpen) && <View style={wide ? { flex: 1, justifyContent: 'center' } : undefined}>
+            <FeaturePreview id={active.id} colors={colors} stacked={stackedPreview} />
+          </View>}
         </View>
       </View>
     )}
   </View>;
-}
+});
 
 function Columns({ wide, left, right }: { wide: boolean; left: ReactNode; right: ReactNode }) {
   return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 24 : 12 }}>
@@ -510,7 +524,7 @@ function Columns({ wide, left, right }: { wide: boolean; left: ReactNode; right:
   </View>;
 }
 
-function SettingsFooter({ colors, host, embedded }: { colors: Colors; host: PluginSurfaceProps['host']; embedded: boolean }) {
+const SettingsFooter = memo(function SettingsFooter({ colors, host, embedded }: { colors: Colors; host: PluginSurfaceProps['host']; embedded: boolean }) {
   const { font } = useSettingsLook();
   const { source, attached } = useCatalogDetails(embedded);
   const readCatalog = useRpc(catalogOverview);
@@ -536,76 +550,39 @@ function SettingsFooter({ colors, host, embedded }: { colors: Colors; host: Plug
       </SettingsSection>}
     </View>}
   </>;
-}
+});
 
-function OverviewSection({ colors }: { colors: Colors }) {
+/** Owns active tab state locally so switching settings tabs never re-renders sibling sections (`SettingsIntro` / `SettingsFooter`). */
+const SettingsTabsSection = memo(function SettingsTabsSection({
+  surfaceProps,
+  colors,
+  compact,
+  wide,
+  requestedTab,
+  tabAlerts,
+  selectTabRef,
+}: {
+  surfaceProps: PluginSurfaceProps & { params?: Record<string, string>; embedded?: boolean };
+  colors: Colors;
+  compact: boolean;
+  wide: boolean;
+  requestedTab?: string;
+  tabAlerts: Partial<Record<SettingsTab, SettingsTone>>;
+  selectTabRef: MutableRefObject<(tab: SettingsTab) => void>;
+}) {
   const { font } = useSettingsLook();
-  const [expanded, setExpanded] = useState(true);
-  return <View style={{ gap: 6 }}>
-    <Pressable accessibilityRole="button" accessibilityLabel="Overview" accessibilityState={{ expanded }}
-      onPress={() => setExpanded(!expanded)} style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 8, minHeight: 32 }}>
-      <Text style={{ ...font(-1), fontWeight: '600', color: colors.foregroundMuted }}>Overview &amp; Reference</Text>
-      <Icon name={expanded ? 'ChevronUp' : 'ChevronDown'} size={15} color={colors.foregroundMuted} />
-    </Pressable>
-    {expanded && <View style={{ padding: 16, backgroundColor: colors.surface1, borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
-      <Markdown>{overviewBody}</Markdown>
-    </View>}
-  </View>;
-}
-
-export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<string, string>; embedded?: boolean }) {
-  const { theme: { colors } } = props;
-  const [width, measure] = useState(0);
-  const [tab, select] = useState<SettingsTab>(() => resolveSettingsTab(props.params?.tab));
-  const compact = props.layout.compact;
-  const wide = !compact && width >= 960;
-  const showcaseWide = !compact && width >= 820;
-  const look = settingsLook(props.theme, compact);
-  const { font } = look;
-  const root = useRef<View>(null);
+  const [tab, select] = useState<SettingsTab>(() => resolveSettingsTab(requestedTab));
 
   useEffect(() => {
-    if (props.params?.tab) select(resolveSettingsTab(props.params.tab));
-  }, [props.params?.tab]);
-
-  // Share query keys with child panels so header status & tab badges add no duplicate requests.
-  const prefs = useSettings(settings);
-  const readCenter = useRpc(centerStatus);
-  const readOverview = useRpc(boardOverview);
-  const readQueue = useRpc(baseMapQueue);
-  const centerQuery = useQuery({ queryKey: ['task-manager-center-status', props.host.id], queryFn: () => readCenter({}), staleTime: 10_000, retry: false });
-  const overviewQuery = useQuery({ queryKey: ['task-board', props.host.id, 'overview', {}], queryFn: () => readOverview({}), staleTime: 10_000, retry: false });
-  const queueQuery = useQuery({ queryKey: ['task-manager-map-queue', props.host.id], queryFn: () => readQueue({}), staleTime: Infinity, retry: false });
-
-  const machines = overviewQuery.data && 'value' in overviewQuery.data ? overviewQuery.data.value.machines : undefined;
-  const stoppedMaps = queueQuery.data && 'value' in queueQuery.data ? queueQuery.data.value.stopped : undefined;
-  const { pill: statusPill, tabAlerts } = deriveSettingsStatus({
-    center: centerQuery.data,
-    selectedHostsCount: prefs.status === 'ready' ? prefs.values.selectedHosts.length : undefined,
-    machines,
-    stoppedMaps,
-  });
-
-  // The desktop gallery centres settings in a capped host column. Restore that
-  // column on exit so the wider layout applies only while this plugin is open.
+    selectTabRef.current = select;
+  }, [selectTabRef]);
   useEffect(() => {
-    if (!props.embedded || compact || Platform.OS !== 'web' || typeof getComputedStyle !== 'function') return;
-    let el = (root.current as unknown as HTMLElement | null)?.parentElement;
-    for (let i = 0; el && i < 12; i++, el = el.parentElement) {
-      const max = /^(\d+(?:\.\d+)?)px$/.exec(getComputedStyle(el).maxWidth);
-      if (!max) continue;
-      if (Number(max[1]) >= 1440) return;
-      const column = el, old = el.style.maxWidth;
-      column.style.maxWidth = '1440px';
-      return () => { if (column.style.maxWidth === '1440px') column.style.maxWidth = old; };
-    }
-  }, [props.embedded, compact]);
+    if (requestedTab) select(resolveSettingsTab(requestedTab));
+  }, [requestedTab]);
 
   const activeTab = SETTINGS_TABS.find(s => s.name === tab) ?? SETTINGS_TABS[0];
 
-  const content = <SettingsLook.Provider value={look}>
-    <SettingsIntro colors={colors} compact={compact} wide={showcaseWide} stackedPreview={compact || (width > 0 && width < 540)} statusPill={statusPill} onSelectTab={select} />
-
+  return <View style={{ gap: 20 }}>
     {/* Segmented tab bar + active tab title/intro, adapted from Better Paseo's settings pattern */}
     <View style={{ gap: 10, paddingHorizontal: compact ? 0 : 4 }}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
@@ -640,11 +617,86 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
       </View>
     </View>
 
-    {tab === 'Sources' && <Columns wide={wide} left={<HostSettings {...props} />} right={<SourceSettings hostId={props.host.id} />} />}
-    {tab === 'Projects' && <Columns wide={wide} left={<AreaSettings hostId={props.host.id} />} right={<SessionMapSettings hostId={props.host.id} />} />}
-    {tab === 'Models' && <ModelSettings wide={wide} />}
-    {tab === 'System' && <Columns wide={wide} left={<DatabaseSettings />} right={<StoragePreferences />} />}
-    {tab === 'Version' && <ReleaseNotes colors={colors} />}
+    <View style={{ minHeight: compact ? undefined : SECTION_MIN_HEIGHTS.tabPanelDesktop }}>
+      {tab === 'Sources' && <Columns wide={wide} left={<HostSettings {...surfaceProps} />} right={<SourceSettings hostId={surfaceProps.host.id} />} />}
+      {tab === 'Projects' && <Columns wide={wide} left={<AreaSettings hostId={surfaceProps.host.id} />} right={<SessionMapSettings hostId={surfaceProps.host.id} />} />}
+      {tab === 'Models' && <ModelSettings wide={wide} />}
+      {tab === 'System' && <Columns wide={wide} left={<DatabaseSettings />} right={<StoragePreferences />} />}
+      {tab === 'Version' && <ReleaseNotes colors={colors} />}
+    </View>
+  </View>;
+});
+
+function OverviewSection({ colors }: { colors: Colors }) {
+  const { font } = useSettingsLook();
+  const [expanded, setExpanded] = useState(true);
+  return <View style={{ gap: 6 }}>
+    <Pressable accessibilityRole="button" accessibilityLabel="Overview" accessibilityState={{ expanded }}
+      onPress={() => setExpanded(!expanded)} style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 8, minHeight: 32 }}>
+      <Text style={{ ...font(-1), fontWeight: '600', color: colors.foregroundMuted }}>Overview &amp; Reference</Text>
+      <Icon name={expanded ? 'ChevronUp' : 'ChevronDown'} size={15} color={colors.foregroundMuted} />
+    </Pressable>
+    {expanded && <View style={{ padding: 16, backgroundColor: colors.surface1, borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
+      <Markdown>{overviewBody}</Markdown>
+    </View>}
+  </View>;
+}
+
+export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<string, string>; embedded?: boolean }) {
+  const { theme: { colors } } = props;
+  const [width, measure] = useState(0);
+  const compact = props.layout.compact;
+  const wide = !compact && width >= 960;
+  const showcaseWide = !compact && width >= 820;
+  const stackedPreview = compact || (width > 0 && width < 540);
+  // Stabilize provider identity so internal section toggles never force unrelated subtrees to re-render.
+  const look = useMemo(() => settingsLook(props.theme, compact), [props.theme, compact]);
+  const root = useRef<View>(null);
+  const selectTabRef = useRef<(tab: SettingsTab) => void>(() => {});
+  const handleSelectTab = useCallback((next: SettingsTab) => {
+    selectTabRef.current(next);
+  }, []);
+
+  // Share query keys with child panels so header status & tab badges add no duplicate requests.
+  const prefs = useSettings(settings);
+  const readCenter = useRpc(centerStatus);
+  const readOverview = useRpc(boardOverview);
+  const readQueue = useRpc(baseMapQueue);
+  const centerQuery = useQuery({ queryKey: ['task-manager-center-status', props.host.id], queryFn: () => readCenter({}), staleTime: 10_000, retry: false });
+  const overviewQuery = useQuery({ queryKey: ['task-board', props.host.id, 'overview', {}], queryFn: () => readOverview({}), staleTime: 10_000, retry: false });
+  const queueQuery = useQuery({ queryKey: ['task-manager-map-queue', props.host.id], queryFn: () => readQueue({}), staleTime: Infinity, retry: false });
+
+  const machines = overviewQuery.data && 'value' in overviewQuery.data ? overviewQuery.data.value.machines : undefined;
+  const stoppedMaps = queueQuery.data && 'value' in queueQuery.data ? queueQuery.data.value.stopped : undefined;
+  const derived = deriveSettingsStatus({
+    center: centerQuery.data,
+    selectedHostsCount: prefs.status === 'ready' ? prefs.values.selectedHosts.length : undefined,
+    machines,
+    stoppedMaps,
+  });
+  const statusPill = useMemo(() => derived.pill, [derived.pill.label, derived.pill.tone]);
+  const alertsKey = SETTINGS_TABS.map(s => `${s.name}:${derived.tabAlerts[s.name] ?? ''}`).join('|');
+  const tabAlerts = useMemo(() => derived.tabAlerts, [alertsKey]);
+
+  // The desktop gallery centres settings in a capped host column. Restore that
+  // column on exit so the wider layout applies only while this plugin is open.
+  useEffect(() => {
+    if (!props.embedded || compact || Platform.OS !== 'web' || typeof getComputedStyle !== 'function') return;
+    let el = (root.current as unknown as HTMLElement | null)?.parentElement;
+    for (let i = 0; el && i < 12; i++, el = el.parentElement) {
+      const max = /^(\d+(?:\.\d+)?)px$/.exec(getComputedStyle(el).maxWidth);
+      if (!max) continue;
+      if (Number(max[1]) >= 1440) return;
+      const column = el, old = el.style.maxWidth;
+      column.style.maxWidth = '1440px';
+      return () => { if (column.style.maxWidth === '1440px') column.style.maxWidth = old; };
+    }
+  }, [props.embedded, compact]);
+
+  const content = <SettingsLook.Provider value={look}>
+    <SettingsIntro colors={colors} compact={compact} wide={showcaseWide} stackedPreview={stackedPreview} statusPill={statusPill} onSelectTab={handleSelectTab} />
+    <SettingsTabsSection surfaceProps={props} colors={colors} compact={compact} wide={wide}
+      requestedTab={props.params?.tab} tabAlerts={tabAlerts} selectTabRef={selectTabRef} />
     <SettingsFooter colors={colors} host={props.host} embedded={!!props.embedded} />
   </SettingsLook.Provider>;
 
