@@ -3,7 +3,7 @@ import type { ModuleId } from '../domain/modules/definition.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import type { SessionRow } from '../server/sessions-repo.ts';
 import { sessionEffectiveStatus } from '../server/sources-repo.ts';
-import { closeEndedChapters, MAP_MAX_FAILURES, pickSessionMap, runSessionMap } from './chapters.ts';
+import { closeEndedChapters, MAP_MAX_FAILURES, pickSessionMap, requestSessionMapNow, runSessionMap } from './chapters.ts';
 import { pickCurateBatch, runCurate } from './curate.ts';
 import { MIN_DIGEST_CHARS, nextWindow, runDigest, skipWindow } from './digest.ts';
 import type { DigestWindow } from './digest.ts';
@@ -122,6 +122,7 @@ export class Scheduler {
   private readonly decider: Decider;
   private readonly fillModules: boolean;
   private readonly summarizeTurns: boolean;
+  private readonly priorityMaps = new Set<string>();
   private readonly priorityTurnHeaders = new Set<string>();
 
   private inFlight: Promise<TickResult> | null = null;
@@ -232,6 +233,19 @@ export class Scheduler {
   /** Wake promptly after a committed structural edit; the existing one-call-at-a-time gate still applies. */
   requestProjectReview(): void {
     queueMicrotask(() => void this.tick());
+  }
+
+  /** Queues and prioritizes generating/updating a session's Overview + chapters when the user opens its Session Map. */
+  prioritizeSessionMap(sessionKey: string): void {
+    if (!requestSessionMapNow(this.db, this.deps.now(), sessionKey)) return;
+    if (!this.priorityMaps.has(sessionKey)) {
+      if (this.priorityMaps.size >= 20) {
+        const oldest = this.priorityMaps.values().next().value;
+        if (oldest !== undefined) this.priorityMaps.delete(oldest);
+      }
+      this.priorityMaps.add(sessionKey);
+    }
+    if (this.timer !== null) queueMicrotask(() => void this.tick());
   }
 
   /** Prioritizes generating missing/stale LLM turn headers for a session whose Session Map was just opened. */
@@ -368,12 +382,15 @@ export class Scheduler {
       if (question !== null) return this.triage(now, question);
     }
 
+    const priorityMap = this.pickPriorityMapSession();
+    if (priorityMap !== null) return this.sessionMap(now, priorityMap, true);
+
     const realtime = this.pickRealtime(now);
     if (realtime !== null) return this.digest(now, realtime);
 
     closeEndedChapters(this.db);
     const dueMap = pickSessionMap(this.db, false);
-    if (dueMap !== null) return this.sessionMap(now, dueMap);
+    if (dueMap !== null) return this.sessionMap(now, dueMap, false);
 
     const priorityTurns = this.pickPriorityTurnHeaderSession(now);
     if (priorityTurns !== null) return this.turnHeaders(now, priorityTurns, true);
@@ -415,15 +432,37 @@ export class Scheduler {
     return isPausing(result.kind) ? this.pause(now,result.kind) : 'skipped';
   }
 
-  private async sessionMap(now: number, key: string): Promise<TickResult> {
+  private pickPriorityMapSession(): string | null {
+    for (const key of [...this.priorityMaps]) {
+      const row = this.db
+        .prepare('SELECT due_since, failures FROM session_maps WHERE session_key=?')
+        .get(key) as { due_since: string | null; failures: number } | undefined;
+      if (!row || row.due_since === null || row.failures >= MAP_MAX_FAILURES) {
+        this.priorityMaps.delete(key);
+        continue;
+      }
+      return key;
+    }
+    return null;
+  }
+
+  private async sessionMap(now: number, key: string, isPriority = false): Promise<TickResult> {
     this.work = { kind: 'map', key };
     this.running = 'digest';
     const outcome = await runSessionMap(this.db, this.deps, this.runner, key, { model: this.modelsOf().digest });
     if (outcome.status === 'mapped') {
       this.backoffMs = BACKOFF_START_MS;
       this.recovered({ kind: 'digest', key });
+      if (isPriority) {
+        const stillDue = this.db.prepare('SELECT due_since FROM session_maps WHERE session_key=?').get(key) as { due_since: string | null } | undefined;
+        if (!stillDue?.due_since) this.priorityMaps.delete(key);
+        if (this.timer !== null && (stillDue?.due_since || this.priorityTurnHeaders.has(key))) {
+          queueMicrotask(() => void this.tick());
+        }
+      }
       return 'mapped';
     }
+    this.priorityMaps.delete(key);
     if (isPausing(outcome.kind)) return this.pause(now, outcome.kind);
     // The failure is counted on the session's map; after `MAP_MAX_FAILURES` it waits for the session's next digest,
     // which is also the success that makes this error stale.

@@ -12,6 +12,7 @@ import { listCatalog, manageModels, probeModel, type Probe } from './models.ts';
 import { modelRef, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
 import { catalogOverview, centerStatus, importProgress, storageState, settings, type Preferences } from '../shared/settings.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
+import { hasPendingTurnHeaders } from '../../src/understand/turn-headers.ts';
 import { registerBase } from './base.ts';
 import { registerBoardWrites } from './board-writes.ts';
 import { registerBoard } from './board.ts';
@@ -136,7 +137,13 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   registerBase(server, {
     ...reads,
     writer,
-    onSessionMapViewed: (sessionKey) => center?.scheduler?.prioritizeTurnHeaders?.(sessionKey),
+    onSessionMapViewed: (sessionKey) => {
+      if (!center?.scheduler) return;
+      center.scheduler.prioritizeSessionMap?.(sessionKey);
+      if (hasPendingTurnHeaders(center.db, sessionKey)) {
+        center.scheduler.prioritizeTurnHeaders?.(sessionKey);
+      }
+    },
   });
   const probes = new Map<ModelProvider, Probe>();
   server.handle(workerCheck, ({ provider, model, start }) => {

@@ -12,6 +12,7 @@ import {
   mapViolations,
   pickSessionMap,
   queueMapBackfill,
+  requestSessionMapNow,
   retryFailedMaps,
   runSessionMap,
   SENTENCE_MAX_CHARS,
@@ -555,4 +556,43 @@ test('the map call writes in the language of its session, so a host adds no rule
   expect(calls[0].keepsSourceLanguage).toBe(true);
   expect(calls[0].system).toContain('全部文字用会话里用户自己所用的语言写');
   expect(calls[0].system).not.toContain('优先于');
+});
+
+describe('on-demand Session Map prioritization', () => {
+  test('builds and incrementally updates a viewed session map immediately without waiting for digest', async () => {
+    // Brand-new live turn with only a user prompt and no reply yet is skipped.
+    const batch1 = await writer.batch(
+      writer.batchBody('a', null, { epoch: 'epoch-1', seq: 1 }, [event('u:1', 1, { kind: 'user', turn_id: 'turn-1', text: 'start feature' })]),
+    );
+    key = String(batch1.json.session_key);
+    expect(requestSessionMapNow(center.db, center.now, key)).toBe(false);
+
+    // Once assistant responds, prioritizing builds Overview + chapters immediately on the next tick (even before DEBOUNCE_MS).
+    await writer.batch(
+      writer.batchBody('a', { epoch: 'epoch-1', seq: 1 }, { epoch: 'epoch-1', seq: 2 }, [event('a:1', 2, { turn_id: 'turn-1', text: 'implemented feature' })]),
+    );
+    delivered = 1;
+
+    const firstModel = submitting(draftOf([chapter(1, 1)]));
+    const s1 = new Scheduler(center.db, deps, firstModel.runner, { digest: MODEL, curate: MODEL });
+    s1.prioritizeSessionMap(key);
+    expect(await s1.tick()).toBe('mapped');
+    expect(map()).toMatchObject({ as_of_turn: 1, chapters: [{ first_turn: `s:${SHORT}#1`, last_turn: `s:${SHORT}#1` }] });
+
+    // Up-to-date map returns false and is a no-op.
+    expect(requestSessionMapNow(center.db, center.now, key)).toBe(false);
+
+    // New turn arrives: prioritizing refreshes immediately without waiting for digest.
+    await turnsThrough(2);
+    const secondModel = submitting(draftOf([chapter(1, 2)]));
+    const s2 = new Scheduler(center.db, deps, secondModel.runner, { digest: MODEL, curate: MODEL });
+    s2.prioritizeSessionMap(key);
+    expect(await s2.tick()).toBe('mapped');
+    expect(map()).toMatchObject({ as_of_turn: 2, chapters: [{ last_turn: `s:${SHORT}#2` }] });
+
+    // Sessions that already reached MAP_MAX_FAILURES are not re-triggered merely by viewing.
+    await turnsThrough(3);
+    center.db.prepare('UPDATE session_maps SET due_since=?, failures=? WHERE session_key=?').run(center.now.toISOString(), MAP_MAX_FAILURES, key);
+    expect(requestSessionMapNow(center.db, center.now, key)).toBe(false);
+  });
 });

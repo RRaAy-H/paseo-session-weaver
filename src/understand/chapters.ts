@@ -440,3 +440,62 @@ export function queueMapBackfill(db: DatabaseSync, now: Date, limit: number): nu
     .run(now.toISOString(), limit);
   return Number(changes);
 }
+
+/**
+ * Highest turn number of `sessionKey` ready to be included in an on-demand Session Map: skips empty/refused turns and
+ * skips a live session's brand-new newest turn while it still has only a user prompt and zero tool/assistant progress.
+ */
+function latestEligibleMapTurn(db: DatabaseSync, sessionKey: string, lifecycle: string): number {
+  const maxRow = db.prepare('SELECT coalesce(max(n), 0) AS n FROM turns WHERE session_key=?').get(sessionKey) as { n: number };
+  if (maxRow.n === 0) return 0;
+  const rows = db
+    .prepare(
+      `SELECT t.n, t.tool_calls,
+              EXISTS (SELECT 1 FROM context_turn_events e WHERE e.session_key=t.session_key AND e.n=t.n AND e.kind='assistant' AND e.refused=0 AND coalesce(trim(e.text),'')<>'') AS has_assistant,
+              EXISTS (SELECT 1 FROM context_turn_events e WHERE e.session_key=t.session_key AND e.n=t.n AND e.refused=0 AND (e.kind='tool' OR coalesce(trim(e.text),'')<>'')) AS has_content
+       FROM turns t
+       WHERE t.session_key=?
+       ORDER BY t.n DESC
+       LIMIT 3`,
+    )
+    .all(sessionKey) as Array<{ n: number; tool_calls: number; has_assistant: number; has_content: number }>;
+  for (const row of rows) {
+    if (!row.has_content) continue;
+    if (lifecycle === 'live' && row.n === maxRow.n && row.tool_calls === 0 && !row.has_assistant) continue;
+    return row.n;
+  }
+  return 0;
+}
+
+/**
+ * Marks `sessionKey`'s Session Map due immediately at realtime priority (`backfill = 0`) when the user opens its map
+ * and the session has eligible turns not yet covered by `as_of_turn` (or no header yet), without resetting a session
+ * that already hit `MAP_MAX_FAILURES`. Idempotent: repeated views of an already-queued map do zero writes.
+ * Returns `true` when the map is eligible to run right away.
+ */
+export function requestSessionMapNow(db: DatabaseSync, now: Date, sessionKey: string): boolean {
+  const session = db
+    .prepare('SELECT lifecycle, coalesce(ignored, 0) AS ignored, merged_into FROM sessions WHERE key=?')
+    .get(sessionKey) as { lifecycle: string; ignored: number; merged_into: string | null } | undefined;
+  if (!session || session.ignored !== 0 || session.merged_into !== null) return false;
+
+  const latestTurn = latestEligibleMapTurn(db, sessionKey, session.lifecycle);
+  if (latestTurn === 0) return false;
+
+  const existing = db
+    .prepare('SELECT header, as_of_turn, due_since, backfill, failures FROM session_maps WHERE session_key=?')
+    .get(sessionKey) as { header: string | null; as_of_turn: number; due_since: string | null; backfill: number; failures: number } | undefined;
+
+  if (existing && existing.failures >= MAP_MAX_FAILURES) return false;
+
+  const needsWork = existing === undefined || existing.header === null || latestTurn > existing.as_of_turn || existing.due_since !== null;
+  if (!needsWork) return false;
+
+  const nowIso = now.toISOString();
+  if (existing === undefined) {
+    db.prepare('INSERT INTO session_maps (session_key, due_since, backfill, updated_at) VALUES (?, ?, 0, ?)').run(sessionKey, nowIso, nowIso);
+  } else if (existing.due_since === null || existing.backfill !== 0) {
+    db.prepare('UPDATE session_maps SET due_since=coalesce(due_since, ?), backfill=0 WHERE session_key=?').run(nowIso, sessionKey);
+  }
+  return true;
+}
