@@ -4,7 +4,7 @@ Open **Task Manager** in the sidebar to turn agent sessions across your Paseo ho
 
 - **Home & Areas** organizes open projects into **Focus** (P0/P1) and **Later** (P2/P3 and parked), filterable by your **Areas** and project **Templates**, showing health, current position, one-sentence status, next step, and live Paseo session attention marks.
 - **Modular Project Pages** give each project a structured board tailored to its template (**Build**, **Research**, **Decision**, **Pipeline**, **Operations**, or **Recurring**) — covering Status, Sessions, Now / Next, progress modules (Path, Hypotheses & Experiments, Options, Funnel, Readiness, or Cadence), Decisions, Goal, and History — updated from your sessions with clickable evidence citations, field locks, and undo.
-- **Session Map & Record Viewer** adds a **Map** button to every agent's composer to open a structured Session Map beside the conversation, showing Goal / Now / Next, categorized highlights (decisions, results, failures, pivots), and chapters that jump directly into turns and evidence records.
+- **Session Map & Record Viewer** adds a **Map** button to every agent's composer to open a clean 2-level Session Roadmap beside the conversation — showing the session Goal on top and chapters with key takeaways underneath that jump directly into turns and evidence records.
 - **Weekly Review & Ask Steward** guide you through a weekly review of Focus projects to inspect model changes, undo, or reprioritize, and provide **Ask Steward**, a read-only advisor for cross-project questions backed by clickable source links.
 
 Task Manager also adds a **Project Brief** panel inside each workspace showing the open projects linked to that directory.

@@ -82,11 +82,11 @@ export const CORE_FEATURES = [
     id: 'session-map',
     icon: 'Map',
     title: 'Session Map & Records',
-    short: 'Live map beside every chat',
+    short: '2-level roadmap beside every chat',
     where: 'Map button in any agent composer',
     tab: 'Projects' as SettingsTab,
     tabCta: 'Manage map queue',
-    summary: 'Adds a Map button in every agent composer to open a live Session Map beside the conversation — Goal / Now / Next, categorized highlights, and chapters that jump into any turn.',
+    summary: 'Adds a Map button in every agent composer to open a clean 2-level Session Roadmap beside the conversation — session Goal on top, chapters and key takeaways below, jumping directly into any turn.',
   },
   {
     id: 'review-steward',
@@ -277,10 +277,26 @@ function ProjectPreview({ colors, compact }: { colors: Colors; compact: boolean 
 
 function SessionMapPreview({ colors }: { colors: Colors }) {
   const { font } = useSettingsLook();
-  const headerLines = [
-    ['Goal', 'Eliminate duplicate webhook charges under timeout retries'],
-    ['Now', 'Backoff guard passes unit suite; verifying staging replay'],
-    ['Next', 'Roll out behind feature flag and monitor error rate'],
+  const chapters = [
+    {
+      num: '1',
+      title: 'Diagnose duplicate retries',
+      span: 't1–6',
+      current: false,
+      items: [
+        { dot: colors.statusDanger, text: 'Timeout retry fired without idempotency key', turn: 't3' },
+        { dot: colors.foreground, text: 'Persist deduplication key before dispatch', turn: 't5' },
+      ],
+    },
+    {
+      num: '2',
+      title: 'Verify backoff & rollout',
+      span: 't7–18',
+      current: true,
+      items: [
+        { dot: colors.statusSuccess, text: 'Backoff guard passes replay suite', turn: 't16' },
+      ],
+    },
   ] as const;
   return <View style={{ gap: 8 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
@@ -289,24 +305,29 @@ function SessionMapPreview({ colors }: { colors: Colors }) {
         <Text style={{ ...font(-3), fontWeight: '600', color: colors.foreground }}>Map</Text>
         <Text style={{ ...font(-3), color: colors.foregroundMuted }}>in composer</Text>
       </View>
-      <Text style={{ ...font(-3), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>2 chapters · turns 1–18</Text>
+      <Text style={{ ...font(-3), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>2 chapters · Goal + Roadmap</Text>
     </View>
-    <View style={{ padding: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, gap: 4 }}>
-      {headerLines.map(([label, text]) => (
-        <View key={label} style={{ flexDirection: 'row', gap: 8, alignItems: 'baseline' }}>
-          <Text style={{ ...font(-3), fontWeight: '600', color: colors.foregroundMuted, width: 34 }}>{label}</Text>
-          <Text numberOfLines={1} style={{ ...font(-3), color: colors.foreground, flex: 1, minWidth: 0 }}>{text}</Text>
+    <View style={{ padding: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, gap: 6 }}>
+      <View style={{ flexDirection: 'row', gap: 8, alignItems: 'baseline', paddingBottom: 4, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+        <Text style={{ ...font(-3), fontWeight: '600', color: colors.foregroundMuted, width: 32 }}>Goal</Text>
+        <Text numberOfLines={1} style={{ ...font(-3), color: colors.foreground, flex: 1, minWidth: 0 }}>Eliminate duplicate webhook charges under timeout retries</Text>
+      </View>
+      {chapters.map(ch => (
+        <View key={ch.num} style={{ gap: 3 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: ch.current ? colors.accent : colors.foregroundMuted }} />
+            <Text numberOfLines={1} style={{ ...font(-3), fontWeight: '600', color: colors.foreground, flex: 1, minWidth: 0 }}>{ch.num} {ch.title}</Text>
+            <Text style={{ ...font(-3), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>{ch.span} ›</Text>
+          </View>
+          {ch.items.map(item => (
+            <View key={item.turn} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 12 }}>
+              <View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: item.dot }} />
+              <Text numberOfLines={1} style={{ ...font(-3), color: colors.foregroundMuted, flex: 1, minWidth: 0 }}>{item.text}</Text>
+              <Text style={{ ...font(-3), color: colors.accent, fontVariant: ['tabular-nums'] }}>{item.turn} ›</Text>
+            </View>
+          ))}
         </View>
       ))}
-    </View>
-    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
-        <MiniTag label="Decision" colors={colors} tone="accent" />
-        <MiniTag label="Result" colors={colors} tone="success" />
-        <MiniTag label="Failure" colors={colors} tone="danger" />
-        <MiniTag label="Pivot" colors={colors} tone="warning" />
-      </View>
-      <Text style={{ ...font(-3), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>Ch 2 · t7–18 → Jump to turn</Text>
     </View>
   </View>;
 }

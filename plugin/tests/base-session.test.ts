@@ -3,8 +3,7 @@ import { expect, test } from 'vitest';
 
 import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
 import {
-  chapterMomentCounts, chapterSummary, followAgents, groupMomentsByKind, resolveKindFilter, resolveMapView, stamp, timeSpan, totalMomentCount, turnOf, turnSpan,
-  visibleGroupItems, type MapChapter,
+  chapterSummary, followAgents, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter,
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
 import { baseMapQueue, baseSessionMap } from '../shared/base.ts';
@@ -32,6 +31,9 @@ test('a chapter runs from its first time to its last, the day written once, and 
 test('a chapter names its turns, and a turn address its number whatever host or item it carries', () => {
   expect(turnSpan('s:ab12#40', 's:ab12#52')).toBe('turns 40–52');
   expect(turnSpan('s:ab12#9', 's:ab12#9')).toBe('turn 9');
+  expect(shortTurn('s:ab12@studio.lan#44.2')).toBe('t44');
+  expect(shortTurnSpan('s:ab12#40', 's:ab12#52')).toBe('t40–52');
+  expect(shortTurnSpan('s:ab12#9', 's:ab12#9')).toBe('t9');
   expect([turnOf('s:ab12#44'), turnOf('s:ab12@studio.lan#44.2')]).toEqual([44, 44]);
 });
 
@@ -138,101 +140,41 @@ const sampleChapter = (
   closed: true,
 });
 
-test('key moments are grouped by canonical category, keep chronological order, and omit empty categories', () => {
-  const chapters: MapChapter[] = [
-    sampleChapter(1, 'Initial check', [
-      { kind: 'failure', text: 'First attempt timed out', turn: 's:ab12#3' },
-      { kind: 'decision', text: 'Switch to streaming parser', turn: 's:ab12#4' },
-    ]),
-    sampleChapter(2, 'Quiet middle', []),
-    sampleChapter(3, 'Same-turn moments', [
-      { kind: 'failure', text: 'Memory spike on 50k input', turn: 's:ab12#12' },
-      { kind: 'decision', text: 'Page in chunks of 500', turn: 's:ab12#12' },
-    ]),
-  ];
-
-  const groups = groupMomentsByKind(chapters);
-  expect(groups.map((group) => [group.kind, group.items.map((item) => [item.key, item.chapterPosition, item.turn, item.moment.text])])).toEqual([
-    ['decision', [['1/1', 1, 4, 'Switch to streaming parser'], ['3/1', 3, 12, 'Page in chunks of 500']]],
-    ['failure', [['1/0', 1, 3, 'First attempt timed out'], ['3/0', 3, 12, 'Memory spike on 50k input']]],
+test('roadmap Level-2 nodes list key moments in chronological order with unique keys even on the same turn', () => {
+  const chapter = sampleChapter(3, 'Same-turn moments', [
+    { kind: 'failure', text: '  Memory spike on 50k input  ', turn: 's:ab12#12' },
+    { kind: 'decision', text: 'Page in chunks of 500', turn: 's:ab12#12' },
+    { kind: 'result', text: '   ', turn: 's:ab12#14' },
   ]);
-  expect(totalMomentCount(groups)).toBe(4);
-});
 
-test('the level-2 view defaults to by_type when moments exist and falls back to chapters when none exist', () => {
-  expect(resolveMapView(undefined, 5)).toBe('by_type');
-  expect(resolveMapView('chapters', 5)).toBe('chapters');
-  expect(resolveMapView('by_type', 5)).toBe('by_type');
-  expect(resolveMapView(undefined, 0)).toBe('chapters');
-  expect(resolveMapView('by_type', 0)).toBe('chapters');
-});
-
-test('a selected category filter is kept while that category exists and cleared if it disappears', () => {
-  const groups = groupMomentsByKind([
-    sampleChapter(1, 'Decisions only', [{ kind: 'decision', text: 'Use per-document log', turn: 's:ab12#2' }]),
+  expect(roadmapChildren(chapter)).toEqual([
+    { key: '3/0', kind: 'failure', text: 'Memory spike on 50k input', turn: 12, address: 's:ab12#12' },
+    { key: '3/1', kind: 'decision', text: 'Page in chunks of 500', turn: 12, address: 's:ab12#12' },
   ]);
-  expect(resolveKindFilter(undefined, groups)).toBeUndefined();
-  expect(resolveKindFilter('decision', groups)).toBe('decision');
-  expect(resolveKindFilter('failure', groups)).toBeUndefined();
 });
 
-test('long categories fold earlier items only when at least two would be hidden, keeping the latest in order', () => {
-  const makeItems = (count: number) => groupMomentsByKind([
-    sampleChapter(1, 'Long run', Array.from({ length: count }, (_, index) => ({
-      kind: 'result' as const, text: `Result ${index + 1}`, turn: `s:ab12#${index + 1}`,
-    }))),
-  ])[0].items;
-
-  // At limit (5) and limit + 1 (6), nothing is folded so a single item is never hidden behind a fold row.
-  expect(visibleGroupItems(makeItems(5), false, 5)).toEqual({ items: makeItems(5), hiddenEarlier: 0 });
-  expect(visibleGroupItems(makeItems(6), false, 5)).toEqual({ items: makeItems(6), hiddenEarlier: 0 });
-
-  // At 8 items, the latest 5 stay visible in chronological order and 3 earlier ones sit behind the fold.
-  const eight = makeItems(8);
-  const folded = visibleGroupItems(eight, false, 5);
-  expect(folded.hiddenEarlier).toBe(3);
-  expect(folded.items.map((item) => item.turn)).toEqual([4, 5, 6, 7, 8]);
-
-  // Expanded reveals every item in order.
-  expect(visibleGroupItems(eight, true, 5)).toEqual({ items: eight, hiddenEarlier: 0 });
-});
-
-test('chapter badges count non-zero moment kinds in canonical order and chapter summaries prefer outcome over asked', () => {
-  expect(chapterMomentCounts([])).toEqual([]);
-  expect(chapterMomentCounts([
-    { kind: 'pivot', text: 'Change tack', turn: 's:ab12#8' },
-    { kind: 'result', text: 'Pass 1', turn: 's:ab12#9' },
-    { kind: 'decision', text: 'Keep 30 days', turn: 's:ab12#10' },
-    { kind: 'result', text: 'Pass 2', turn: 's:ab12#11' },
-  ])).toEqual([
-    { kind: 'decision', count: 1 },
-    { kind: 'result', count: 2 },
-    { kind: 'pivot', count: 1 },
+test('chapters with no key moments fall back to one Level-2 summary node preferring outcome over asked', () => {
+  expect(roadmapChildren(sampleChapter(2, 'Quiet middle', [], 'Check skew', 'Not the cause.'))).toEqual([
+    { key: '2/summary', kind: 'summary', text: 'Not the cause.', turn: 10, address: 's:ab12#10' },
   ]);
+  expect(roadmapChildren(sampleChapter(4, 'Asked only', [], '  Check skew  ', '   '))).toEqual([
+    { key: '4/summary', kind: 'summary', text: 'Check skew', turn: 16, address: 's:ab12#16' },
+  ]);
+  expect(roadmapChildren(sampleChapter(5, 'Empty', [], ' ', ''))).toEqual([]);
 
   expect(chapterSummary({ asked: { text: 'Check skew' }, outcome: { text: 'Not the cause.' } })).toBe('Not the cause.');
   expect(chapterSummary({ asked: { text: '  Check skew  ' }, outcome: { text: '   ' } })).toBe('Check skew');
   expect(chapterSummary({ asked: { text: '' }, outcome: { text: '' } })).toBe('');
 });
 
-test('grouping the long preview session organizes all key moments cleanly across all four categories', async () => {
+test('the long preview session produces a clean 2-level roadmap with direct turn addresses on every chapter', async () => {
   const fake = createFakeBase(CLOCK);
   const res = baseSessionMap.output.parse(await fake.invoke(baseSessionMap.name, { agentId: 'agent-daa66d13', serverId: 'preview-host' }));
   expect('value' in res && res.value !== null).toBe(true);
   if (!('value' in res) || res.value === null) return;
-  const groups = groupMomentsByKind(res.value.chapters);
-  expect(groups.map((group) => [group.kind, group.items.length])).toEqual([
-    ['decision', 4],
-    ['result', 8],
-    ['failure', 4],
-    ['pivot', 2],
-  ]);
-  expect(totalMomentCount(groups)).toBe(18);
-  // Results (8) folds to the latest 5 with 3 earlier; the other categories fit without folding.
-  expect(groups.map((group) => [group.kind, visibleGroupItems(group.items, false).hiddenEarlier])).toEqual([
-    ['decision', 0],
-    ['result', 3],
-    ['failure', 0],
-    ['pivot', 0],
-  ]);
+  const childCounts = res.value.chapters.map((chapter) => roadmapChildren(chapter).length);
+  expect(childCounts.every((count) => count >= 1)).toBe(true);
+  const allChildren = res.value.chapters.flatMap((chapter) => roadmapChildren(chapter));
+  expect(allChildren.length).toBeGreaterThanOrEqual(18);
+  expect(allChildren.every((child) => child.address.startsWith('s:') && child.address.includes('#') && Number.isFinite(child.turn))).toBe(true);
 });
