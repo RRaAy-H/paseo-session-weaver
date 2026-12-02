@@ -3,7 +3,7 @@ import { useRpc, useSettings, type PluginSurfaceProps } from '@getpaseo/plugin/c
 import { Icon, Markdown, SettingsRow as HostRow } from '@getpaseo/plugin/client/ui';
 import { useQuery } from '@tanstack/react-query';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
-import { Image, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 
 import manifest from '../paseo-plugin.json' with { type: 'json' };
 import pkg from '../package.json' with { type: 'json' };
@@ -12,7 +12,6 @@ import { baseMapQueue } from '../shared/base.ts';
 import { boardOverview } from '../shared/board.ts';
 import { catalogOverview, centerStatus, settings } from '../shared/settings.ts';
 import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
-import { SESSION_WEAVER_MARK_URI } from './brand.ts';
 import { useCatalogDetails } from './catalog-details.ts';
 import { ModelSettings } from './models.tsx';
 import { ReleaseNotes } from './release-notes.tsx';
@@ -402,7 +401,6 @@ const SettingsIntro = memo(function SettingsIntro({ colors, compact, wide, stack
     {/* Compact live status & feature-guide toggle (avoids duplicating Paseo's own top plugin name & description) */}
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingHorizontal: compact ? 0 : 4 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <Image accessibilityLabel="Session Weaver" source={{ uri: SESSION_WEAVER_MARK_URI }} style={{ width: 22, height: 22, borderRadius: 5 }} />
         <SettingsBadge dot tone={statusPill.tone} label={statusPill.label} />
         <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, backgroundColor: colors.surface2 }}>
           <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>{'v' + pkg.version}</Text>

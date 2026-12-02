@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Track projects, review blockers and ask Steward about work across your Paseo hosts.",
+  "description": "Weave Paseo agent sessions into modular project pages, live session maps, weekly reviews, and Steward Q&A across your hosts.",
   "engines": {
     "node": ">=26"
   },
