@@ -13,9 +13,9 @@ export default function contribute(client: PluginClientContext) {
   const registrations = [
     ...stewardTimeline(client),
     ...registerBaseScreens(client),
-    client.addSettingsScreen({ id: 'collection', title: 'Task Manager', icon: 'ListTodo', Component: props =>
+    client.addSettingsScreen({ id: 'collection', title: 'Session Weaver', icon: 'ListTodo', Component: props =>
       <SettingsScreen {...props} embedded /> }),
-    client.addSidebarHeaderItem({ id: 'board', title: 'Task Manager', Component: props =>
+    client.addSidebarHeaderItem({ id: 'board', title: 'Session Weaver', Component: props =>
       <BaseSurface surface={{ ...props, ...links }}><HomeSidebarRow {...props} /></BaseSurface> }),
     client.addWorkspacePanel({ id: 'project-brief', title: 'Project Brief', icon: 'ListTodo', Component: props => {
       const surface = { ...props, ...links };

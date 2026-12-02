@@ -240,7 +240,7 @@ function SessionMapPanel({
     panelRef={panelRef} agentAnchorElement={agentAnchorElement}
     onOpen={undefined}
     emptyTitle="Not collected yet"
-    emptyText="Task Manager has no record of this session. It appears here once its first turns are collected from this host." />;
+    emptyText="Session Weaver has no record of this session. It appears here once its first turns are collected from this host." />;
 }
 
 /** The map of a session opened standalone by its short address (`s:<short>`), e.g. from a Steward citation. */

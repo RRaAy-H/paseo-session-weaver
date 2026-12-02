@@ -119,10 +119,12 @@ describe('OVERVIEW.md, manifest, and React Native compatibility', () => {
   it('keeps manifest metadata intact while reflecting current capabilities', () => {
     const manifest = JSON.parse(readPluginFile('paseo-plugin.json')) as {
       id: string;
+      name: string;
       requirements: { paseo: string };
       description: string;
     };
     expect(manifest.id).toBe('task-manager');
+    expect(manifest.name).toBe('Session Weaver');
     expect(manifest.requirements.paseo).toBe('>=0.17.0');
     expect(manifest.description).not.toMatch(/blockers|inbox/i);
     expect(manifest.description).toMatch(/project pages/i);

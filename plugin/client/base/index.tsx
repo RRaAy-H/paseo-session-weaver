@@ -38,14 +38,14 @@ export function registerBaseScreens(
     },
   });
   return [
-    screen(SCREENS.home, 'Task Manager', Home),
+    screen(SCREENS.home, 'Session Weaver', Home),
     screen(SCREENS.review, 'Weekly review', Review),
     screen(SCREENS.project, 'Project', Project),
     screen(SCREENS.record, 'Record', RecordOrSession),
     screen('ask-steward', 'Ask Steward', Home, 'open'),
     ...registerSessionMap(client),
     client.addCommandCenterItem({
-      id: 'open-base', title: 'Open Task Manager', context: 'global', icon: 'Columns3', onSelect: ({ openScreen }) => openScreen({ screenId: SCREENS.home }),
+      id: 'open-base', title: 'Open Session Weaver', context: 'global', icon: 'Columns3', onSelect: ({ openScreen }) => openScreen({ screenId: SCREENS.home }),
     }),
     client.addCommandCenterItem({
       id: 'ask-steward', title: 'Ask Steward', context: 'global', icon: 'MessageCircle',

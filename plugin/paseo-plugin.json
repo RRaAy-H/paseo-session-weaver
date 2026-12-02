@@ -1,7 +1,7 @@
 {
   "id": "task-manager",
-  "name": "task-manager",
-  "description": "Turn Paseo agent sessions into modular project pages, live session maps, weekly reviews, and Steward Q&A across your hosts.",
+  "name": "Session Weaver",
+  "description": "Weave Paseo agent sessions into modular project pages, live session maps, weekly reviews, and Steward Q&A across your hosts.",
   "requirements": {
     "paseo": ">=0.17.0"
   },

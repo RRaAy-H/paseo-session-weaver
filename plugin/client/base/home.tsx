@@ -41,7 +41,7 @@ export function HomeSidebarRow({ openScreen, currentScreen, theme }: PluginSideb
   const home = useBaseQuery(baseHome, { language: LANGUAGE });
   const lines = home.data && 'value' in home.data ? home.data.value.lines : [];
   const waiting = lines.filter((line) => line.tier === 'focus').reduce((sum, line) => sum + waitingOf(line), 0);
-  return <SidebarRow label="Task Manager" icon="ListTodo" active={!!currentScreen} onPress={() => openScreen({ screenId: SCREENS.home })}
+  return <SidebarRow label="Session Weaver" icon="ListTodo" active={!!currentScreen} onPress={() => openScreen({ screenId: SCREENS.home })}
     trailing={waiting > 0 ? <Text style={{ color: theme.colors.foregroundMuted }}>{waiting}</Text> : undefined} />;
 }
 
@@ -73,11 +73,11 @@ function Bar({ home, query, onQuery, onCreate }: { home: Home | undefined; query
   const create = <Button label={isNarrow ? '+ New' : '+ New project'} accessibilityLabel="New project" onPress={onCreate} />;
   const settings = <Button label="Settings" kind="line" onPress={() => openSettings('collection')} />;
   if (isNarrow) return <>
-    <Txt size="title" isBold>Task Manager</Txt><Spacer />{steward}{create}
+    <Txt size="title" isBold>Session Weaver</Txt><Spacer />{steward}{create}
     <View style={{ flexBasis: '100%' }}>{status}</View>
     {search}{review}{settings}
   </>;
-  return <><View><Txt size="title" isBold>Task Manager</Txt>{status}</View><Spacer />{search}{review}{steward}{create}{settings}</>;
+  return <><View><Txt size="title" isBold>Session Weaver</Txt>{status}</View><Spacer />{search}{review}{steward}{create}{settings}</>;
 }
 
 function NewProject({ onClose }: { onClose(): void }): ReactElement {

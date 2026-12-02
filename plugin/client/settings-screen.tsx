@@ -63,7 +63,7 @@ export const CORE_FEATURES = [
     icon: 'Columns3',
     title: 'Home & Areas',
     short: 'Focus & Later across hosts',
-    where: 'Sidebar → Task Manager',
+    where: 'Sidebar → Session Weaver',
     tab: 'Projects' as SettingsTab,
     tabCta: 'Configure areas',
     summary: 'Organizes active projects into Focus (P0/P1) and Later, filterable by your Areas and Templates, with live health, position, next step, and session attention marks.',
@@ -82,11 +82,11 @@ export const CORE_FEATURES = [
     id: 'session-map',
     icon: 'Map',
     title: 'Session Map & Records',
-    short: '2-level roadmap beside every chat',
+    short: '3-level roadmap that follows active tab',
     where: 'Map button in any agent composer',
     tab: 'Projects' as SettingsTab,
     tabCta: 'Manage map queue',
-    summary: 'Adds a Map button in every agent composer to open a clean 2-level Session Roadmap beside the conversation — session Goal on top, chapters and key takeaways below, jumping directly into any turn.',
+    summary: 'Adds a Map button in every agent composer to open one auto-following Explorer Session Map — Overview on top, recency-faded chapters, LLM-summarized turn headers, and direct jump anchors.',
   },
   {
     id: 'review-steward',
@@ -305,12 +305,12 @@ function SessionMapPreview({ colors }: { colors: Colors }) {
         <Text style={{ ...font(-3), fontWeight: '600', color: colors.foreground }}>Map</Text>
         <Text style={{ ...font(-3), color: colors.foregroundMuted }}>in composer</Text>
       </View>
-      <Text style={{ ...font(-3), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>2 chapters · Goal + Roadmap</Text>
+      <Text style={{ ...font(-3), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>Auto-follows active tab · Overview + Map</Text>
     </View>
     <View style={{ padding: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, gap: 6 }}>
-      <View style={{ flexDirection: 'row', gap: 8, alignItems: 'baseline', paddingBottom: 4, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-        <Text style={{ ...font(-3), fontWeight: '600', color: colors.foregroundMuted, width: 32 }}>Goal</Text>
-        <Text numberOfLines={1} style={{ ...font(-3), color: colors.foreground, flex: 1, minWidth: 0 }}>Eliminate duplicate webhook charges under timeout retries</Text>
+      <View style={{ gap: 2, paddingBottom: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+        <Text style={{ ...font(-3), fontWeight: '700', letterSpacing: 0.7, color: colors.foregroundMuted }}>OVERVIEW</Text>
+        <Text numberOfLines={1} style={{ ...font(-3), fontWeight: '500', color: colors.foreground }}>Eliminate duplicate webhook charges under timeout retries</Text>
       </View>
       {chapters.map(ch => (
         <View key={ch.num} style={{ gap: 3 }}>
@@ -386,40 +386,26 @@ function SettingsIntro({ colors, compact, wide, stackedPreview, statusPill, onSe
   const [previewOpen, setPreviewOpen] = useState(true);
   const active = CORE_FEATURES.find(f => f.id === selectedId) ?? CORE_FEATURES[0];
 
-  return <View style={{ gap: 12 }}>
-    {/* Clean header inspired by Better Paseo's crisp title + intro + live status */}
-    <View style={{ gap: 6, paddingHorizontal: compact ? 0 : 4 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-        <View style={{
-          width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center',
-          backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border, flexShrink: 0,
-        }}>
-          <Icon name="ListTodo" size={17} color={colors.accent} />
-        </View>
-        <View style={{ flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', gap: 8, flexShrink: 1 }}>
-          <Text accessibilityRole="header" style={{ color: colors.foreground, ...font(compact ? 2 : 3), fontWeight: '600' }}>Task Manager</Text>
-          <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, backgroundColor: colors.surface2 }}>
-            <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>{'v' + pkg.version}</Text>
-          </View>
-        </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: compact ? 0 : 'auto', flexWrap: 'wrap' }}>
-          <SettingsBadge dot tone={statusPill.tone} label={statusPill.label} />
-          <Pressable accessibilityRole="button" accessibilityLabel={guideOpen ? 'Hide feature guide' : 'Show feature guide'}
-            accessibilityState={{ expanded: guideOpen }} onPress={() => setGuideOpen(!guideOpen)}
-            hitSlop={compact ? 4 : 0}
-            style={({ pressed }) => ({
-              flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3,
-              borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1,
-              opacity: pressed ? 0.72 : 1,
-            })}>
-            <Text style={{ ...font(-2), color: colors.foregroundMuted, fontWeight: '500' }}>{guideOpen ? 'Hide guide' : 'What it does'}</Text>
-            <Icon name={guideOpen ? 'ChevronUp' : 'ChevronDown'} size={13} color={colors.foregroundMuted} />
-          </Pressable>
+  return <View style={{ gap: 10 }}>
+    {/* Compact live status & feature-guide toggle (avoids duplicating Paseo's own top plugin name & description) */}
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingHorizontal: compact ? 0 : 4 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <SettingsBadge dot tone={statusPill.tone} label={statusPill.label} />
+        <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, backgroundColor: colors.surface2 }}>
+          <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>{'v' + pkg.version}</Text>
         </View>
       </View>
-      <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>
-        Turn Paseo agent sessions into modular project pages, live session maps, weekly reviews, and Steward Q&amp;A.
-      </Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={guideOpen ? 'Hide feature guide' : 'Show feature guide'}
+        accessibilityState={{ expanded: guideOpen }} onPress={() => setGuideOpen(!guideOpen)}
+        hitSlop={compact ? 4 : 0}
+        style={({ pressed }) => ({
+          flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3,
+          borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1,
+          opacity: pressed ? 0.72 : 1,
+        })}>
+        <Text style={{ ...font(-2), color: colors.foregroundMuted, fontWeight: '500' }}>{guideOpen ? 'Hide guide' : 'What it does'}</Text>
+        <Icon name={guideOpen ? 'ChevronUp' : 'ChevronDown'} size={13} color={colors.foregroundMuted} />
+      </Pressable>
     </View>
 
     {/* Core capabilities showcase: all 4 pillars visible at a glance + native theme-aware preview */}
@@ -429,7 +415,7 @@ function SettingsIntro({ colors, compact, wide, stackedPreview, statusPill, onSe
         borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1,
       }}>
         {wide ? (
-          <View accessibilityRole="tablist" accessibilityLabel="Task Manager core features"
+          <View accessibilityRole="tablist" accessibilityLabel="Session Weaver core features"
             style={{ width: '42%', minWidth: 268, maxWidth: 380, backgroundColor: colors.surface1 }}>
             {CORE_FEATURES.map((feature, index) => {
               const selected = feature.id === active.id;
@@ -623,7 +609,7 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
     {/* Segmented tab bar + active tab title/intro, adapted from Better Paseo's settings pattern */}
     <View style={{ gap: 10, paddingHorizontal: compact ? 0 : 4 }}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        <View accessibilityRole="tablist" accessibilityLabel="Task Manager settings sections"
+        <View accessibilityRole="tablist" accessibilityLabel="Session Weaver settings sections"
           style={{ flexDirection: 'row', alignItems: 'stretch', gap: 2, borderRadius: 8, padding: 3, minHeight: compact ? 36 : 32, backgroundColor: colors.surface2 }}>
           {SETTINGS_TABS.map(s => {
             const selected = tab === s.name;
