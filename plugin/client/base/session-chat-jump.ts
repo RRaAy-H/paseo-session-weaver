@@ -1,19 +1,33 @@
 // Scrolls the adjacent Paseo agent conversation (`[data-testid="agent-chat-scroll"]`) to the message matching a
-// Session Map turn, without navigating the user away from the Paseo session window.
-// Guarded behind DOM feature checks and `Platform.OS === 'web'` at the call site so native clients remain safe.
+// Session Map item/turn, without navigating the user away from the Paseo session window.
+//
+// Designed specifically for Paseo's web stream strategy (`strategy-web.tsx`):
+// - Dispatches upward `WheelEvent` input evidence (`deltaY < 0`) before upward scroll adjustments so Paseo detaches
+//   `followOutput` cleanly and re-arms `historyStartPagination` from `dormant` -> `ready`.
+// - Detects `[data-testid="load-older-history-spinner"]` and `[data-testid="older-history-slot"]` so we wait for
+//   real async daemon fetches (`fetch_agent_timeline_request`) instead of bailing out on the spinner mount.
+// - Sweeps through `@tanstack/react-virtual` viewport windows (including newly prepended regions shifted above
+//   Paseo's reading anchor after an older page loads) so virtualized rows mount and match reliably.
 
 export const CHAT_SCROLL_SELECTOR = '[data-testid="agent-chat-scroll"]';
+const OLDER_SLOT_SELECTOR = '[data-testid="older-history-slot"]';
+const OLDER_SPINNER_SELECTOR = '[data-testid="load-older-history-spinner"]';
 const IGNORED_SELECTOR = 'input, textarea, svg, script, style, [aria-hidden="true"]';
 const BLOCK_SELECTOR = 'div, p, li, td, th, pre, h1, h2, h3, h4, h5, h6, blockquote';
-const LOAD_EARLIER_PATTERN = /^(?:load|show)\s+(?:earlier|older|more|previous)|加载更早|显示更早/i;
+const LOAD_EARLIER_PATTERN = /^(?:load|show)\s+(?:earlier|older|more|previous)|retry|加载更早|显示更早|重试/i;
 const SUBAGENT_CALLBACK_PATTERN = /^agent\s+[0-9a-f-]{8,}\b.*\bfinished\.?$/i;
 
 const STRONG_MIN_WEIGHT = 14;
 const WEAK_MIN_CHARS = 3;
 const MAX_NEEDLE_CHARS = 64;
 const SHORT_SLICE_CHARS = 30;
-const MAX_LOAD_PAGES = 16;
-const MAX_VIRTUAL_SWEEP_STEPS = 14;
+const MAX_LOAD_PAGES = 25;
+const MAX_LOCAL_SWEEP_STEPS = 48;
+// Keep local sweeps just below Paseo's HISTORY_START_THRESHOLD_PX (96px) so `requestOlderPage` cleanly owns
+// recording `prevHeight` before crossing the threshold to fetch the next older page.
+const HISTORY_SWEEP_STOP_PX = 104;
+const SPINNER_APPEAR_WAIT_MS = 650;
+const SPINNER_LOAD_TIMEOUT_MS = 8000;
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/;
 
 /** Information weight of a compact needle: CJK ideographs count as 2 units so concise 7+ char Chinese prompts stay strong. */
@@ -126,7 +140,7 @@ export function buildDirectAnchors(
  * Builds prioritised plain-text anchors from a turn's stored items so the live Paseo chat DOM can be matched
  * reliably across default, Better Paseo, and Beautiful Chat renderers.
  *
- * Order: strong user phrases (>= 14 non-space chars) -> strong assistant phrases (non-boilerplate first) ->
+ * Order: strong user phrases (>= 14 weight) -> strong assistant phrases (non-boilerplate first) ->
  * weak user phrases -> weak assistant phrases -> tool inputs -> optional summary fallback.
  */
 export function buildTurnAnchors(items: readonly TurnRecordItem[], fallbackSummary?: string): TurnAnchor[] {
@@ -168,8 +182,8 @@ export function buildTurnAnchors(items: readonly TurnRecordItem[], fallbackSumma
       lineBudget -= 1;
       for (const part of parts) {
         for (const needle of needlesFromLine(part)) {
-          const compactLen = effectiveAnchorWeight(compactForMatch(needle));
-          const isStrong = compactLen >= STRONG_MIN_WEIGHT;
+          const compactWeight = effectiveAnchorWeight(compactForMatch(needle));
+          const isStrong = compactWeight >= STRONG_MIN_WEIGHT;
           if (item.kind === 'user') {
             push(isStrong ? strongUser : weakUser, needle, 'user', isStrong);
           } else if (isCallback) {
@@ -219,7 +233,6 @@ export function findChatScrollContainer(panelElement: HTMLElement | null): HTMLE
     let bestScore = Number.POSITIVE_INFINITY;
     for (const chat of chats) {
       const rect = chat.getBoundingClientRect();
-      // Prefer a chat directly beside (left of) this panel, otherwise smallest horizontal gap.
       const leftGap = Math.abs(rect.right - panelRect.left);
       const rightGap = Math.abs(panelRect.right - rect.left);
       const score = Math.min(leftGap, rightGap + 40);
@@ -241,19 +254,22 @@ export function findChatScrollContainer(panelElement: HTMLElement | null): HTMLE
   return all.length === 1 ? (all[0] ?? null) : null;
 }
 
-/** Returns `chat` itself when scrollable, otherwise its largest scrollable descendant (for nested virtualizers). */
+function isOverflowScrollable(el: HTMLElement): boolean {
+  if (typeof getComputedStyle !== 'function') return true;
+  const oy = getComputedStyle(el).overflowY;
+  return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+}
+
+/** Returns `chat` itself when scrollable, otherwise its largest scrollable descendant. */
 function resolveScrollElement(chat: HTMLElement): HTMLElement {
-  if (chat.scrollHeight > chat.clientHeight + 8) return chat;
+  if (chat.scrollHeight > chat.clientHeight + 4 && isOverflowScrollable(chat)) return chat;
   let best = chat;
   let bestSpan = 0;
   for (const child of Array.from(chat.querySelectorAll<HTMLElement>('div'))) {
     const span = child.scrollHeight - child.clientHeight;
-    if (span > bestSpan + 8 && isVisible(child)) {
-      const overflowY = typeof getComputedStyle === 'function' ? getComputedStyle(child).overflowY : '';
-      if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
-        best = child;
-        bestSpan = span;
-      }
+    if (span > bestSpan + 8 && isVisible(child) && isOverflowScrollable(child)) {
+      best = child;
+      bestSpan = span;
     }
   }
   return best;
@@ -334,8 +350,35 @@ export function findBestMatchInChat(
   return null;
 }
 
-/** Scrolls `element` into the centre of the Paseo chat viewport and plays a non-destructive focus pulse. */
-export function scrollAndHighlight(element: HTMLElement): void {
+/**
+ * Dispatches upward wheel input evidence on `scroller` so Paseo's `strategy-web.tsx` recognises intentional upward
+ * navigation (detaching `followOutput` and re-arming `historyStartPagination` when near the top).
+ */
+function signalUpwardUserIntent(scroller: HTMLElement): void {
+  if (typeof WheelEvent === 'function') {
+    scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, deltaMode: 0, bubbles: true, cancelable: true }));
+  }
+}
+
+function setScrollTopWithIntent(scroller: HTMLElement, top: number): void {
+  const clamped = Math.max(0, Math.min(top, Math.max(0, scroller.scrollHeight - scroller.clientHeight)));
+  if (clamped < scroller.scrollTop - 0.5) {
+    signalUpwardUserIntent(scroller);
+  }
+  scroller.scrollTop = clamped;
+  scroller.dispatchEvent(new Event('scroll', { bubbles: false }));
+}
+
+/** Scrolls `element` into the centre of the Paseo chat viewport (detaching follow-output if needed) and highlights it. */
+export function scrollAndHighlight(element: HTMLElement, scroller?: HTMLElement): void {
+  if (scroller) {
+    // Detach bottom-following if the matched element sits above the bottom of the scroll viewport.
+    const scrollerRect = scroller.getBoundingClientRect();
+    const elemRect = element.getBoundingClientRect();
+    if (elemRect.bottom < scrollerRect.bottom - 32 || scroller.scrollTop < scroller.scrollHeight - scroller.clientHeight - 32) {
+      signalUpwardUserIntent(scroller);
+    }
+  }
   element.scrollIntoView({ behavior: 'smooth', block: 'center' });
   if (typeof element.animate === 'function') {
     element.animate(
@@ -364,37 +407,35 @@ function waitMs(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Waits for `chat` to mutate (e.g. Paseo prepending earlier turns) and settle, or times out after `maxWaitMs`. */
-function waitForChatUpdate(chat: HTMLElement, maxWaitMs: number, settleMs: number, signal: AbortSignal): Promise<boolean> {
+function waitFrames(count: number, signal: AbortSignal): Promise<void> {
+  if (typeof requestAnimationFrame !== 'function') return waitMs(count * 20, signal);
   return new Promise((resolve) => {
-    if (signal.aborted) return resolve(false);
-    let mutated = false;
-    let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    const finish = () => {
-      clearTimeout(maxTimer);
-      if (settleTimer !== undefined) clearTimeout(settleTimer);
-      observer?.disconnect();
-      signal.removeEventListener('abort', finish);
-      resolve(mutated);
+    let remaining = count;
+    const step = () => {
+      if (signal.aborted || remaining <= 0) return resolve();
+      remaining -= 1;
+      requestAnimationFrame(step);
     };
-    const maxTimer = setTimeout(finish, maxWaitMs);
-    const observer = typeof MutationObserver !== 'undefined'
-      ? new MutationObserver(() => {
-        mutated = true;
-        if (settleTimer !== undefined) clearTimeout(settleTimer);
-        settleTimer = setTimeout(finish, settleMs);
-      })
-      : null;
-    observer?.observe(chat, { childList: true, subtree: true });
-    signal.addEventListener('abort', finish, { once: true });
+    requestAnimationFrame(step);
   });
 }
 
-function clickLoadEarlierIfPresent(chat: HTMLElement): boolean {
+function isOlderSpinnerVisible(chat: HTMLElement): boolean {
+  const spinner = chat.querySelector(OLDER_SPINNER_SELECTOR);
+  return spinner !== null && isVisible(spinner);
+}
+
+function clickOlderSlotOrButton(chat: HTMLElement): boolean {
+  // Paseo renders a Retry button inside `[data-testid="older-history-slot"]` if an older fetch failed.
+  const slotButton = chat.querySelector<HTMLElement>(`${OLDER_SLOT_SELECTOR} button, ${OLDER_SLOT_SELECTOR} [role="button"]`);
+  if (slotButton && isVisible(slotButton)) {
+    slotButton.click();
+    return true;
+  }
   const chatTop = chat.getBoundingClientRect().top;
   for (const el of Array.from(chat.querySelectorAll<HTMLElement>('button, [role="button"]'))) {
     if (!isVisible(el)) continue;
-    if (el.getBoundingClientRect().top > chatTop + 180) continue;
+    if (el.getBoundingClientRect().top > chatTop + 200) continue;
     const label = (el.textContent ?? '').trim();
     if (label !== '' && LOAD_EARLIER_PATTERN.test(label)) {
       el.click();
@@ -404,25 +445,146 @@ function clickLoadEarlierIfPresent(chat: HTMLElement): boolean {
   return false;
 }
 
-function firstTextFingerprint(chat: HTMLElement): string {
+function topRowFingerprint(chat: HTMLElement): string {
+  const firstRow = chat.querySelector<HTMLElement>('[data-history-row-id]');
+  if (firstRow) return `row:${firstRow.getAttribute('data-history-row-id') ?? ''}:${firstRow.getAttribute('data-index') ?? ''}`;
   const blocks = collectVisibleBlocks(chat);
-  return blocks.slice(0, 3).map((b) => b.compact.slice(0, 40)).join('|');
-}
-
-function setScrollTopAndNotify(scroller: HTMLElement, top: number): void {
-  scroller.scrollTop = top;
-  scroller.dispatchEvent(new Event('scroll', { bubbles: false }));
+  return blocks.slice(0, 2).map((b) => b.compact.slice(0, 36)).join('|');
 }
 
 /**
- * Locates a turn in the adjacent Paseo chat scroll container and scrolls smoothly to it.
+ * Sweeps `scroller` through `[fromTop .. toTop]` in ~85%-viewport steps so `@tanstack/react-virtual` mounts every
+ * virtualised row in that band and checks `findBestMatchInChat` at each window.
+ */
+async function sweepRange(input: {
+  chat: HTMLElement;
+  scroller: HTMLElement;
+  anchors: readonly TurnAnchor[];
+  turnRatio: number;
+  fromTop: number;
+  toTop: number;
+  maxSteps: number;
+  signal: AbortSignal;
+}): Promise<{ element: HTMLElement; matchedText: string } | null> {
+  const { chat, scroller, anchors, turnRatio, fromTop, toTop, maxSteps, signal } = input;
+  const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  const start = Math.max(0, Math.min(fromTop, maxScroll));
+  const end = Math.max(0, Math.min(toTop, maxScroll));
+  const step = Math.max(220, Math.round(scroller.clientHeight * 0.85));
+  const direction = end >= start ? 1 : -1;
+  const distance = Math.abs(end - start);
+  const steps = Math.min(maxSteps, Math.max(1, Math.ceil(distance / step)));
+
+  for (let i = 0; i <= steps; i += 1) {
+    if (signal.aborted) return null;
+    const targetTop = i === steps ? end : Math.round(start + direction * Math.min(distance, i * step));
+    setScrollTopWithIntent(scroller, targetTop);
+    await waitFrames(2, signal);
+    await waitMs(24, signal);
+    if (signal.aborted) return null;
+    const hit = findBestMatchInChat(chat, anchors, turnRatio);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * Triggers Paseo's older-history pagination at `scrollTop === 0` using real upward `WheelEvent` evidence, then waits
+ * for the async daemon fetch (`[data-testid="load-older-history-spinner"]` or scrollHeight/top-row growth) to settle.
+ */
+async function requestOlderPage(input: {
+  chat: HTMLElement;
+  scroller: HTMLElement;
+  signal: AbortSignal;
+}): Promise<{ loaded: boolean; addedHeight: number; newScrollTop: number }> {
+  const { chat, scroller, signal } = input;
+  const prevHeight = scroller.scrollHeight;
+  const prevTopFp = topRowFingerprint(chat);
+
+  const triggerAtTop = async () => {
+    if (scroller.scrollTop > 1) {
+      setScrollTopWithIntent(scroller, 0);
+      await waitFrames(1, signal);
+    }
+    // Directly satisfies Paseo's `markUpwardViewportInput` at scrollTop <= 1 -> `rearmHistoryStartFromUserIntent()`.
+    signalUpwardUserIntent(scroller);
+    clickOlderSlotOrButton(chat);
+  };
+
+  await triggerAtTop();
+  if (signal.aborted) return { loaded: false, addedHeight: 0, newScrollTop: scroller.scrollTop };
+
+  let sawSpinner = isOlderSpinnerVisible(chat);
+  let grew = false;
+  let retryNudged = false;
+  const startedAt = Date.now();
+
+  while (!signal.aborted) {
+    await waitMs(60, signal);
+    if (signal.aborted) break;
+
+    const nowSpinner = isOlderSpinnerVisible(chat);
+    if (nowSpinner) sawSpinner = true;
+
+    const heightDelta = scroller.scrollHeight - prevHeight;
+    const fpChanged = topRowFingerprint(chat) !== prevTopFp;
+    const anchorShifted = scroller.scrollTop > 40 && heightDelta > 20;
+    if (heightDelta > 20 || fpChanged || anchorShifted) {
+      grew = true;
+    }
+
+    const elapsed = Date.now() - startedAt;
+
+    // If a load started (spinner seen) and now finished (spinner gone) with new content, settle 2 frames and return.
+    if (grew && !nowSpinner) {
+      await waitFrames(2, signal);
+      await waitMs(40, signal);
+      return { loaded: true, addedHeight: Math.max(0, scroller.scrollHeight - prevHeight), newScrollTop: scroller.scrollTop };
+    }
+
+    // Spinner appeared and disappeared with no height growth (rare: empty page or failed fetch).
+    if (sawSpinner && !nowSpinner && elapsed > 300) {
+      if (clickOlderSlotOrButton(chat) && elapsed < SPINNER_LOAD_TIMEOUT_MS / 2) {
+        sawSpinner = isOlderSpinnerVisible(chat);
+        continue;
+      }
+      return { loaded: false, addedHeight: 0, newScrollTop: scroller.scrollTop };
+    }
+
+    // No spinner and no growth yet: try one clean down->up scroll gesture in case Paseo needed an upward delta.
+    if (!sawSpinner && !grew && !retryNudged && elapsed >= 280) {
+      retryNudged = true;
+      if (scroller.scrollHeight > scroller.clientHeight + 80) {
+        setScrollTopWithIntent(scroller, 120);
+        await waitFrames(2, signal);
+        if (signal.aborted) break;
+      }
+      await triggerAtTop();
+      continue;
+    }
+
+    if (!sawSpinner && !grew && elapsed >= SPINNER_APPEAR_WAIT_MS) {
+      return { loaded: false, addedHeight: 0, newScrollTop: scroller.scrollTop };
+    }
+    if (elapsed >= SPINNER_LOAD_TIMEOUT_MS) {
+      return { loaded: grew, addedHeight: Math.max(0, scroller.scrollHeight - prevHeight), newScrollTop: scroller.scrollTop };
+    }
+  }
+
+  return { loaded: false, addedHeight: 0, newScrollTop: scroller.scrollTop };
+}
+
+/**
+ * Locates an item/turn in the adjacent Paseo chat scroll container and scrolls smoothly to it.
  *
  * Strategy:
- * 0. Immediate search of the currently rendered DOM (zero scroll jitter for loaded turns).
+ * 0. Immediate search of the currently mounted DOM (0ms, zero scroll jitter for visible rows).
  * 1. Virtualization probe at `maxScroll * turnRatio` for already-loaded long chats.
- * 2. Progressive scroll-to-top / load-earlier pagination (up to 10 pages) when Paseo has only loaded tail history.
- * 3. Bounded viewport sweep outward from `turnRatio` if a virtualized list mounted rows outside the first probe.
- * Restores the original scroll position if no match can be found.
+ * 2. Upward sweep through already-loaded virtualised history from current position to top (`scrollTop = 0`).
+ * 3. Progressive older-history pagination (up to 25 async pages using Paseo's upward wheel-input trigger + spinner
+ *    observer), sweeping through EACH newly prepended band `[newScrollTop .. 0]` as it arrives.
+ * 4. Downward sweep from `originalScrollTop` to bottom (in case user was reading older history and clicked a recent node).
+ * Restores the original scroll position if nothing can be matched.
  */
 export async function jumpToTurnInChat(input: {
   panelElement: HTMLElement | null;
@@ -437,82 +599,104 @@ export async function jumpToTurnInChat(input: {
   if (!chat) return { status: 'not_found', reason: 'no_chat' };
   if (anchors.length === 0) return { status: 'not_found', reason: 'no_record' };
 
+  const scroller = resolveScrollElement(chat);
+
+  // Pass 0: Check currently mounted DOM first.
   const immediate = findBestMatchInChat(chat, anchors, turnRatio);
   if (immediate) {
-    scrollAndHighlight(immediate.element);
+    scrollAndHighlight(immediate.element, scroller);
     return { status: 'jumped', matchedText: immediate.matchedText };
   }
 
-  const scroller = resolveScrollElement(chat);
   const originalScrollTop = scroller.scrollTop;
   const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-  if (maxScroll <= 10) return { status: 'not_found', reason: 'not_in_chat' };
+  const canPaginateUp = chat.querySelector(OLDER_SLOT_SELECTOR) !== null || maxScroll > 10;
+  if (!canPaginateUp) return { status: 'not_found', reason: 'not_in_chat' };
 
-  // Pass 1: Probe estimated vertical position in case the list is virtualized with history already loaded.
-  if (turnRatio < 0.92 && scroller.scrollHeight > scroller.clientHeight * 2.5) {
-    setScrollTopAndNotify(scroller, Math.round(maxScroll * turnRatio));
-    await waitMs(160, signal);
+  // Pass 1: Fast probe near estimated position if already-loaded content is tall.
+  if (maxScroll > scroller.clientHeight * 1.5) {
+    const probeTop = Math.round(maxScroll * turnRatio);
+    setScrollTopWithIntent(scroller, probeTop);
+    await waitFrames(2, signal);
+    await waitMs(40, signal);
     if (signal.aborted) return { status: 'aborted' };
     const probed = findBestMatchInChat(chat, anchors, turnRatio);
     if (probed) {
-      scrollAndHighlight(probed.element);
+      scrollAndHighlight(probed.element, scroller);
       return { status: 'jumped', matchedText: probed.matchedText };
     }
   }
 
-  // Pass 2: Trigger Paseo's load-earlier history pagination at the top of the chat.
+  // Pass 2: Sweep upward through already-loaded virtualised history down to just before Paseo's auto-load threshold.
+  if (maxScroll > 10) {
+    const localUp = await sweepRange({
+      chat, scroller, anchors, turnRatio,
+      fromTop: Math.min(originalScrollTop, maxScroll),
+      toTop: Math.min(HISTORY_SWEEP_STOP_PX, maxScroll),
+      maxSteps: MAX_LOCAL_SWEEP_STEPS,
+      signal,
+    });
+    if (signal.aborted) return { status: 'aborted' };
+    if (localUp) {
+      scrollAndHighlight(localUp.element, scroller);
+      return { status: 'jumped', matchedText: localUp.matchedText };
+    }
+  }
+
+  // Pass 3: Load older pages from Paseo's daemon one page at a time, scanning each newly prepended region.
   for (let page = 0; page < MAX_LOAD_PAGES; page += 1) {
     if (signal.aborted) return { status: 'aborted' };
-    const prevHeight = scroller.scrollHeight;
-    const prevTop = firstTextFingerprint(chat);
-    // Nudge away from 0 first on subsequent passes so edge-triggered onScroll listeners still fire.
-    if (scroller.scrollTop <= 2 && scroller.scrollHeight > scroller.clientHeight + 20) {
-      setScrollTopAndNotify(scroller, 24);
-      await waitMs(32, signal);
-      if (signal.aborted) return { status: 'aborted' };
-    }
-    const updatePromise = waitForChatUpdate(chat, 1000, 160, signal);
-    setScrollTopAndNotify(scroller, 0);
-    clickLoadEarlierIfPresent(chat);
-    await updatePromise;
+    const { loaded, addedHeight, newScrollTop } = await requestOlderPage({ chat, scroller, signal });
     if (signal.aborted) return { status: 'aborted' };
+    if (!loaded) break;
 
-    const loaded = findBestMatchInChat(chat, anchors, turnRatio);
-    if (loaded) {
-      scrollAndHighlight(loaded.element);
-      return { status: 'jumped', matchedText: loaded.matchedText };
-    }
-    const grew = scroller.scrollHeight > prevHeight + 20 || firstTextFingerprint(chat) !== prevTop;
-    if (!grew) break;
-  }
-
-  // Pass 3: Bounded sweep outward from the estimated position for virtualized chats whose turns vary in height.
-  const latestMax = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-  const stepSize = Math.max(240, Math.round(scroller.clientHeight * 0.85));
-  if (latestMax > stepSize * 2) {
-    const center = Math.round(latestMax * turnRatio);
-    const offsets: number[] = [];
-    for (let k = 1; offsets.length < MAX_VIRTUAL_SWEEP_STEPS; k += 1) {
-      const up = center - k * stepSize;
-      const down = center + k * stepSize;
-      if (up >= 0) offsets.push(up);
-      if (down <= latestMax && offsets.length < MAX_VIRTUAL_SWEEP_STEPS) offsets.push(down);
-      if (up < 0 && down > latestMax) break;
-    }
-    for (const offset of offsets) {
-      if (signal.aborted) return { status: 'aborted' };
-      setScrollTopAndNotify(scroller, offset);
-      await waitMs(90, signal);
-      if (signal.aborted) return { status: 'aborted' };
-      const swept = findBestMatchInChat(chat, anchors, turnRatio);
-      if (swept) {
-        scrollAndHighlight(swept.element);
-        return { status: 'jumped', matchedText: swept.matchedText };
-      }
+    // Paseo shifts `scrollTop` down by ~addedHeight to preserve the reading anchor; sweep the newly loaded band above it!
+    const scanStart = Math.max(newScrollTop, addedHeight);
+    const hitInNewPage = await sweepRange({
+      chat, scroller, anchors, turnRatio,
+      fromTop: scanStart,
+      toTop: Math.min(HISTORY_SWEEP_STOP_PX, scanStart),
+      maxSteps: MAX_LOCAL_SWEEP_STEPS,
+      signal,
+    });
+    if (signal.aborted) return { status: 'aborted' };
+    if (hitInNewPage) {
+      scrollAndHighlight(hitInNewPage.element, scroller);
+      return { status: 'jumped', matchedText: hitInNewPage.matchedText };
     }
   }
 
-  // Nothing matched; leave the user's scroll position where they started.
-  if (!signal.aborted) setScrollTopAndNotify(scroller, originalScrollTop);
+  // Final check at the very top (`scrollTop = 0`) once all older pages have been exhausted, in case row 0 sits above 104px.
+  if (scroller.scrollTop > 0) {
+    setScrollTopWithIntent(scroller, 0);
+    await waitFrames(2, signal);
+    await waitMs(30, signal);
+    if (signal.aborted) return { status: 'aborted' };
+    const veryTop = findBestMatchInChat(chat, anchors, turnRatio);
+    if (veryTop) {
+      scrollAndHighlight(veryTop.element, scroller);
+      return { status: 'jumped', matchedText: veryTop.matchedText };
+    }
+  }
+
+  // Pass 4: If user was scrolled up reading old history and clicked a newer node below `originalScrollTop`, sweep down.
+  const finalMax = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  if (originalScrollTop < finalMax - scroller.clientHeight * 0.5) {
+    const localDown = await sweepRange({
+      chat, scroller, anchors, turnRatio,
+      fromTop: originalScrollTop,
+      toTop: finalMax,
+      maxSteps: MAX_LOCAL_SWEEP_STEPS,
+      signal,
+    });
+    if (signal.aborted) return { status: 'aborted' };
+    if (localDown) {
+      scrollAndHighlight(localDown.element, scroller);
+      return { status: 'jumped', matchedText: localDown.matchedText };
+    }
+  }
+
+  // Nothing matched; restore the user's starting scroll position cleanly.
+  if (!signal.aborted) setScrollTopWithIntent(scroller, originalScrollTop);
   return { status: 'not_found', reason: 'not_in_chat' };
 }
