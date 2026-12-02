@@ -23,9 +23,9 @@ import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
 declare const TASK_MANAGER_REVISION: string | null;
 type Colors = PluginTheme['colors'];
 const previews = [
-  { name: 'Board', image: boardPreview, description: 'See which projects need your input and which milestone is next.' },
-  { name: 'Inbox', image: inboxPreview, description: 'Answer project questions, open the source session or snooze a reminder.' },
-  { name: 'Steward', image: stewardPreview, description: 'Ask about progress, blockers and decisions while keeping the project in view.' },
+  { name: 'Home', image: boardPreview, description: 'Track every project across Focus and Later, switch by area, and see which sessions need you.' },
+  { name: 'Review', image: inboxPreview, description: 'Walk through Focus projects weekly, review model updates, and undo or reprioritize in one place.' },
+  { name: 'Steward', image: stewardPreview, description: 'Ask about progress, experiments and decisions while keeping the project and its sources in view.' },
 ] as const;
 const sections = [
   { name: 'Sources', icon: 'Server', hint: 'Choose the hosts to collect, then check their last sync.' },

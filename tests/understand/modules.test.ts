@@ -570,6 +570,29 @@ describe('the scheduler', () => {
     t.setNow(new Date(Date.parse(NOW) + SESSION_COOLDOWN_MS).toISOString());
     expect(await scheduler.tick()).toBe('skipped');
   });
+
+  test('when fillModules is on, curate only links sessions and creates projects, and skips legacy triage and restage', async () => {
+    const p = project('build', 'Importer');
+    session(S, 3, p);
+    t.db.prepare('DELETE FROM project_reviews').run();
+    // A pending legacy question and an unreviewed legacy stage should both be ignored when fillModules is on.
+    t.db.prepare(`INSERT INTO questions (id, kind, project_id, prompt, context, options, status, dedupe_key, evidence, created_by, created_at) VALUES ('q_legacy', 'confirm', ?, 'Close?', 'ctx', '[]', 'pending', 'topic:legacy', '[]', 'ai:curator', ?)`).run(p, NOW);
+    t.db.prepare('UPDATE projects SET stage_rules_seen = 0 WHERE id = ?').run(p);
+    // An old uncurated digest triggers curate immediately.
+    t.db.prepare(`INSERT INTO digests (session_key, ts_start, ts_end, json, curated, backfill, created_at) VALUES (?, ?, ?, '{}', 0, 0, '2026-01-01T00:00:00.000Z')`).run(S, NOW, NOW);
+
+    const seenTools: string[][] = [];
+    const { runner, calls } = model(async (tools, call) => {
+      seenTools.push(Object.keys(tools).sort());
+      expect(call.prompt).not.toContain('待回答的问题');
+    });
+    const scheduler = new Scheduler(t.db, t.deps, runner, MODELS, undefined, { fillModules: true });
+    expect(await scheduler.tick()).toBe('curated');
+    // After curate finishes, neither legacy triage nor legacy restage runs.
+    expect(await scheduler.tick()).toBe('idle');
+    expect(calls).toHaveLength(1);
+    expect(seenTools[0]).toEqual(['create_project', 'get_project', 'get_session', 'get_turn', 'link_session', 'update_project']);
+  });
 });
 
 // ---- migration ---------------------------------------------------------------------------------------------------

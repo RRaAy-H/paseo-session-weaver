@@ -179,7 +179,7 @@ test('understanding settings are optional and oauthTokenFile resolves relative t
     digestModel: 'claude-haiku-5-5',
     curateModel: 'claude-sonnet-5-5',
     oauthTokenFile: undefined,
-    fillModules: false,
+    fillModules: true,
   });
 
   const custom = loadServerConfig(
@@ -194,8 +194,8 @@ test('understanding settings are optional and oauthTokenFile resolves relative t
     curateModel: 'm-curate',
     oauthTokenFile: join(dir, 'secrets', 'token'),
   });
-  expect(understandingSettings(custom)).toEqual({ ...custom.understanding, fillModules: false });
-  expect(understandingSettings(loadServerConfig(await configFile({ ...base, understanding: { fillModules: true } }))).fillModules).toBe(true);
+  expect(understandingSettings(custom)).toEqual({ ...custom.understanding, fillModules: true });
+  expect(understandingSettings(loadServerConfig(await configFile({ ...base, understanding: { fillModules: false } }))).fillModules).toBe(false);
 
   const absolute = loadServerConfig(await configFile({ ...base, understanding: { oauthTokenFile: '/etc/agent-pm/token' } }));
   expect(absolute.understanding).toEqual({ oauthTokenFile: '/etc/agent-pm/token' });

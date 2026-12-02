@@ -56,6 +56,18 @@ function SessionMapPanel({ agentId, serverId }: { agentId: string; serverId: str
   </Frame>;
 }
 
+/** The map of a session opened by its short address (`s:<short>`), e.g. from a Steward citation. */
+export function SessionMapByAddress({ address }: { address: string }): ReactElement {
+  const { navigation } = useBase();
+  const query = useBaseQuery(baseSessionMap, { session: address });
+  const map = query.data && 'value' in query.data && query.data.value !== null ? query.data.value : undefined;
+  return <Frame scrollTopOnPhone top={<Top map={map} onOpen={map?.agent && navigation ? () => navigation.openAgent(map.agent!) : undefined} />}>
+    <Loaded query={query}>{(value) => value === null
+      ? <Empty title="Session not found" text={`No collected session matches ${address}.`} />
+      : <Timeline map={value} />}</Loaded>
+  </Frame>;
+}
+
 function Top({ map, onOpen }: { map: SessionMap | undefined; onOpen: (() => void) | undefined }): ReactElement {
   return <View style={{ paddingVertical: 10, gap: 8 }}>
     {/* Paseo's tab already says "Session map"; the session's title is what a phone, where the map covers the conversation, would lose. */}

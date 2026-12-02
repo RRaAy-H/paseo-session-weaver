@@ -330,24 +330,37 @@ function getProjectTool(db: DatabaseSync, deps: DomainDeps, run: RunState): Tool
 
 // ---- the set -----------------------------------------------------------------------------------------------------
 
+/** Ops the curator keeps once the old board is retired: project creation, basic fields, and session linking. */
+const MODULES_ONLY_OPS = new Set<OpName>(['create_project', 'update_project', 'link_session']);
+
 /**
  * The tools one curator run gets: the write tools of spec section 11 (each a thin wrapper over `execute` as
- * `ai:curator`), `ask_user` and a read-only `get_project`. There is deliberately no `unlock_field`, `revert_event`,
- * `delete_*` or `unlink_session`. Evidence may only cite digests in `batch` and chunks that exist. The tools update
- * `batch.landedWrites` and stop working once `batch.closed` is set (see `CuratorBatch`).
+ * `ai:curator`), `ask_user` and a read-only `get_project`. When `modulesOnly` is true (old board retired), only
+ * project creation, metadata updates, and session linking remain — project modules are maintained from session
+ * chapters instead, and no old-board todos, milestones, decisions, blockers, or Inbox questions are written.
+ * There is deliberately no `unlock_field`, `revert_event`, `delete_*` or `unlink_session`. Evidence may only cite
+ * digests in `batch` and chunks that exist. The tools update `batch.landedWrites` and stop working once `batch.closed`
+ * is set (see `CuratorBatch`).
  */
-export function curatorTools(db: DatabaseSync, deps: DomainDeps, batch: CuratorBatch, opts: { reconcile?: boolean } = {}): ToolDef[] {
+export function curatorTools(db: DatabaseSync, deps: DomainDeps, batch: CuratorBatch, opts: { reconcile?: boolean; modulesOnly?: boolean } = {}): ToolDef[] {
   const run: RunState = { inspected: new Set(), ids: new Set(batch.digestIds), batch };
-  const writes: Array<{ op: OpName; description: string }> = [
-    ...WRITE_OPS,
-    { op: 'mark_checked', description: '用 get_turn 核实条目后记录核对时间与回合依据。' },
-  ];
-  if (opts.reconcile) for (const op of ['delete_todo','delete_milestone','delete_decision','delete_blocker'] as const) {
+  const writes: Array<{ op: OpName; description: string }> = opts.modulesOnly
+    ? WRITE_OPS.filter((spec) => MODULES_ONLY_OPS.has(spec.op))
+    : [
+        ...WRITE_OPS,
+        { op: 'mark_checked', description: '用 get_turn 核实条目后记录核对时间与回合依据。' },
+      ];
+  if (opts.reconcile && !opts.modulesOnly) for (const op of ['delete_todo','delete_milestone','delete_decision','delete_blocker'] as const) {
     writes.push({ op, description: '项目重新整理时去掉重复或已失效的条目；用户创建或编辑过的条目仍须用户确认，不能用删除伪造完成。' });
   }
   const reads = sessionTools(db, deps, true, run.inspected).map(tool => ({
     ...tool,
     handler: async (args: Record<string, unknown>) => batch.closed ? ENDED : tool.handler(args),
   }));
-  return [...writes.map((spec) => writeTool(db, deps, run, spec)), askTool(db, deps, run), getProjectTool(db, deps, run), ...reads];
+  return [
+    ...writes.map((spec) => writeTool(db, deps, run, spec)),
+    ...(opts.modulesOnly ? [] : [askTool(db, deps, run)]),
+    getProjectTool(db, deps, run),
+    ...reads,
+  ];
 }

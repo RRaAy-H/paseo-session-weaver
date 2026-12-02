@@ -24,7 +24,7 @@ import type { StreamMessage } from '../../src/shared/stream-protocol.ts';
 import { mapQueue } from '../../src/understand/chapters.ts';
 import {
   baseAreas, baseAreasWrite, baseBriefing, baseChanges, baseHome, baseMapQueue, baseModule, baseOperate, baseProject, baseProjectChanges, baseRecord, baseSearch,
-  baseSeen, baseSessionMap, baseSessions,
+  baseSeen, baseSessionMap, baseSessions, baseWorkspace,
 } from '../shared/base.ts';
 
 import { readBoardSource } from './board-source.ts';
@@ -103,6 +103,15 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
   };
 
   server.handle(baseHome, ({ area, language }) => read(({ db, sources }, now) => ({ ...homeLines(db, now, { area }, language), sources: collectionHealth(db, sources.config, now) })));
+  server.handle(baseWorkspace, ({ directory, serverId, language }) => read(({ db }, now) => {
+    const sessions = db.prepare(`SELECT DISTINCT o.session_key FROM session_sources o JOIN ingest_sources s USING(source_id)
+      WHERE s.kind='paseo' AND s.server_id=? AND o.cwd=?`).all(serverId, directory);
+    if (!sessions.length) return [];
+    const links = sessionLinks(db);
+    const ids = new Set(sessions.flatMap((observation) => links.get(String(observation.session_key)) ?? []).map((project) => project.id));
+    if (ids.size === 0) return [];
+    return homeLines(db, now, {}, language).lines.filter((line) => ids.has(line.project_id));
+  }));
   server.handle(baseProject, ({ id, language }) => read(({ db }, now) => {
     const board = getProjectBoard(db, now, id, language);
     if (board === null) return null;

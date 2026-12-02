@@ -22,24 +22,24 @@ test('Historical workstream tables keep their source events, code, bullets and e
     ['↳ Still open', '• preset_10t() (t_fa4f9cfad4af)\n• Expert count', 'timeline #3147, #3157'],
     ['Compatibility', 'std::a|b and a|b', 'PR #8', 'additional context'],
   ]);
-  expect(result.batches.flat()).toEqual(['b_323a65e15dac', 'event:3147', 'event:3157', 'p_4cf2f44b094f', 't_fa4f9cfad4af']);
+  expect(result.batches.flat()).toEqual(['event:3147', 'event:3157', 'p_4cf2f44b094f']);
 });
 
 test('Explicit linked flow and chart steps preserve their order and exact source destinations', () => {
-  const { blocks, references, namedLabels, batches } = parseStewardAnswer('流程：[Import](t_import) → [Review](s:abc12345#4.2)\nChart: [Open](p_first) = 0 | [Done](p_second) = 12');
-  expect(references).toEqual(['t_import', 's:abc12345#4.2', 'p_first', 'p_second']);
-  expect(namedLabels).toMatchObject({ t_import: 'Import', p_first: 'Open' });
+  const { blocks, references, namedLabels, batches } = parseStewardAnswer('流程：[Import](event:12) → [Review](s:abc12345#4.2)\nChart: [Open](p_first) = 0 | [Done](p_second) = 12');
+  expect(references).toEqual(['event:12', 's:abc12345#4.2', 'p_first', 'p_second']);
+  expect(namedLabels).toMatchObject({ 'event:12': 'Import', p_first: 'Open' });
   expect(batches).toEqual([]);
   expect(blocks).toEqual([
-    { kind: 'flow', steps: [expect.objectContaining({ text: 'Import', address: 't_import' }),
-      expect.objectContaining({ text: 'Review', route: { screenId: 'turn', params: { address: 's:abc12345#4', item: 's:abc12345#4.2' } } })] },
-    { kind: 'chart', bars: [{ count: 0, source: expect.objectContaining({ text: 'Open', address: 'p_first' }) },
-      { count: 12, source: expect.objectContaining({ text: 'Done', address: 'p_second' }) }] },
+    { kind: 'flow', steps: [expect.objectContaining({ text: 'Import', address: 'event:12', route: { screenId: 'base-record', params: { address: 'event:12' } } }),
+      expect.objectContaining({ text: 'Review', route: { screenId: 'base-record', params: { address: 's:abc12345#4.2' } } })] },
+    { kind: 'chart', bars: [{ count: 0, source: expect.objectContaining({ text: 'Open', address: 'p_first', route: { screenId: 'base-project', params: { id: 'p_first' } } }) },
+      { count: 12, source: expect.objectContaining({ text: 'Done', address: 'p_second', route: { screenId: 'base-project', params: { id: 'p_second' } } }) }] },
   ]);
 });
 test.each([
-  'Flow: [Import](t_import) → an unlinked step',
-  'Flow: [Import](t_import) → [Public site](https://example.org)',
+  'Flow: [Import](event:12) → an unlinked step',
+  'Flow: [Import](event:12) → [Public site](https://example.org)',
   '[A](p_a) → [B](p_b)',
   'Chart: [Open](p_a) = -1 | [Done](p_b) = 3',
   'Chart: [Open](p_a) = 1 | [Done](p_b) = 3.5',
@@ -51,12 +51,12 @@ test.each([
 });
 
 test('Code fences preserve examples and never request titles for them', () => {
-  const body = 'Flow: [Import](t_import) → [Review](p_review)\n| Hello | p_test |';
+  const body = 'Flow: [Import](event:12) → [Review](p_review)\n| Hello | p_test |';
   expect(parseStewardAnswer('~~~~md\n' + body + '\n~~~~')).toMatchObject({ blocks: [{ kind: 'code', text: body, language: 'md' }], batches: [], references: [] });
 });
 
 test('Historical raw references are unique and sorted into bounded requests; descriptive labels require no lookup', () => {
-  const refs = Array.from({ length: 165 }, (_, i) => 't_' + i);
+  const refs = Array.from({ length: 165 }, (_, i) => 'event:' + (i + 1));
   const { batches } = parseStewardAnswer('[Named source](p_named) ' + [...refs, ...refs].join(' '));
   expect(batches.map(batch => batch.length)).toEqual([80, 80, 5]);
   expect(batches.flat()).toEqual(refs.sort());

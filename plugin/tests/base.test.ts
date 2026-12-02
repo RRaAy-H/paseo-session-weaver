@@ -489,3 +489,9 @@ test('While the center is not running a read answers with the reason.', async ()
 test('Citation labels name a chapter by its session, its title and the day of its last turn.', async () => {
   expect(citationLabels(center.db, [address + '#c1', address + '#c9'])).toEqual({ [address + '#c1']: 'Importer work › First import · 6 Nov' });
 });
+
+test('base.workspace returns open Home lines linked to sessions in that Paseo workspace directory.', async () => {
+  const { server_id: serverId, cwd } = center.db.prepare(`SELECT s.server_id, o.cwd FROM session_sources o JOIN ingest_sources s USING(source_id) WHERE s.kind='paseo' LIMIT 1`).get() as { server_id: string; cwd: string };
+  expect((await call('workspace', { directory: cwd, serverId, language: 'en' })).value).toMatchObject([{ project_id: project, title: 'Importer', template: 'build' }]);
+  expect((await call('workspace', { directory: '/no-such-workspace', serverId, language: 'en' })).value).toEqual([]);
+});

@@ -34,20 +34,24 @@ function read<I extends z.ZodType, V extends z.ZodType>(name: string, input: I, 
   return defineRpc({ name: 'base.' + name, input, output: z.union([z.object({ reason: text }), z.object({ value })]) });
 }
 
+const homeLine = z.object({
+  project_id: id, title: text, tier: z.enum(['focus', 'later']), priority, stage: z.enum(STAGES), template: template.nullable(), area: optionalText,
+  health, position: optionalText, sentence: optionalText, next_step: optionalText, sessions: sessionCounts, updated_at: text, last_activity_at: text,
+});
 /**
  * The home page: one line per open project, Focus before Later; `area` limits it to one of the user's areas. `closed`
  * are the projects that ended, the latest first: how (`stage`) and when. `sources` says whether collection is healthy:
  * how many sources are configured, how many are not `ok`, and the worst state among them (`null` with none).
  */
 export const baseHome = read('home', scope, z.object({
-  lines: z.object({
-    project_id: id, title: text, tier: z.enum(['focus', 'later']), priority, stage: z.enum(STAGES), template: template.nullable(), area: optionalText,
-    health, position: optionalText, sentence: optionalText, next_step: optionalText, sessions: sessionCounts, updated_at: text, last_activity_at: text,
-  }).array(),
+  lines: homeLine.array(),
   no_project: z.object({ health, sessions: sessionCounts, last_activity_at: optionalText }).nullable(),
   closed: z.object({ project_id: id, title: text, template: template.nullable(), area: optionalText, stage: z.enum(['done', 'abandoned', 'merged']), ended_at: text }).array(),
   sources: z.object({ total: count, not_ok: count, worst: z.enum(['never_reported', 'offline', 'daemon_down', 'ok']).nullable() }),
 }));
+
+/** Open projects linked to sessions observed in one Paseo workspace directory, in Home order. */
+export const baseWorkspace = read('workspace', z.strictObject({ directory: text, serverId: text, language }), homeLine.array());
 
 /**
  * Only on the runs of Experiments: how far the run is from the baseline in effect (the first of its list), in the

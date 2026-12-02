@@ -344,9 +344,11 @@ export class Scheduler {
       return this.curate(now);
     }
 
-    // A question the evidence can settle is settled before the user ever has to look at it.
-    const question = pickTriage(this.db, this.deps.now());
-    if (question !== null) return this.triage(now, question);
+    // Legacy Inbox question triage only runs while the legacy board is still active.
+    if (!this.fillModules) {
+      const question = pickTriage(this.db, this.deps.now());
+      if (question !== null) return this.triage(now, question);
+    }
 
     const realtime = this.pickRealtime(now);
     if (realtime !== null) return this.digest(now, realtime);
@@ -364,7 +366,7 @@ export class Scheduler {
     const queuedMap = pickSessionMap(this.db, true);
     if (queuedMap !== null) return this.sessionMap(now, queuedMap);
 
-    if (this.restageWaitUntil === null || now >= this.restageWaitUntil) {
+    if (!this.fillModules && (this.restageWaitUntil === null || now >= this.restageWaitUntil)) {
       const projects = pickRestageBatch(this.db);
       if (projects.length > 0) return this.restage(now, projects);
     }
@@ -499,7 +501,10 @@ export class Scheduler {
     const ids = pickCurateBatch(this.db);
     this.work = { kind: 'curate', ids, now };
     this.running = 'curate';
-    const outcome = await runCurate(this.db, this.deps, this.runner, ids, { model: this.modelsOf().curate });
+    const outcome = await runCurate(this.db, this.deps, this.runner, ids, {
+      model: this.modelsOf().curate,
+      modulesOnly: this.fillModules,
+    });
     if (outcome.status === 'curated') {
       this.curateFailures = 0;
       this.curateWaitUntil = null;

@@ -2,12 +2,13 @@ import { expect, test } from 'vitest';
 
 import { stewardCitations } from '../client/steward-citations.ts';
 
-test('Each conclusion opens its own source, including the exact message within a turn', () => {
-  const parts = stewardCitations('1. [Build result](s:abcd1234#3.2) passed.\n2. [Migration project](p_7a2e18acb247) needs review.');
+test('Each conclusion opens its own source in the base screens, including turns, chapters, and items', () => {
+  const parts = stewardCitations('1. [Build result](s:abcd1234#3.2) passed.\n2. [Migration project](p_7a2e18acb247) needs review.\n3. [Chapter](s:abcd1234#c2).');
   expect(parts).toEqual([
-    '1. ', { text: 'Build result', address: 's:abcd1234#3.2', route: { screenId: 'turn', params: { address: 's:abcd1234#3', item: 's:abcd1234#3.2' } } },
-    ' passed.\n2. ', { text: 'Migration project', address: 'p_7a2e18acb247', route: { screenId: 'project', params: { id: 'p_7a2e18acb247' } } },
-    ' needs review.',
+    '1. ', { text: 'Build result', address: 's:abcd1234#3.2', route: { screenId: 'base-record', params: { address: 's:abcd1234#3.2' } } },
+    ' passed.\n2. ', { text: 'Migration project', address: 'p_7a2e18acb247', route: { screenId: 'base-project', params: { id: 'p_7a2e18acb247' } } },
+    ' needs review.\n3. ', { text: 'Chapter', address: 's:abcd1234#c2', route: { screenId: 'base-record', params: { address: 's:abcd1234#c2' } } },
+    '.',
   ]);
 });
 
@@ -18,10 +19,8 @@ test('Old answers can cite multiple bare and backticked addresses beside punctua
   ]);
 });
 
-test('Work cited in a portfolio answer can point to a task without a project scope', () => {
-  expect(stewardCitations('[Verify import](t_9a010228d1e6)')).toEqual([
-    expect.objectContaining({ text: 'Verify import', address: 't_9a010228d1e6', route: expect.any(Object) }),
-  ]);
+test('Retired legacy work-item IDs stay plain text rather than opening dead screens', () => {
+  expect(stewardCitations('[Verify import](t_9a010228d1e6)')).toEqual(['[Verify import](t_9a010228d1e6)']);
 });
 
 test('Malformed references, unrelated links, identifiers, and code blocks stay readable', () => {

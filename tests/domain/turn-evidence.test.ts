@@ -5,7 +5,6 @@ import { getEvidence } from '../../src/domain/evidence.ts';
 import { execute } from '../../src/domain/execute.ts';
 import { getProject } from '../../src/domain/read.ts';
 import { readTools } from '../../src/mcp/read-tools.ts';
-import { runBlockerReview } from '../../src/understand/blocker-review.ts';
 import { curatorTools } from '../../src/understand/curator-tools.ts';
 import { renderProjectMarkdown } from '../../src/understand/render.ts';
 import { agent, event, PaseoWriter, startCenter, type Center } from '../helpers/center.ts';
@@ -132,36 +131,5 @@ describe('refusal visibility', () => {
     }
     expect(session.text).toContain('private-answer');
     expect(turn.text).toContain('private-command');
-  });
-});
-
-test('blocker review records a check when the model opens and cites a turn', async () => {
-  const user = (op: Parameters<typeof execute>[2]['op'], args: Record<string, unknown>) =>
-    execute(center.db, deps, { op, args, actor: 'user' });
-  user('create_project', { title: 'sample' });
-  user('set_blocker', { project: 'p_sample', text: 'waiting', kind: 'user' });
-  user('link_session', { project: 'p_sample', session: 'claude:abcd1234' });
-  const review = await runBlockerReview(
-    center.db,
-    deps,
-    async (call) => {
-      const tool = call.tools!.find((t) => t.name === 'get_turn')!;
-      expect((await tool.handler({ turn: ref })).text).toContain('private-answer');
-      return {
-        ok: true,
-        text: '',
-        structured: { verdicts: [{ blocker_id: 'b_sample', verdict: 'keep', reason: 'checked the conversation', evidence: [ref] }] },
-        usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0 },
-        costUsd: 0,
-        durationMs: 1,
-      };
-    },
-    'test-model',
-    'p_sample',
-  );
-  expect(review.ok).toBe(true);
-  expect(getProject(center.db, center.now, 'p_sample')!.blockers[0]).toMatchObject({
-    checked_ref: ref,
-    checked_at: center.now.toISOString(),
   });
 });

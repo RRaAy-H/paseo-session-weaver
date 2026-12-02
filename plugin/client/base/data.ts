@@ -30,7 +30,7 @@ export function isStale(change: Change, queryKey: readonly unknown[]): boolean {
   if (change === 'ready') return true;
   const read = String(queryKey[2]);
   const input = queryKey[3] as { id?: string; project?: string; session?: string; address?: string };
-  if (read === 'home' || read === 'briefing' || read === 'areas' || read === 'search') return change.home;
+  if (read === 'home' || read === 'briefing' || read === 'areas' || read === 'search' || read === 'workspace') return change.home;
   if (read === 'project') return change.projects.includes(input.id!);
   if (read === 'sessions' && input.project === undefined) return change.home;
   if (read === 'module' || read === 'sessions' || read === 'project-changes') return change.projects.includes(input.project!);

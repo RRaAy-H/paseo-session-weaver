@@ -50,8 +50,8 @@ export const ServerConfig = z
          */
         jevKeyFile: z.string().min(1).optional(),
         /**
-         * Keep the project modules up to date from session chapters (templates, routing, filling). Off until the
-         * projects have been migrated to modules: turned on before that, it would hand out templates on its own.
+         * Keep the project modules up to date from session chapters (templates, areas, routing, filling) and stop
+         * legacy board writes. On by default; set to `false` only while migrating an older database.
          */
         fillModules: z.boolean().optional(),
       })
@@ -104,7 +104,7 @@ export function understandingSettings(config: ServerConfig): UnderstandingSettin
     digestModel: u.digestModel ?? DEFAULT_DIGEST_MODEL,
     curateModel: u.curateModel ?? DEFAULT_CURATE_MODEL,
     oauthTokenFile: u.oauthTokenFile,
-    fillModules: u.fillModules ?? false,
+    fillModules: u.fillModules ?? true,
   };
 }
 
