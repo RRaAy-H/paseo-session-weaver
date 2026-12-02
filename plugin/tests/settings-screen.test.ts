@@ -1,0 +1,149 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('react-native', () => ({ Platform: { OS: 'web' }, Pressable: 'Pressable', ScrollView: 'ScrollView', Switch: 'Switch', Text: 'Text', TextInput: 'TextInput', View: 'View' }));
+vi.mock('@getpaseo/plugin/client', () => ({ useHosts: vi.fn(), usePaseo: vi.fn(), useRpc: vi.fn(), useSettings: vi.fn(), useSubscription: vi.fn() }));
+vi.mock('@getpaseo/plugin/client/ui', () => ({ ExternalLink: 'ExternalLink', Icon: 'Icon', Markdown: 'Markdown', SettingsRow: 'SettingsRow' }));
+vi.mock('../OVERVIEW.md', () => ({ default: '# task-manager\n\nBody text. See [setup guide](README.md).\n![old](assets/x.png)\n' }));
+vi.mock('../CHANGELOG.md', () => ({ default: '# Changelog\n' }));
+
+type SettingsTabName = 'Sources' | 'Projects' | 'Models' | 'System' | 'Version';
+type SettingsTone = 'muted' | 'accent' | 'success' | 'warning' | 'danger';
+type SettingsScreenExports = {
+  SETTINGS_TABS: ReadonlyArray<{ name: SettingsTabName; icon: string; heading: string; hint: string }>;
+  CORE_FEATURES: ReadonlyArray<{ id: string; icon: string; title: string; short: string; where: string; tab: SettingsTabName; tabCta: string; summary: string }>;
+  resolveSettingsTab(requested?: string): SettingsTabName;
+  formatOverviewBody(raw: string): string;
+  deriveSettingsStatus(input: {
+    center?: { running: boolean; reason: string };
+    selectedHostsCount?: number;
+    machines?: ReadonlyArray<{ state: string }>;
+    stoppedMaps?: number;
+  }): { pill: { label: string; tone: SettingsTone }; tabAlerts: Partial<Record<SettingsTabName, SettingsTone>> };
+};
+
+// Keep react-native and *.md client imports out of server tsconfig while still exercising the live client module in Vitest.
+const settingsScreenPath = ['..', 'client', 'settings-screen.tsx'].join('/');
+const { CORE_FEATURES, deriveSettingsStatus, formatOverviewBody, resolveSettingsTab, SETTINGS_TABS } =
+  (await import(/* @vite-ignore */ settingsScreenPath)) as SettingsScreenExports;
+
+const PLUGIN_DIR = resolve(import.meta.dirname, '..');
+const readPluginFile = (relativePath: string) => readFileSync(resolve(PLUGIN_DIR, relativePath), 'utf8');
+
+describe('settings screen metadata & helpers', () => {
+  it('exposes the five settings tabs in order and resolves tab params cleanly', () => {
+    expect(SETTINGS_TABS.map(tab => tab.name)).toEqual(['Sources', 'Projects', 'Models', 'System', 'Version']);
+    expect(resolveSettingsTab()).toBe('Sources');
+    expect(resolveSettingsTab('Version')).toBe('Version');
+    expect(resolveSettingsTab('projects')).toBe('Projects');
+    expect(resolveSettingsTab('MODELS')).toBe('Models');
+    expect(resolveSettingsTab('unknown-tab')).toBe('Sources');
+  });
+
+  it('showcases all four core Task Manager capabilities and links each to a valid settings tab', () => {
+    const validTabs = new Set(SETTINGS_TABS.map(tab => tab.name));
+    expect(CORE_FEATURES.map(feature => feature.id)).toEqual(['home', 'projects', 'session-map', 'review-steward']);
+    for (const feature of CORE_FEATURES) {
+      expect(validTabs.has(feature.tab)).toBe(true);
+      expect(feature.title.length).toBeGreaterThan(0);
+      expect(feature.summary.length).toBeGreaterThan(20);
+      expect(feature.where.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('formats overview markdown by removing top heading, images, and expanding README links', () => {
+    const formatted = formatOverviewBody('# task-manager\n\nHello.\n![img](assets/foo.png)\nSee [guide](README.md).\n');
+    expect(formatted).not.toContain('# task-manager');
+    expect(formatted).not.toContain('assets/foo.png');
+    expect(formatted).toContain('https://github.com/yiju-zhao/paseo-task-manager/blob/main/plugin/README.md');
+  });
+
+  it('derives live status pills and tab alerts accurately from host, center, and map states', () => {
+    expect(deriveSettingsStatus({ center: { running: false, reason: 'db missing' }, selectedHostsCount: 2 }))
+      .toEqual({ pill: { label: 'Center offline', tone: 'warning' }, tabAlerts: { System: 'warning' } });
+
+    expect(deriveSettingsStatus({ center: { running: true, reason: '' }, selectedHostsCount: 0 }))
+      .toEqual({ pill: { label: 'Select a host', tone: 'warning' }, tabAlerts: { Sources: 'warning' } });
+
+    expect(deriveSettingsStatus({
+      center: { running: true, reason: '' },
+      selectedHostsCount: 2,
+      machines: [{ state: 'ok' }, { state: 'ok' }],
+      stoppedMaps: 0,
+    })).toEqual({ pill: { label: 'Online · 2 hosts', tone: 'success' }, tabAlerts: {} });
+
+    expect(deriveSettingsStatus({
+      center: { running: true, reason: '' },
+      selectedHostsCount: 2,
+      machines: [{ state: 'ok' }, { state: 'offline' }],
+      stoppedMaps: 3,
+    })).toEqual({ pill: { label: '1/2 hosts online', tone: 'warning' }, tabAlerts: { Sources: 'warning', Projects: 'warning' } });
+
+    expect(deriveSettingsStatus({ center: { running: true, reason: '' }, selectedHostsCount: 1 }))
+      .toEqual({ pill: { label: 'Center online', tone: 'success' }, tabAlerts: {} });
+  });
+});
+
+describe('OVERVIEW.md, manifest, and React Native compatibility', () => {
+  it('documents current core capabilities and all five tabs without retired board copy', () => {
+    const overview = readPluginFile('OVERVIEW.md');
+    for (const phrase of [
+      'Home & Areas',
+      'Focus',
+      'Later',
+      'Modular Project Pages',
+      'Build',
+      'Research',
+      'Decision',
+      'Pipeline',
+      'Operations',
+      'Recurring',
+      'Session Map',
+      'Weekly Review',
+      'Ask Steward',
+      '**Sources**',
+      '**Projects**',
+      '**Models**',
+      '**System**',
+      '**Version**',
+    ]) {
+      expect(overview).toContain(phrase);
+    }
+    for (const retired of ['Inbox', 'snooze', 'Needs attention, In progress', 'assets/project-board.png', 'all four tabs']) {
+      expect(overview).not.toContain(retired);
+    }
+  });
+
+  it('keeps manifest metadata intact while reflecting current capabilities', () => {
+    const manifest = JSON.parse(readPluginFile('paseo-plugin.json')) as {
+      id: string;
+      requirements: { paseo: string };
+      description: string;
+    };
+    expect(manifest.id).toBe('task-manager');
+    expect(manifest.requirements.paseo).toBe('>=0.17.0');
+    expect(manifest.description).not.toMatch(/blockers|inbox/i);
+    expect(manifest.description).toMatch(/project pages/i);
+    expect(manifest.description).toMatch(/session maps/i);
+  });
+
+  it('keeps all edited settings files React Native compatible and free of stale previews or private names', () => {
+    const files = [
+      'client/settings-screen.tsx',
+      'client/settings-look.tsx',
+      'client/settings-controls.tsx',
+      'client/source-settings.tsx',
+      'client/base/settings.tsx',
+      'OVERVIEW.md',
+    ];
+    for (const file of files) {
+      const content = readPluginFile(file);
+      expect(content).not.toMatch(/<(?:div|span|button|input|section|header|footer|ul|li|p|a)[\s>]/);
+      expect(content).not.toMatch(/\bclassName=|\bonClick=/);
+      expect(content).not.toMatch(/assets\/previews\/(?:board|inbox|steward)\.jpg/);
+      expect(content).not.toMatch(/\b(?:OneSent|OneHome)\b/);
+    }
+  });
+});

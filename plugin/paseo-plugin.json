@@ -1,7 +1,7 @@
 {
   "id": "task-manager",
   "name": "task-manager",
-  "description": "Track projects, review blockers and ask Steward about work across your Paseo hosts.",
+  "description": "Turn Paseo agent sessions into modular project pages, live session maps, weekly reviews, and Steward Q&A across your hosts.",
   "requirements": {
     "paseo": ">=0.17.0"
   },

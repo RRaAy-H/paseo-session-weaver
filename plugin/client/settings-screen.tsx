@@ -1,63 +1,499 @@
 import type { PluginTheme } from '@getpaseo/plugin';
-import { useRpc, type PluginSurfaceProps } from '@getpaseo/plugin/client';
+import { useRpc, useSettings, type PluginSurfaceProps } from '@getpaseo/plugin/client';
 import { Icon, Markdown, SettingsRow as HostRow } from '@getpaseo/plugin/client/ui';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Image, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 
 import manifest from '../paseo-plugin.json' with { type: 'json' };
 import pkg from '../package.json' with { type: 'json' };
 import overview from '../OVERVIEW.md';
-import boardPreview from '../assets/previews/board.jpg';
-import inboxPreview from '../assets/previews/inbox.jpg';
-import stewardPreview from '../assets/previews/steward.jpg';
-import { DatabaseSettings, HostSettings, StoragePreferences } from './settings-controls.tsx';
-import { SettingsLook, SettingsRow, SettingsSection, settingsLook, useSettingsLook } from './settings-look.tsx';
+import { baseMapQueue } from '../shared/base.ts';
+import { boardOverview } from '../shared/board.ts';
+import { catalogOverview, centerStatus, settings } from '../shared/settings.ts';
+import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
+import { useCatalogDetails } from './catalog-details.ts';
 import { ModelSettings } from './models.tsx';
 import { ReleaseNotes } from './release-notes.tsx';
-import { useCatalogDetails } from './catalog-details.ts';
-import { catalogOverview } from '../shared/settings.ts';
+import { DatabaseSettings, HostSettings, StoragePreferences } from './settings-controls.tsx';
+import { SettingsBadge, SettingsLook, SettingsRow, SettingsSection, settingsLook, useSettingsLook, type SettingsTone } from './settings-look.tsx';
 import { SourceSettings } from './source-settings.tsx';
-import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
 
 declare const TASK_MANAGER_REVISION: string | null;
 type Colors = PluginTheme['colors'];
-const previews = [
-  { name: 'Home', image: boardPreview, description: 'Track every project across Focus and Later, switch by area, and see which sessions need you.' },
-  { name: 'Review', image: inboxPreview, description: 'Walk through Focus projects weekly, review model updates, and undo or reprioritize in one place.' },
-  { name: 'Steward', image: stewardPreview, description: 'Ask about progress, experiments and decisions while keeping the project and its sources in view.' },
+
+export const SETTINGS_TABS = [
+  {
+    name: 'Sources',
+    icon: 'Server',
+    heading: 'Collection & Sync',
+    hint: 'Choose which Paseo hosts to collect, optionally import past conversations, and inspect live sync coverage.',
+  },
+  {
+    name: 'Projects',
+    icon: 'FolderKanban',
+    heading: 'Areas & Session Maps',
+    hint: 'Name the areas Home filters between, queue existing sessions for maps, and retry stopped maps.',
+  },
+  {
+    name: 'Models',
+    icon: 'Cpu',
+    heading: 'Providers & Models',
+    hint: 'Enable analysis providers, load their model lists, and assign models to each analysis role and Steward.',
+  },
+  {
+    name: 'System',
+    icon: 'HardDrive',
+    heading: 'Database & Storage',
+    hint: 'Check local center database health and control how much tool detail history is retained.',
+  },
+  {
+    name: 'Version',
+    icon: 'Info',
+    heading: 'Build & Updates',
+    hint: 'Read offline release notes for this installed build and check GitHub for newer releases.',
+  },
 ] as const;
-const sections = [
-  { name: 'Sources', icon: 'Server', hint: 'Choose the hosts to collect, then check their last sync.' },
-  { name: 'Projects', icon: 'FolderKanban', hint: 'Name the areas Home switches between, and summarise sessions that have no map yet.' },
-  { name: 'Models', icon: 'Cpu', hint: 'Turn providers on, then choose the model behind each part of the analysis.' },
-  { name: 'System', icon: 'HardDrive', hint: 'Check the local database and set the storage limit for tool details.' },
-  { name: 'Version', icon: 'Info', hint: 'Build history and published updates.' },
+
+export type SettingsTab = (typeof SETTINGS_TABS)[number]['name'];
+
+export const CORE_FEATURES = [
+  {
+    id: 'home',
+    icon: 'Columns3',
+    title: 'Home & Areas',
+    short: 'Focus & Later across hosts',
+    where: 'Sidebar → Task Manager',
+    tab: 'Projects' as SettingsTab,
+    tabCta: 'Configure areas',
+    summary: 'Organizes active projects into Focus (P0/P1) and Later, filterable by your Areas and Templates, with live health, position, next step, and session attention marks.',
+  },
+  {
+    id: 'projects',
+    icon: 'Layers',
+    title: 'Modular Project Pages',
+    short: '6 template boards with citations',
+    where: 'Open any project or Workspace Brief',
+    tab: 'Models' as SettingsTab,
+    tabCta: 'Configure models',
+    summary: 'Gives every project structured cards tailored to its template (Build, Research, Decision, Pipeline, Operations, Recurring) with source citations, field locks, and undo.',
+  },
+  {
+    id: 'session-map',
+    icon: 'Map',
+    title: 'Session Map & Records',
+    short: 'Live map beside every chat',
+    where: 'Map button in any agent composer',
+    tab: 'Projects' as SettingsTab,
+    tabCta: 'Manage map queue',
+    summary: 'Adds a Map button in every agent composer to open a live Session Map beside the conversation — Goal / Now / Next, categorized highlights, and chapters that jump into any turn.',
+  },
+  {
+    id: 'review-steward',
+    icon: 'MessageCircle',
+    title: 'Weekly Review & Steward',
+    short: 'Guided review + cross-project Q&A',
+    where: 'Home bar or Command Center',
+    tab: 'Models' as SettingsTab,
+    tabCta: 'Steward model',
+    summary: 'Walk through Focus projects weekly to audit model changes, undo, or reprioritize — and Ask Steward cross-project questions backed by clickable source links.',
+  },
 ] as const;
+
+export type CoreFeatureId = (typeof CORE_FEATURES)[number]['id'];
+
+const TEMPLATE_NAMES = ['Build', 'Research', 'Decision', 'Pipeline', 'Operations', 'Recurring'] as const;
+
+export function resolveSettingsTab(requested?: string): SettingsTab {
+  if (!requested) return 'Sources';
+  const lowered = requested.trim().toLowerCase();
+  return SETTINGS_TABS.find(tab => tab.name.toLowerCase() === lowered)?.name ?? 'Sources';
+}
 
 // The gallery supplies the original media and resolves its relative links. Inside
-// the settings screen the previews are already visible and links need a full URL.
-const overviewBody = overview.replace(/^# .*\n/, '').replace(/^!\[.*?\]\(.*?\)\s*$/gm, '')
-  .replace('(README.md)', '(https://github.com/yiju-zhao/paseo-task-manager/blob/main/plugin/README.md)').trim();
+// the settings screen the feature showcase is already visible and links need a full URL.
+export function formatOverviewBody(raw: string): string {
+  return raw
+    .replace(/^# .*\n/, '')
+    .replace(/^!\[.*?\]\(.*?\)\s*$/gm, '')
+    .replace('(README.md)', '(https://github.com/yiju-zhao/paseo-task-manager/blob/main/plugin/README.md)')
+    .trim();
+}
 
-function ProductIntro({ colors, compact }: { colors: Colors; compact: boolean }) {
+const overviewBody = formatOverviewBody(overview);
+
+export function deriveSettingsStatus(input: {
+  center?: { running: boolean; reason: string };
+  selectedHostsCount?: number;
+  machines?: ReadonlyArray<{ state: string }>;
+  stoppedMaps?: number;
+}): { pill: { label: string; tone: SettingsTone }; tabAlerts: Partial<Record<SettingsTab, SettingsTone>> } {
+  const tabAlerts: Partial<Record<SettingsTab, SettingsTone>> = {};
+  if ((input.stoppedMaps ?? 0) > 0) tabAlerts.Projects = 'warning';
+
+  if (input.center && !input.center.running) {
+    tabAlerts.System = 'warning';
+    return { pill: { label: 'Center offline', tone: 'warning' }, tabAlerts };
+  }
+  if (input.selectedHostsCount === 0) {
+    tabAlerts.Sources = 'warning';
+    return { pill: { label: 'Select a host', tone: 'warning' }, tabAlerts };
+  }
+  if (input.machines && input.machines.length > 0) {
+    const online = input.machines.filter(m => m.state === 'ok').length;
+    if (online === input.machines.length) {
+      return { pill: { label: `Online · ${online} ${online === 1 ? 'host' : 'hosts'}`, tone: 'success' }, tabAlerts };
+    }
+    tabAlerts.Sources = 'warning';
+    return { pill: { label: `${online}/${input.machines.length} hosts online`, tone: 'warning' }, tabAlerts };
+  }
+  if (input.center?.running) {
+    return { pill: { label: 'Center online', tone: 'success' }, tabAlerts };
+  }
+  return { pill: { label: 'Checking status', tone: 'muted' }, tabAlerts };
+}
+
+function MiniTag({ label, colors, tone = 'muted', highlighted = false }: {
+  label: string; colors: Colors; tone?: SettingsTone; highlighted?: boolean;
+}) {
   const { font } = useSettingsLook();
-  const [index, select] = useState(0);
-  const preview = previews[index];
-  return <View style={{ flexDirection: compact ? 'column' : 'row', overflow: 'hidden', borderRadius: 8,
-    borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-    <View style={{ flex: compact ? undefined : 1, minWidth: 0, padding: compact ? 12 : 16, gap: 6, justifyContent: 'center' }}>
-      <Text accessibilityRole="header" style={{ color: colors.foreground, ...font(2), fontWeight: '600' }}>Task Manager</Text>
-      <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>{preview.description}</Text>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>{previews.map((p, i) =>
-        <Pressable key={p.name} accessibilityRole="button" accessibilityLabel={'Preview ' + p.name} accessibilityState={{ selected: i === index }}
-          onPress={() => select(i)} style={{ backgroundColor: i === index ? colors.surface2 : colors.surface1,
-            borderRadius: 5, paddingHorizontal: 8, paddingVertical: 6 }}>
-          <Text style={{ color: i === index ? colors.foreground : colors.foregroundMuted, ...font(-1), fontWeight: i === index ? '600' : '400' }}>{p.name}</Text>
-        </Pressable>)}</View>
+  const color = {
+    muted: colors.foregroundMuted,
+    accent: colors.accent,
+    success: colors.statusSuccess,
+    warning: colors.statusWarning,
+    danger: colors.statusDanger,
+  }[tone];
+  return <View style={{
+    paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, borderWidth: 1,
+    borderColor: highlighted ? colors.accent : tone === 'muted' ? colors.border : color,
+    backgroundColor: highlighted ? colors.surface2 : 'transparent',
+  }}>
+    <Text numberOfLines={1} style={{ ...font(-3), fontWeight: highlighted ? '600' : '500', color: highlighted ? colors.foreground : color }}>{label}</Text>
+  </View>;
+}
+
+function MiniSessionDot({ kind, count, colors }: { kind: 'needs_input' | 'running' | 'review'; count: number; colors: Colors }) {
+  const { font } = useSettingsLook();
+  const shape = kind === 'needs_input'
+    ? { borderWidth: 2, borderColor: colors.statusWarning }
+    : kind === 'review'
+      ? { backgroundColor: colors.statusSuccess }
+      : { borderWidth: 2, borderColor: colors.accent, borderRightColor: colors.surface2 };
+  return <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+    <View style={[{ width: 8, height: 8, borderRadius: 4 }, shape]} />
+    <Text style={{ ...font(-3), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>{count}</Text>
+  </View>;
+}
+
+function HomePreview({ colors }: { colors: Colors }) {
+  const { font } = useSettingsLook();
+  const rows = [
+    {
+      title: 'Checkout API', template: 'Build', health: colors.statusWarning,
+      position: 'Milestone 2 of 4', next: 'Approve token rate-limit guard',
+      marks: [{ kind: 'needs_input' as const, count: 1 }, { kind: 'running' as const, count: 2 }],
+    },
+    {
+      title: 'Latency Study', template: 'Research', health: colors.accent,
+      position: '3 experiments · +18%', next: 'Compare cache warm-up trace',
+      marks: [{ kind: 'review' as const, count: 1 }],
+    },
+  ];
+  return <View style={{ gap: 8 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+      <View style={{ flexDirection: 'row', gap: 2, padding: 2, borderRadius: 6, backgroundColor: colors.surface2 }}>
+        {[['All', '6', true], ['Product', '4', false], ['Infra', '2', false]].map(([name, count, active]) => (
+          <View key={String(name)} style={{ flexDirection: 'row', gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 4, backgroundColor: active ? colors.surface0 : 'transparent' }}>
+            <Text style={{ ...font(-3), fontWeight: active ? '600' : '400', color: active ? colors.foreground : colors.foregroundMuted }}>{name}</Text>
+            <Text style={{ ...font(-3), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>{count}</Text>
+          </View>
+        ))}
+      </View>
+      <Text style={{ ...font(-3), color: colors.foregroundMuted }}>Focus · P0 & P1</Text>
     </View>
-    <Image accessible accessibilityLabel={preview.name + ' preview with example project data'} source={{ uri: preview.image }} resizeMode="cover"
-      style={{ alignSelf: 'stretch', width: compact ? '100%' : '42%', height: compact ? 88 : 124, backgroundColor: colors.surface2 }} />
+    <View style={{ borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, overflow: 'hidden' }}>
+      {rows.map((row, index) => (
+        <View key={row.title} style={{
+          flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8,
+          borderTopWidth: index === 0 ? 0 : 1, borderColor: colors.border,
+        }}>
+          <View style={{ width: 4, height: 16, borderRadius: 2, backgroundColor: row.health, flexShrink: 0 }} />
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <Text numberOfLines={1} style={{ ...font(-2), fontWeight: '600', color: colors.foreground }}>{row.title}</Text>
+              <MiniTag label={row.template} colors={colors} />
+              <Text numberOfLines={1} style={{ ...font(-3), color: colors.foregroundMuted }}>{row.position}</Text>
+            </View>
+            <Text numberOfLines={1} style={{ ...font(-3), color: colors.foregroundMuted }}>Next · {row.next}</Text>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 0 }}>
+            {row.marks.map(m => <MiniSessionDot key={m.kind} kind={m.kind} count={m.count} colors={colors} />)}
+          </View>
+        </View>
+      ))}
+    </View>
+  </View>;
+}
+
+function ProjectPreview({ colors, compact }: { colors: Colors; compact: boolean }) {
+  const { font } = useSettingsLook();
+  return <View style={{ gap: 8 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+      <View style={{ width: 4, height: 14, borderRadius: 2, backgroundColor: colors.accent }} />
+      <Text style={{ ...font(-2), fontWeight: '600', color: colors.foreground }}>Checkout API</Text>
+      <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
+        <Text style={{ ...font(-3), fontWeight: '600', color: colors.foregroundMuted }}>P1</Text>
+      </View>
+      <Text style={{ ...font(-3), color: colors.foregroundMuted }}>Moving</Text>
+    </View>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+      {TEMPLATE_NAMES.map(name => <MiniTag key={name} label={name} colors={colors} highlighted={name === 'Build'} />)}
+    </View>
+    <View style={{ flexDirection: compact ? 'column' : 'row', gap: 8 }}>
+      <View style={{ flex: 1, minWidth: 0, padding: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, gap: 5 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <Text style={{ ...font(-3), fontWeight: '600', color: colors.foreground }}>Now / Next</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            <Icon name="Lock" size={11} color={colors.foregroundMuted} />
+            <Text style={{ ...font(-3), color: colors.foregroundMuted }}>Locked</Text>
+          </View>
+        </View>
+        <Text numberOfLines={2} style={{ ...font(-3), color: colors.foreground }}>Add idempotency check before retry rollout</Text>
+        <View style={{ flexDirection: 'row', gap: 4, flexWrap: 'wrap' }}>
+          <MiniTag label="s:a4f2#12" colors={colors} tone="accent" />
+          <MiniTag label="2 sources" colors={colors} />
+        </View>
+      </View>
+      <View style={{ flex: 1, minWidth: 0, padding: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, gap: 4 }}>
+        <Text style={{ ...font(-3), fontWeight: '600', color: colors.foreground }}>Path & Decisions</Text>
+        <Text numberOfLines={1} style={{ ...font(-3), color: colors.statusSuccess }}>✓ Schema & migration ready</Text>
+        <Text numberOfLines={1} style={{ ...font(-3), color: colors.foreground }}>● Exponential backoff in progress</Text>
+        <Text numberOfLines={1} style={{ ...font(-3), color: colors.foregroundMuted }}>Decision · cap retries at 3</Text>
+      </View>
+    </View>
+  </View>;
+}
+
+function SessionMapPreview({ colors }: { colors: Colors }) {
+  const { font } = useSettingsLook();
+  const headerLines = [
+    ['Goal', 'Eliminate duplicate webhook charges under timeout retries'],
+    ['Now', 'Backoff guard passes unit suite; verifying staging replay'],
+    ['Next', 'Roll out behind feature flag and monitor error rate'],
+  ] as const;
+  return <View style={{ gap: 8 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, borderWidth: 1, borderColor: colors.accent, backgroundColor: colors.surface1 }}>
+        <Icon name="Map" size={11} color={colors.accent} />
+        <Text style={{ ...font(-3), fontWeight: '600', color: colors.foreground }}>Map</Text>
+        <Text style={{ ...font(-3), color: colors.foregroundMuted }}>in composer</Text>
+      </View>
+      <Text style={{ ...font(-3), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>2 chapters · turns 1–18</Text>
+    </View>
+    <View style={{ padding: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, gap: 4 }}>
+      {headerLines.map(([label, text]) => (
+        <View key={label} style={{ flexDirection: 'row', gap: 8, alignItems: 'baseline' }}>
+          <Text style={{ ...font(-3), fontWeight: '600', color: colors.foregroundMuted, width: 34 }}>{label}</Text>
+          <Text numberOfLines={1} style={{ ...font(-3), color: colors.foreground, flex: 1, minWidth: 0 }}>{text}</Text>
+        </View>
+      ))}
+    </View>
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4 }}>
+        <MiniTag label="Decision" colors={colors} tone="accent" />
+        <MiniTag label="Result" colors={colors} tone="success" />
+        <MiniTag label="Failure" colors={colors} tone="danger" />
+        <MiniTag label="Pivot" colors={colors} tone="warning" />
+      </View>
+      <Text style={{ ...font(-3), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>Ch 2 · t7–18 → Jump to turn</Text>
+    </View>
+  </View>;
+}
+
+function ReviewStewardPreview({ colors, compact }: { colors: Colors; compact: boolean }) {
+  const { font } = useSettingsLook();
+  return <View style={{ flexDirection: compact ? 'column' : 'row', gap: 8 }}>
+    <View style={{ flex: 1, minWidth: 0, padding: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, gap: 6 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+        <Text style={{ ...font(-3), fontWeight: '600', color: colors.foreground }}>Weekly Review</Text>
+        <Text style={{ ...font(-3), color: colors.foregroundMuted }}>Focus audit</Text>
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <MiniTag label="Added" colors={colors} tone="accent" />
+        <Text numberOfLines={1} style={{ ...font(-3), color: colors.foreground, flex: 1, minWidth: 0 }}>Idempotency check</Text>
+        <Text style={{ ...font(-3), color: colors.foregroundMuted, textDecorationLine: 'underline' }}>Undo</Text>
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <MiniTag label="Changed" colors={colors} />
+        <Text numberOfLines={1} style={{ ...font(-3), color: colors.foreground, flex: 1, minWidth: 0 }}>Priority kept at P1</Text>
+      </View>
+    </View>
+    <View style={{ flex: 1, minWidth: 0, padding: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, gap: 5 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+        <Text style={{ ...font(-3), fontWeight: '600', color: colors.foreground }}>Ask Steward</Text>
+        <MiniTag label="Read-only" colors={colors} />
+      </View>
+      <Text numberOfLines={1} style={{ ...font(-3), color: colors.foregroundMuted }}>“What’s blocking Checkout API?”</Text>
+      <Text numberOfLines={2} style={{ ...font(-3), color: colors.foreground }}>Token rate-limit check is awaiting review.</Text>
+      <View style={{ flexDirection: 'row', gap: 4, flexWrap: 'wrap' }}>
+        <MiniTag label="s:a4f2#18" colors={colors} tone="accent" />
+        <MiniTag label="s:b91c#4" colors={colors} tone="accent" />
+      </View>
+    </View>
+  </View>;
+}
+
+function FeaturePreview({ id, colors, stacked }: { id: CoreFeatureId; colors: Colors; stacked: boolean }) {
+  if (id === 'home') return <HomePreview colors={colors} />;
+  if (id === 'projects') return <ProjectPreview colors={colors} compact={stacked} />;
+  if (id === 'session-map') return <SessionMapPreview colors={colors} />;
+  return <ReviewStewardPreview colors={colors} compact={stacked} />;
+}
+
+function SettingsIntro({ colors, compact, wide, stackedPreview, statusPill, onSelectTab }: {
+  colors: Colors;
+  compact: boolean;
+  wide: boolean;
+  stackedPreview: boolean;
+  statusPill: { label: string; tone: SettingsTone };
+  onSelectTab(tab: SettingsTab): void;
+}) {
+  const { font } = useSettingsLook();
+  const [selectedId, setSelectedId] = useState<CoreFeatureId>('home');
+  const [guideOpen, setGuideOpen] = useState(true);
+  const [previewOpen, setPreviewOpen] = useState(true);
+  const active = CORE_FEATURES.find(f => f.id === selectedId) ?? CORE_FEATURES[0];
+
+  return <View style={{ gap: 12 }}>
+    {/* Clean header inspired by Better Paseo's crisp title + intro + live status */}
+    <View style={{ gap: 6, paddingHorizontal: compact ? 0 : 4 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+        <View style={{
+          width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center',
+          backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border, flexShrink: 0,
+        }}>
+          <Icon name="ListTodo" size={17} color={colors.accent} />
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', gap: 8, flexShrink: 1 }}>
+          <Text accessibilityRole="header" style={{ color: colors.foreground, ...font(compact ? 2 : 3), fontWeight: '600' }}>Task Manager</Text>
+          <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, backgroundColor: colors.surface2 }}>
+            <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>{'v' + pkg.version}</Text>
+          </View>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginLeft: compact ? 0 : 'auto', flexWrap: 'wrap' }}>
+          <SettingsBadge dot tone={statusPill.tone} label={statusPill.label} />
+          <Pressable accessibilityRole="button" accessibilityLabel={guideOpen ? 'Hide feature guide' : 'Show feature guide'}
+            accessibilityState={{ expanded: guideOpen }} onPress={() => setGuideOpen(!guideOpen)}
+            hitSlop={compact ? 4 : 0}
+            style={({ pressed }) => ({
+              flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3,
+              borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1,
+              opacity: pressed ? 0.72 : 1,
+            })}>
+            <Text style={{ ...font(-2), color: colors.foregroundMuted, fontWeight: '500' }}>{guideOpen ? 'Hide guide' : 'What it does'}</Text>
+            <Icon name={guideOpen ? 'ChevronUp' : 'ChevronDown'} size={13} color={colors.foregroundMuted} />
+          </Pressable>
+        </View>
+      </View>
+      <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>
+        Turn Paseo agent sessions into modular project pages, live session maps, weekly reviews, and Steward Q&amp;A.
+      </Text>
+    </View>
+
+    {/* Core capabilities showcase: all 4 pillars visible at a glance + native theme-aware preview */}
+    {guideOpen && (
+      <View style={{
+        flexDirection: wide ? 'row' : 'column', overflow: 'hidden', borderRadius: 10,
+        borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1,
+      }}>
+        {wide ? (
+          <View accessibilityRole="tablist" accessibilityLabel="Task Manager core features"
+            style={{ width: '42%', minWidth: 268, maxWidth: 380, backgroundColor: colors.surface1 }}>
+            {CORE_FEATURES.map((feature, index) => {
+              const selected = feature.id === active.id;
+              return <Pressable key={feature.id} accessibilityRole="tab" accessibilityLabel={feature.title}
+                accessibilityState={{ selected }} onPress={() => setSelectedId(feature.id)}
+                style={({ pressed }) => ({
+                  flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11, paddingRight: 14,
+                  paddingLeft: selected ? 11 : 14,
+                  borderLeftWidth: selected ? 3 : 0, borderLeftColor: colors.accent,
+                  borderTopWidth: index === 0 ? 0 : 1, borderTopColor: colors.border,
+                  backgroundColor: selected ? colors.surface0 : colors.surface1,
+                  opacity: pressed ? 0.8 : 1,
+                })}>
+                <Icon name={feature.icon} size={15} color={selected ? colors.accent : colors.foregroundMuted} />
+                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                  <Text numberOfLines={1} style={{ ...font(-1), fontWeight: selected ? '600' : '500', color: selected ? colors.foreground : colors.foregroundMuted }}>{feature.title}</Text>
+                  <Text numberOfLines={1} style={{ ...font(-2), color: colors.foregroundMuted }}>{feature.short}</Text>
+                </View>
+                {selected && <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />}
+              </Pressable>;
+            })}
+          </View>
+        ) : (
+          <View style={{ borderBottomWidth: 1, borderColor: colors.border, paddingHorizontal: 10, paddingVertical: 8 }}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
+              {CORE_FEATURES.map(feature => {
+                const selected = feature.id === active.id;
+                return <Pressable key={feature.id} accessibilityRole="tab" accessibilityLabel={feature.title}
+                  accessibilityState={{ selected }} onPress={() => setSelectedId(feature.id)}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5,
+                    borderRadius: 6, borderWidth: 1,
+                    borderColor: selected ? colors.accent : colors.border,
+                    backgroundColor: selected ? colors.surface0 : colors.surface2,
+                    opacity: pressed ? 0.78 : 1,
+                  })}>
+                  <Icon name={feature.icon} size={13} color={selected ? colors.accent : colors.foregroundMuted} />
+                  <Text numberOfLines={1} style={{ ...font(-2), fontWeight: selected ? '600' : '500', color: selected ? colors.foreground : colors.foregroundMuted }}>{feature.title}</Text>
+                </Pressable>;
+              })}
+            </ScrollView>
+          </View>
+        )}
+
+        <View style={{
+          flex: 1, minWidth: 0, backgroundColor: colors.surface0,
+          borderLeftWidth: wide ? 1 : 0, borderColor: colors.border,
+          padding: compact ? 12 : 16, gap: 12, justifyContent: 'space-between',
+        }}>
+          <View style={{ gap: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, flexShrink: 1 }}>
+                <Text style={{ ...font(), fontWeight: '600', color: colors.foreground }}>{active.title}</Text>
+                <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
+                  <Text style={{ ...font(-3), color: colors.foregroundMuted }}>{active.where}</Text>
+                </View>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel={`${active.tabCta} in ${active.tab} tab`}
+                  onPress={() => onSelectTab(active.tab)} hitSlop={compact ? 4 : 0}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3,
+                    borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1,
+                    opacity: pressed ? 0.72 : 1,
+                  })}>
+                  <Text style={{ ...font(-2), color: colors.accent, fontWeight: '500' }}>{active.tabCta}</Text>
+                  <Icon name="ArrowRight" size={12} color={colors.accent} />
+                </Pressable>
+                {!wide && <Pressable accessibilityRole="button" accessibilityLabel={previewOpen ? 'Hide preview' : 'Show preview'}
+                  onPress={() => setPreviewOpen(!previewOpen)} hitSlop={4}
+                  style={({ pressed }) => ({
+                    paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, borderWidth: 1,
+                    borderColor: colors.border, backgroundColor: colors.surface1, opacity: pressed ? 0.72 : 1,
+                  })}>
+                  <Text style={{ ...font(-2), color: colors.foregroundMuted }}>{previewOpen ? 'Hide preview' : 'Preview'}</Text>
+                </Pressable>}
+              </View>
+            </View>
+            <Text style={{ ...font(-1), color: colors.foregroundMuted }}>{active.summary}</Text>
+          </View>
+
+          {(wide || previewOpen) && <FeaturePreview id={active.id} colors={colors} stacked={stackedPreview} />}
+        </View>
+      </View>
+    )}
   </View>;
 }
 
@@ -79,15 +515,15 @@ function SettingsFooter({ colors, host, embedded }: { colors: Colors; host: Plug
     ['Node.js requirement', pkg.engines.node], ['Connected host', host.label || host.id],
   ];
   const value = (text: string) => <Text selectable numberOfLines={1} style={{ color: colors.foregroundMuted, maxWidth: 320, ...font() }}>{text}</Text>;
-  const overview = !embedded || catalog.isError || catalog.data === false;
+  const showOverview = !embedded || catalog.isError || catalog.data === false;
   return <>
     {/* Host rows for the gallery's Details card; each carries its own divider because the card adds none. */}
     {embedded && Platform.OS === 'web' && <View ref={source} style={{ display: 'none' }}>
       {rows.map(([label, text]) => <View key={label} style={{ borderTopWidth: 1, borderTopColor: colors.border }}>
         <HostRow label={label}>{value(text)}</HostRow></View>)}
     </View>}
-    {(overview || !attached) && <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 16, gap: 24 }}>
-      {overview && <OverviewSection colors={colors} />}
+    {(showOverview || !attached) && <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 16, gap: 24 }}>
+      {showOverview && <OverviewSection colors={colors} />}
       {!attached && <SettingsSection title="Details">
         {rows.map(([label, text]) => <SettingsRow key={label} label={label}>{value(text)}</SettingsRow>)}
       </SettingsSection>}
@@ -101,26 +537,48 @@ function OverviewSection({ colors }: { colors: Colors }) {
   return <View style={{ gap: 6 }}>
     <Pressable accessibilityRole="button" accessibilityLabel="Overview" accessibilityState={{ expanded }}
       onPress={() => setExpanded(!expanded)} style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 8, minHeight: 32 }}>
-      <Text style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted }}>Overview</Text>
+      <Text style={{ ...font(-1), fontWeight: '600', color: colors.foregroundMuted }}>Overview &amp; Reference</Text>
       <Icon name={expanded ? 'ChevronUp' : 'ChevronDown'} size={15} color={colors.foregroundMuted} />
     </Pressable>
-    {expanded && <View style={{ padding: 16, backgroundColor: colors.surface1, borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
+    {expanded && <View style={{ padding: 16, backgroundColor: colors.surface1, borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
       <Markdown>{overviewBody}</Markdown>
     </View>}
   </View>;
 }
 
-type Tab = typeof sections[number]['name'];
-
 export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<string, string>; embedded?: boolean }) {
   const { theme: { colors } } = props;
   const [width, measure] = useState(0);
-  const [tab, select] = useState<Tab>(props.params?.tab === 'Version' ? 'Version' : 'Sources');
+  const [tab, select] = useState<SettingsTab>(() => resolveSettingsTab(props.params?.tab));
   const compact = props.layout.compact;
   const wide = !compact && width >= 960;
+  const showcaseWide = !compact && width >= 820;
   const look = settingsLook(props.theme, compact);
   const { font } = look;
   const root = useRef<View>(null);
+
+  useEffect(() => {
+    if (props.params?.tab) select(resolveSettingsTab(props.params.tab));
+  }, [props.params?.tab]);
+
+  // Share query keys with child panels so header status & tab badges add no duplicate requests.
+  const prefs = useSettings(settings);
+  const readCenter = useRpc(centerStatus);
+  const readOverview = useRpc(boardOverview);
+  const readQueue = useRpc(baseMapQueue);
+  const centerQuery = useQuery({ queryKey: ['task-manager-center-status', props.host.id], queryFn: () => readCenter({}), staleTime: 10_000, retry: false });
+  const overviewQuery = useQuery({ queryKey: ['task-board', props.host.id, 'overview', {}], queryFn: () => readOverview({}), staleTime: 10_000, retry: false });
+  const queueQuery = useQuery({ queryKey: ['task-manager-map-queue', props.host.id], queryFn: () => readQueue({}), staleTime: Infinity, retry: false });
+
+  const machines = overviewQuery.data && 'value' in overviewQuery.data ? overviewQuery.data.value.machines : undefined;
+  const stoppedMaps = queueQuery.data && 'value' in queueQuery.data ? queueQuery.data.value.stopped : undefined;
+  const { pill: statusPill, tabAlerts } = deriveSettingsStatus({
+    center: centerQuery.data,
+    selectedHostsCount: prefs.status === 'ready' ? prefs.values.selectedHosts.length : undefined,
+    machines,
+    stoppedMaps,
+  });
+
   // The desktop gallery centres settings in a capped host column. Restore that
   // column on exit so the wider layout applies only while this plugin is open.
   useEffect(() => {
@@ -135,19 +593,46 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
       return () => { if (column.style.maxWidth === '1440px') column.style.maxWidth = old; };
     }
   }, [props.embedded, compact]);
+
+  const activeTab = SETTINGS_TABS.find(s => s.name === tab) ?? SETTINGS_TABS[0];
+
   const content = <SettingsLook.Provider value={look}>
-    <ProductIntro colors={colors} compact={compact} />
-    <View style={{ gap: 8 }}>
-      <View accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', gap: 0, borderRadius: 6, padding: 2, minHeight: compact ? 32 : 28, backgroundColor: colors.surface2 }}>
-        {sections.map(s => <Pressable key={s.name} accessibilityRole="tab" accessibilityLabel={s.name} accessibilityState={{ selected: tab === s.name }}
-          onPress={() => select(s.name)} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: compact ? 8 : 12, paddingVertical: 2, borderWidth: 1, borderColor: tab === s.name ? colors.border : 'transparent',
-            borderRadius: 4, backgroundColor: tab === s.name ? colors.surface0 : colors.surface2 }}>
-          {!compact && <Icon name={s.icon} size={14} color={tab === s.name ? colors.foreground : colors.foregroundMuted} />}
-          <Text style={{ ...font(-1), color: tab === s.name ? colors.foreground : colors.foregroundMuted, fontWeight: tab === s.name ? '500' : '400' }}>{s.name}</Text>
-        </Pressable>)}
+    <SettingsIntro colors={colors} compact={compact} wide={showcaseWide} stackedPreview={compact || (width > 0 && width < 540)} statusPill={statusPill} onSelectTab={select} />
+
+    {/* Segmented tab bar + active tab title/intro, adapted from Better Paseo's settings pattern */}
+    <View style={{ gap: 10, paddingHorizontal: compact ? 0 : 4 }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <View accessibilityRole="tablist" accessibilityLabel="Task Manager settings sections"
+          style={{ flexDirection: 'row', alignItems: 'stretch', gap: 2, borderRadius: 8, padding: 3, minHeight: compact ? 36 : 32, backgroundColor: colors.surface2 }}>
+          {SETTINGS_TABS.map(s => {
+            const selected = tab === s.name;
+            const alertTone = tabAlerts[s.name];
+            return <Pressable key={s.name} accessibilityRole="tab" accessibilityLabel={alertTone ? `${s.name}, needs attention` : s.name}
+              accessibilityState={{ selected }} hitSlop={compact ? { top: 4, bottom: 4 } : undefined}
+              onPress={() => select(s.name)} style={({ pressed }) => ({
+                flexDirection: 'row', alignItems: 'center', gap: 6,
+                paddingHorizontal: compact ? 10 : 12, paddingVertical: 4,
+                borderWidth: 1, borderColor: selected ? colors.border : 'transparent',
+                borderRadius: 6, backgroundColor: selected ? colors.surface0 : 'transparent',
+                opacity: pressed ? 0.78 : 1,
+              })}>
+              <Icon name={s.icon} size={14} color={selected ? colors.foreground : colors.foregroundMuted} />
+              <Text numberOfLines={1} style={{ ...font(-1), color: selected ? colors.foreground : colors.foregroundMuted, fontWeight: selected ? '600' : '400' }}>{s.name}</Text>
+              {alertTone && <View style={{
+                width: 6, height: 6, borderRadius: 3,
+                backgroundColor: alertTone === 'danger' ? colors.statusDanger : alertTone === 'warning' ? colors.statusWarning : colors.accent,
+              }} />}
+            </Pressable>;
+          })}
+        </View>
+      </ScrollView>
+
+      <View style={{ gap: 2 }}>
+        <Text accessibilityRole="header" style={{ color: colors.foreground, ...font(1), fontWeight: '600' }}>{activeTab.heading}</Text>
+        <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>{activeTab.hint}</Text>
       </View>
-      <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>{sections.find(s => s.name === tab)?.hint}</Text>
     </View>
+
     {tab === 'Sources' && <Columns wide={wide} left={<HostSettings {...props} />} right={<SourceSettings hostId={props.host.id} />} />}
     {tab === 'Projects' && <Columns wide={wide} left={<AreaSettings hostId={props.host.id} />} right={<SessionMapSettings hostId={props.host.id} />} />}
     {tab === 'Models' && <ModelSettings wide={wide} />}
@@ -155,13 +640,14 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
     {tab === 'Version' && <ReleaseNotes colors={colors} />}
     <SettingsFooter colors={colors} host={props.host} embedded={!!props.embedded} />
   </SettingsLook.Provider>;
+
   if (props.embedded) {
     // The gallery already owns the vertical scroll view.
-    return <View ref={root} onLayout={e => measure(e.nativeEvent.layout.width)} style={{ alignSelf: 'stretch', backgroundColor: colors.surface0, paddingVertical: 16, marginHorizontal: compact ? -4 : 0, gap: 24, minWidth: 0 }}>{content}</View>;
+    return <View ref={root} onLayout={e => measure(e.nativeEvent.layout.width)} style={{ alignSelf: 'stretch', backgroundColor: colors.surface0, paddingVertical: 16, marginHorizontal: compact ? -4 : 0, gap: 20, minWidth: 0 }}>{content}</View>;
   }
   return <ScrollView style={{ flex: 1, backgroundColor: colors.surface0 }} keyboardShouldPersistTaps="handled"
     onLayout={e => measure(e.nativeEvent.layout.width)}
-    contentContainerStyle={{ alignSelf: 'center', width: '100%', maxWidth: 1440, paddingHorizontal: compact ? 12 : 16, paddingVertical: 16, gap: 24 }}>
+    contentContainerStyle={{ alignSelf: 'center', width: '100%', maxWidth: 1440, paddingHorizontal: compact ? 12 : 16, paddingVertical: 16, gap: 20 }}>
     {content}
   </ScrollView>;
 }

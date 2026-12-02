@@ -1,25 +1,30 @@
 # task-manager
 
-Open **Task Manager** in the sidebar to track projects across your Paseo hosts.
+Open **Task Manager** in the sidebar to turn agent sessions across your Paseo hosts into a structured project workspace.
 
-- **Projects** groups work into Needs attention, In progress, Planned, and On hold & closed. Select a card to see its next milestone, answer a question, resolve a blocker, or open a linked session.
-- **Inbox** lists questions and reminders in priority order. Expand a row to answer, snooze or open its source. The queue also shows recent project changes.
-- **Ask Steward** opens a conversation about one project or the whole board. Read replies and ask follow-up questions in place. Open the conversation in Paseo to review permission requests.
+- **Home & Areas** organizes open projects into **Focus** (P0/P1) and **Later** (P2/P3 and parked), filterable by your **Areas** and project **Templates**, showing health, current position, one-sentence status, next step, and live Paseo session attention marks.
+- **Modular Project Pages** give each project a structured board tailored to its template (**Build**, **Research**, **Decision**, **Pipeline**, **Operations**, or **Recurring**) — covering Status, Sessions, Now / Next, progress modules (Path, Hypotheses & Experiments, Options, Funnel, Readiness, or Cadence), Decisions, Goal, and History — updated from your sessions with clickable evidence citations, field locks, and undo.
+- **Session Map & Record Viewer** adds a **Map** button to every agent's composer to open a structured Session Map beside the conversation, showing Goal / Now / Next, categorized highlights (decisions, results, failures, pivots), and chapters that jump directly into turns and evidence records.
+- **Weekly Review & Ask Steward** guide you through a weekly review of Focus projects to inspect model changes, undo, or reprioritize, and provide **Ask Steward**, a read-only advisor for cross-project questions backed by clickable source links.
 
-Wide screens show the board and brief side by side and support full screen in compatible browsers. On narrow screens the board becomes a grouped list. Use Back in project, session and turn details to return to the previous panel.
+Task Manager also adds a **Project Brief** panel inside each workspace showing the open projects linked to that directory.
 
-![Project board with example project data](assets/project-board.png)
+## Setup and settings
 
-Open the settings gear and choose **Sources** to review host status and digest coverage, sync now, or manage collection hosts. **Models** turns on the providers that run analysis and picks the model behind each role. Paseo runs a background agent on the host’s Claude provider and archives it after its job. Anthropic runs on this machine’s Claude Code login, a setup token, or an API key. OpenAI, Gemini, OpenRouter and any OpenAI-compatible custom endpoint take an API key. Every provider that is on and ready loads its model list, each role picks a searchable model from them, and a call goes to the provider of the model it names. Test runs one synthetic tool call through a provider and checks the result. **System** contains database recovery and storage limits. **Version** opens in place with release notes. Overview is shared across all four tabs and starts expanded. On the plugin page, Paseo's **Details** card also lists the package version, source revision, manifest ID, Paseo and Node.js requirements, and the connected host. Read the installed build notes offline, or use **Check for updates** to compare with the latest public GitHub release. The plugin runs the center, web board and MCP endpoint in its own process and continues collecting when the app is closed.
+Paseo 0.17 or later and Node.js 26 or later are required. Open **Settings** from the plugin page or the Home bar to configure five tabs:
 
-The collector reads sessions on the local daemon and hosts registered with that daemon. It stores session metadata, conversations and bounded tool details in the local center. That center may use its own model provider to summarize the conversations. Each source resumes from the last position acknowledged by the center.
+- **Sources** selects which local or paired Paseo hosts to collect, optionally imports past closed and archived session history, and shows live sync status, digest coverage, and manual sync controls.
+- **Projects** manages the **Areas** that Home filters between, queues existing sessions for **Session Map** generation, and retries stopped maps while showing the live queue.
+- **Models** enables analysis providers (**Paseo**, **Anthropic**, **OpenAI**, **Gemini**, **OpenRouter**, or any OpenAI-compatible **Custom endpoint**), loads searchable model lists, tests a provider with a synthetic tool call, and assigns the model for each analysis role and **Steward**.
+- **System** monitors local center database health and recovery actions, and sets the storage limit for retained tool details.
+- **Version** shows offline release notes for the installed build and checks GitHub for newer public releases.
 
-## Setup
+On the plugin page, Paseo's **Details** card lists the package version, source revision, manifest ID, Paseo and Node.js requirements, and the connected host. The plugin runs its local center, web interface, and MCP endpoint in its own process and continues collecting while the app is closed. See the [setup guide](README.md).
 
-Use Paseo 0.17 or later and Node 26 or later. Install from the plugin directory in a prepared local checkout. Each daemon has its own private configuration, credentials and database identity record. New configurations listen on loopback. See the [setup guide](README.md).
+## Data access and limits
 
-## Collection settings
+The collector reads sessions on the local daemon and hosts registered with that daemon, storing session metadata, conversations, and bounded tool details in the local center on loopback. Each source resumes from the last position acknowledged by the center. Configured model providers summarize conversations into Session Maps and modular project updates.
 
-Select individual hosts or all known hosts. By default, closed and archived sessions contribute metadata only. You can opt into reading their history and watch the import progress in settings. Reading a stored session can load its provider runtime. Archived sessions retain their archive status.
+By default, closed and archived sessions contribute metadata only. You can opt into importing their past conversation history and watch progress in **Sources**; Paseo loads saved sessions without sending prompts or incurring model charges, and archived sessions retain their archive status.
 
-The trusted plugin uses the daemon account's filesystem and network access to read its configuration, store locks, cache and pending batches, inspect repository state and send data to the center. Repository changes are reported as counts. If the optional checkout API is unavailable, session collection continues. Collection runs passively. Asking Steward explicitly starts a conversation.
+The trusted plugin uses the daemon account's filesystem and network access to read its configuration, store locks, cache, and pending batches, inspect repository state (reported as counts), and send data to the local center. Collection runs passively; **Ask Steward** runs read-only Q&A only when you invoke it.

@@ -2,7 +2,7 @@ import { View } from 'react-native';
 import { useEffect, useState } from 'react';
 import type { PluginTheme, RpcOutput } from '@getpaseo/plugin';
 import { useHosts, usePaseo, useSettings, useRpc, type PluginSurfaceProps } from '@getpaseo/plugin/client';
-import { SettingsAction, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from './settings-look.tsx';
+import { SettingsAction, SettingsBadge, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from './settings-look.tsx';
 import type { HostDirectory } from '@getpaseo/client';
 
 import { localTime } from '../../src/shared/board-time.ts';
@@ -69,7 +69,11 @@ export function DatabaseSettings() {
     try { setState(await status({ action })); setError(''); }
     catch { setError('Operation failed. Try again.'); }
   }
-  return <SettingsSection title="Database">
+  const badge = state?.running
+    ? <SettingsBadge dot tone="success" label="Online" />
+    : state ? <SettingsBadge dot tone="warning" label="Attention" />
+      : <SettingsBadge dot tone="muted" label="Checking" />;
+  return <SettingsSection title="Database" trailing={badge}>
     <SettingsRow label={state?.running ? 'Center online' : state?.reason || 'Checking center status…'} hint={state?.configPath} error={error || undefined} />
     {state?.reason && <SettingsAction label="Check database and configuration" actionLabel="Retry with recovered files" onPress={() => void recover('retry')} />}
     {state?.canStartFresh && <SettingsAction label={confirming ? 'Create a database and replace the saved identity' : 'Original database missing'}
@@ -104,7 +108,7 @@ export function HostSettings({ theme }: PluginSurfaceProps) {
     const timer = setInterval(load, 10_000);
     return () => { active = false; clearInterval(timer); };
   }, [api, progress, expanded]);
-  if (prefs.status !== 'ready') return <SettingsRow label={prefs.status === 'loading' ? 'Loading settings…' : 'Could not load settings'} />;
+  if (prefs.status !== 'ready') return <SettingsSection title="Collection hosts"><SettingsRow label={prefs.status === 'loading' ? 'Loading settings…' : 'Could not load settings'} /></SettingsSection>;
   const { selectedHosts, readClosed } = prefs.values;
   const setHostsSelected = (ids: string[]) => {
     expand(true);
@@ -128,8 +132,11 @@ export function HostSettings({ theme }: PluginSurfaceProps) {
   }
   const lastSync = new Map((sync ?? []).flatMap(s => s.at ? [[s.serverId, localTime(s.at)] as const] : []));
   const ids = known.flatMap(h => h.serverId ? [h.serverId] : []);
+  const badge = selectedHosts.length > 0
+    ? <SettingsBadge dot tone="accent" label={`${selectedHosts.length} active`} />
+    : <SettingsBadge dot tone="warning" label="None selected" />;
   return <>
-    <SettingsSection title="Collection hosts">
+    <SettingsSection title="Collection hosts" trailing={badge}>
       <SettingsAction label={selectedHosts.length ? selectedHosts.length + (selectedHosts.length === 1 ? ' host selected' : ' hosts selected') : 'Choose hosts to start collecting'} hint="Selections save automatically." actionLabel={expanded ? 'Hide list' : 'Manage hosts'} onPress={() => expand(!expanded)} />
       {expanded && <>
         {directoryFailed && <SettingsRow label="Host directory unavailable" hint="Retrying automatically." />}
@@ -164,7 +171,7 @@ export function HostSettings({ theme }: PluginSurfaceProps) {
 }
 export function StoragePreferences() {
   const prefs = useSettings(settings);
-  if (prefs.status !== 'ready') return <SettingsRow label={prefs.status === 'loading' ? 'Loading storage…' : 'Storage settings unavailable'} />;
+  if (prefs.status !== 'ready') return <SettingsSection title="Tool detail storage"><SettingsRow label={prefs.status === 'loading' ? 'Loading storage…' : 'Storage settings unavailable'} /></SettingsSection>;
   return <><StorageSettings key={prefs.values.toolLimit} limit={prefs.values.toolLimit} saving={prefs.saving}
     save={toolLimit => void prefs.save({ ...prefs.values, toolLimit }, prefs.revision)} />
     {prefs.saveError && <SettingsRow label={prefs.saveError} />}</>;

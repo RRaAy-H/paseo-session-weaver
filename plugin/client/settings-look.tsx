@@ -4,6 +4,7 @@ import { createContext, useContext, useImperativeHandle, useRef, useState, type 
 import { Platform, Pressable, Switch, Text, TextInput, View } from 'react-native';
 
 export type { SettingsInputHandle };
+export type SettingsTone = 'muted' | 'accent' | 'success' | 'warning' | 'danger';
 type Look = { colors: PluginTheme['colors']; compact: boolean; font: (offset?: number) => { fontSize: number; lineHeight: number; fontFamily?: string } };
 export const SettingsLook = createContext<Look | null>(null);
 export function useSettingsLook() { return useContext(SettingsLook)!; }
@@ -14,16 +15,50 @@ export function settingsLook(theme: PluginTheme, compact: boolean): Look {
   const ui = typography?.fontSize?.ui;
   const base = typeof ui === 'number' && Number.isFinite(ui) && ui > 0 ? ui : 14;
   return { colors: theme.colors, compact, font(offset = 0) {
-    const fontSize = base + offset;
+    const fontSize = Math.max(10, base + offset);
     return { fontSize, lineHeight: Math.round(fontSize * 1.4), fontFamily };
   } };
 }
 
-export function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
+function toneColor(colors: PluginTheme['colors'], tone: SettingsTone): string {
+  return {
+    muted: colors.foregroundMuted,
+    accent: colors.accent,
+    success: colors.statusSuccess,
+    warning: colors.statusWarning,
+    danger: colors.statusDanger,
+  }[tone];
+}
+
+/** A compact status or count pill that adapts cleanly to both dark and light Paseo themes. */
+export function SettingsBadge({ label, tone = 'muted', dot = false }: { label: string; tone?: SettingsTone; dot?: boolean }) {
+  const { colors, font } = useSettingsLook();
+  const accent = toneColor(colors, tone);
+  return <View style={{
+    flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0,
+    paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999,
+    borderWidth: 1, borderColor: tone === 'muted' ? colors.border : accent,
+    backgroundColor: colors.surface0,
+  }}>
+    {dot && <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: accent }} />}
+    <Text numberOfLines={1} style={{ ...font(-2), fontWeight: '500', color: tone === 'muted' ? colors.foregroundMuted : colors.foreground, fontVariant: ['tabular-nums'] }}>{label}</Text>
+  </View>;
+}
+
+export function SettingsSection({ title, description, trailing, children }: { title: string; description?: string; trailing?: ReactNode; children: ReactNode }) {
   const { colors, compact, font } = useSettingsLook();
   return <View style={{ gap: 8, minWidth: 0 }}>
-    <Text accessibilityRole="header" style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted, paddingHorizontal: compact ? 16 : 4 }}>{title}</Text>
-    <View style={{ backgroundColor: colors.surface1, borderWidth: compact ? 0 : 1, borderColor: colors.border, borderRadius: 8, overflow: 'hidden' }}>{children}</View>
+    <View style={{ gap: 2, paddingHorizontal: compact ? 16 : 4 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+        <Text accessibilityRole="header" style={{ ...font(-1), fontWeight: '600', color: colors.foregroundMuted }}>{title}</Text>
+        {trailing}
+      </View>
+      {!!description && <Text style={{ ...font(-1), color: colors.foregroundMuted }}>{description}</Text>}
+    </View>
+    <View style={{ backgroundColor: colors.surface1, borderWidth: compact ? 0 : 1, borderColor: colors.border, borderRadius: 10, overflow: 'hidden' }}>
+      {/* Clip the trailing row's bottom divider cleanly against the card edge. */}
+      <View style={{ marginBottom: -1 }}>{children}</View>
+    </View>
   </View>;
 }
 type Row = { label: string; hint?: string; error?: string | null; children?: ReactNode };
@@ -40,12 +75,17 @@ export function SettingsRow({ label, hint, error, children }: Row) {
     {children}
   </View>;
 }
-function Button({ label, onPress, disabled, accessibilityLabel, expanded }: { label: string; onPress(): void; disabled?: boolean; accessibilityLabel?: string; expanded?: boolean }) {
-  const { colors, font } = useSettingsLook();
+function Button({ label, onPress, disabled, accessibilityLabel, expanded, variant = 'default' }: {
+  label: string; onPress(): void; disabled?: boolean; accessibilityLabel?: string; expanded?: boolean; variant?: 'default' | 'accent';
+}) {
+  const { colors, compact, font } = useSettingsLook();
+  const isAccent = variant === 'accent';
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ disabled, expanded }} onPress={onPress} disabled={disabled}
-    style={{ alignSelf: 'center', justifyContent: 'center', maxWidth: '100%', minHeight: 32, paddingHorizontal: 12,
-      borderWidth: 1, borderRadius: 6, borderColor: colors.border, backgroundColor: colors.surface0, opacity: disabled ? 0.45 : 1 }}>
-    <Text style={{ ...font(-1), color: colors.foreground, fontWeight: '500' }}>{label}</Text>
+    hitSlop={compact ? 4 : 0}
+    style={({ pressed }) => ({ alignSelf: 'center', justifyContent: 'center', maxWidth: '100%', minHeight: 32, paddingHorizontal: 12,
+      borderWidth: 1, borderRadius: 6, borderColor: isAccent ? colors.accent : colors.border,
+      backgroundColor: isAccent ? colors.accent : colors.surface0, opacity: disabled ? 0.45 : pressed ? 0.72 : 1 })}>
+    <Text style={{ ...font(-1), color: isAccent ? colors.accentForeground : colors.foreground, fontWeight: '500' }}>{label}</Text>
   </Pressable>;
 }
 export { Button as SettingsButton };
@@ -71,9 +111,9 @@ export function SettingsSelect<T extends string>({ options, value, onValueChange
   const choice = options.find(o => o.value === value)?.label ?? value;
   return <><SettingsRow {...row}><Button label={choice + '  ▾'} accessibilityLabel={row.label + ' · ' + choice} expanded={open}
     disabled={disabled} onPress={() => show(!open)} /></SettingsRow>
-    {open && <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 4 }}>
+    {open && <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 4, borderBottomWidth: 1, borderColor: colors.border }}>
       {options.map(o => <Pressable key={o.value} accessibilityRole="button" disabled={disabled} accessibilityState={{ selected: o.value === value }}
-        onPress={() => { show(false); onValueChange(o.value); }} style={{ padding: 8, borderRadius: 4, backgroundColor: o.value === value ? colors.surface2 : colors.surface1 }}>
+        onPress={() => { show(false); onValueChange(o.value); }} style={({ pressed }) => ({ padding: 8, borderRadius: 4, backgroundColor: o.value === value ? colors.surface2 : colors.surface1, opacity: pressed ? 0.75 : 1 })}>
         <Text style={{ ...font(-1), color: colors.foreground }}>{o.label}</Text></Pressable>)}</View>}
   </>;
 }
