@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -38,11 +39,27 @@ import { RemoteWorkspaces, type UnknownFileCount } from './workspaces.ts';
 declare const PLUGIN_BUILD_DIRECTORY: string | undefined;
 declare const CHECKOUT_WEB_DIR: string | undefined;
 
-const pluginBuildDirectory = () =>
-  typeof PLUGIN_BUILD_DIRECTORY === 'string'
-    ? PLUGIN_BUILD_DIRECTORY
-    : resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const checkoutWebDir = () =>
+function pluginBuildDirectory(): string {
+  if (typeof PLUGIN_BUILD_DIRECTORY === 'string') return PLUGIN_BUILD_DIRECTORY;
+  const starts: string[] = [];
+  if (typeof import.meta?.url === 'string' && import.meta.url.startsWith('file:')) {
+    starts.push(dirname(fileURLToPath(import.meta.url)));
+  }
+  if (typeof __dirname === 'string' && __dirname !== '') starts.push(__dirname);
+  starts.push(process.cwd());
+  for (const start of starts) {
+    let dir = resolve(start);
+    for (let i = 0; i < 6; i++) {
+      if (existsSync(join(dir, 'paseo-plugin.json'))) return dir;
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return resolve(process.cwd());
+}
+
+const checkoutWebDir = (): string =>
   typeof CHECKOUT_WEB_DIR === 'string'
     ? CHECKOUT_WEB_DIR
     : resolve(pluginBuildDirectory(), '..', 'dist', 'web');

@@ -7,12 +7,31 @@ const checkout = {
   setup(build) {
     // The MCP SDK's classic v4 entry and the plugin schemas share the daemon's zod export.
     build.onResolve({ filter: /^zod\/v4$/ }, () => ({ path: 'zod', external: true }));
-    // Resolve the Agent SDK dynamically relative to the installed bundle so Paseo's staging-to-final move never breaks it.
+    // Resolve the Agent SDK dynamically from the installed checkout so Paseo's CJS re-bundle and staging move both work.
     build.onResolve({ filter: /^@anthropic-ai\/claude-agent-sdk$/ }, () => ({ path: '@anthropic-ai/claude-agent-sdk', namespace: 'agent-sdk' }));
     build.onLoad({ filter: /.*/, namespace: 'agent-sdk' }, () => ({
-      contents: `import { createRequire } from 'node:module';
-        const sdk = createRequire(new URL('../../package.json', import.meta.url))('@anthropic-ai/claude-agent-sdk');
-        export const { query, tool, createSdkMcpServer } = sdk;`,
+      contents: `import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+function resolveAgentSdkPackage() {
+  const starts = [];
+  if (typeof import.meta?.url === 'string' && import.meta.url.startsWith('file:')) starts.push(dirname(fileURLToPath(import.meta.url)));
+  if (typeof __dirname === 'string' && __dirname !== '') starts.push(__dirname);
+  starts.push(process.cwd());
+  for (const start of starts) {
+    let dir = resolve(start);
+    for (let i = 0; i < 6; i++) {
+      if (existsSync(join(dir, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'package.json'))) return join(dir, 'package.json');
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return resolve(process.cwd(), '..', 'package.json');
+}
+const sdk = createRequire(resolveAgentSdkPackage())('@anthropic-ai/claude-agent-sdk');
+export const { query, tool, createSdkMcpServer } = sdk;`,
     }));
   },
 };
