@@ -1,18 +1,17 @@
 import type { PluginButton, PluginButtonRegistration, PluginClientContext } from '@getpaseo/plugin/client';
 
 // What the Session map panel and the record viewer compute for display, kept apart from their views so it can be
-// tested: how times and turn spans are formatted, how each chapter's Level-2 roadmap nodes are derived for direct
-// jumping, and the composer pill that follows Paseo's agents.
+// tested: how times and turn spans are formatted, how each chapter's Level-2 item-level roadmap nodes are assembled
+// for direct jumping inside Paseo's session window, and the composer pill that follows Paseo's agents.
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const pad = (value: number): string => String(value).padStart(2, '0');
 
-/** Canonical display order of key-moment marks in the Session map roadmap legend. */
-export const MOMENT_KINDS = ['decision', 'result', 'failure', 'pivot'] as const;
-export type MomentKind = (typeof MOMENT_KINDS)[number];
-export type RoadmapChildKind = MomentKind | 'summary';
+export type MomentKind = 'decision' | 'result' | 'failure' | 'pivot';
+export type SessionNodeKind = 'user' | 'output' | 'tool' | 'subagent' | 'question';
+export type RoadmapChildKind = SessionNodeKind | 'summary';
 
-/** Minimal key-moment shape used by pure Session map display helpers. */
+/** Minimal key-moment shape used when falling back on maps with no raw turn items stored. */
 export type MapMoment = { kind: MomentKind; text: string; turn: string };
 
 /** Minimal chapter shape used by pure Session map display helpers. */
@@ -27,13 +26,27 @@ export type MapChapter = {
   closed: boolean;
 };
 
-/** One Level-2 child node under a chapter in the roadmap, jumping directly to its turn address. */
-export type RoadmapChild = {
+/** Server-extracted item-level node belonging to a chapter (or live unmapped turn when `chapter === null`). */
+export type SessionNode = {
   key: string;
-  kind: RoadmapChildKind;
+  chapter: number | null;
+  kind: SessionNodeKind;
+  status?: 'ok' | 'failed';
   text: string;
   turn: number;
   address: string;
+  match_texts: readonly string[];
+};
+
+/** One Level-2 child node under a chapter in the roadmap, jumping directly to its item/turn inside Paseo chat. */
+export type RoadmapChild = {
+  key: string;
+  kind: RoadmapChildKind;
+  status?: 'ok' | 'failed';
+  text: string;
+  turn: number;
+  address: string;
+  matchTexts: readonly string[];
 };
 
 /** A moment in the reader's time zone, as the mockups write it: `28 Nov 09:15`, with the year when it is not this one. */
@@ -81,22 +94,40 @@ export function chapterSummary(chapter: Pick<MapChapter, 'asked' | 'outcome'>): 
   return outcome !== '' ? outcome : chapter.asked.text.trim();
 }
 
+function toChild(node: SessionNode): RoadmapChild {
+  return {
+    key: node.key,
+    kind: node.kind,
+    ...(node.status ? { status: node.status } : {}),
+    text: node.text,
+    turn: node.turn,
+    address: node.address,
+    matchTexts: node.match_texts,
+  };
+}
+
 /**
  * Derives the Level-2 child nodes shown under a chapter in the Session map roadmap.
- * Uses each key moment (in chronological order, pointing to its turn). When a chapter has no key moments,
- * falls back to a single concise summary node pointing to `last_turn` (for an outcome) or `first_turn` (for asked).
+ * Prefers server-extracted item-level nodes (5 structural roles with exact `turn.item` addresses and match needles).
+ * Falls back to `key_moments` or `chapterSummary` when a session has no extracted raw item events.
  */
-export function roadmapChildren(chapter: MapChapter): RoadmapChild[] {
+export function roadmapChildren(chapter: MapChapter, sessionNodes: readonly SessionNode[] = []): RoadmapChild[] {
+  const extracted = sessionNodes.filter((node) => node.chapter === chapter.position);
+  if (extracted.length > 0) return extracted.map(toChild);
+
   if (chapter.key_moments.length > 0) {
     return chapter.key_moments.flatMap((moment, index) => {
       const text = moment.text.trim();
       if (text === '') return [];
+      const isFailure = moment.kind === 'failure';
       return [{
         key: `${chapter.position}/${index}`,
-        kind: moment.kind,
+        kind: isFailure ? 'tool' : 'output',
+        ...(isFailure ? { status: 'failed' as const } : {}),
         text,
         turn: turnOf(moment.turn),
         address: moment.turn,
+        matchTexts: [],
       }];
     });
   }
@@ -108,6 +139,7 @@ export function roadmapChildren(chapter: MapChapter): RoadmapChild[] {
       text: outcome,
       turn: turnOf(chapter.last_turn),
       address: chapter.last_turn,
+      matchTexts: [],
     }];
   }
   const asked = chapter.asked.text.trim();
@@ -118,9 +150,15 @@ export function roadmapChildren(chapter: MapChapter): RoadmapChild[] {
       text: asked,
       turn: turnOf(chapter.first_turn),
       address: chapter.first_turn,
+      matchTexts: [],
     }];
   }
   return [];
+}
+
+/** Live item-level nodes from recent turns that arrived after the last closed chapter (or before any chapter exists). */
+export function liveRoadmapChildren(sessionNodes: readonly SessionNode[] = []): RoadmapChild[] {
+  return sessionNodes.filter((node) => node.chapter === null).map(toChild);
 }
 
 type Agent = { id: string; workspaceId?: string | null };

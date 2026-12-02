@@ -99,6 +99,44 @@ export function sessionMapOf(session: Session) {
   const asOfTurn = drawn?.asOfTurn ?? (last ? 16 : 0);
   const turns = drawn?.turns ?? UNMAPPED[session.title] ?? (isBehind ? 18 : 16);
   const told = (text: string, numbers: number[]) => ({ text, sources: numbers.map((n) => `s:${session.short}#${n}`) });
+  const nodes = chapters.flatMap((chapter) => {
+    const firstNum = Number(chapter.first_turn.split('#')[1]);
+    const list: Array<{
+      key: string;
+      chapter: number | null;
+      kind: 'user' | 'output' | 'tool' | 'subagent' | 'question';
+      status?: 'ok' | 'failed';
+      text: string;
+      turn: number;
+      address: string;
+      match_texts: string[];
+    }> = [
+      {
+        key: `n:${firstNum}.1`,
+        chapter: chapter.position,
+        kind: 'user',
+        text: chapter.asked.text,
+        turn: firstNum,
+        address: `${chapter.first_turn}.1`,
+        match_texts: [chapter.asked.text],
+      },
+    ];
+    chapter.key_moments.forEach((moment, index) => {
+      const n = Number(moment.turn.split('#')[1]);
+      const isFailure = moment.kind === 'failure';
+      list.push({
+        key: `n:${n}.${index + 2}`,
+        chapter: chapter.position,
+        kind: isFailure ? 'tool' : 'output',
+        ...(isFailure ? { status: 'failed' as const } : {}),
+        text: moment.text,
+        turn: n,
+        address: `${moment.turn}.${index + 2}`,
+        match_texts: [moment.text],
+      });
+    });
+    return list;
+  });
   return {
     session: 's:' + session.short, title: session.title, bucket: session.bucket, bucket_reason: session.reason, bucket_since: session.since,
     header: drawn ? {
@@ -108,6 +146,7 @@ export function sessionMapOf(session: Session) {
       next: session.bucket === 'done' ? null : { text: last.key_moments.at(-1)!.text, sources: [last.key_moments.at(-1)!.turn] },
     } : null,
     chapters, as_of_turn: asOfTurn, turns, turns_behind: turns - asOfTurn,
+    nodes,
   };
 }
 

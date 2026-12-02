@@ -91,6 +91,38 @@ function needlesFromLine(cleaned: string): string[] {
 }
 
 /**
+ * Builds direct item-level anchors from server-extracted `match_texts` (and optional display fallback) so clicking
+ * any Level-2 node scrolls straight to THAT specific user prompt, final output, tool outcome, subagent, or question
+ * without falling back to the start of a 200-item turn.
+ */
+export function buildDirectAnchors(
+  matchTexts: readonly string[],
+  source: TurnAnchor['source'] = 'assistant',
+  fallbackText?: string,
+): TurnAnchor[] {
+  const strong: TurnAnchor[] = [];
+  const weak: TurnAnchor[] = [];
+  const seen = new Set<string>();
+
+  const push = (raw: string, anchorSource: TurnAnchor['source']): void => {
+    for (const part of cleanMarkdownLine(raw)) {
+      for (const needle of needlesFromLine(part)) {
+        const normalized = normalizeForMatch(needle);
+        const compact = compactForMatch(normalized);
+        if (compact.length < 2 || seen.has(compact)) continue;
+        seen.add(compact);
+        const isStrong = effectiveAnchorWeight(compact) >= STRONG_MIN_WEIGHT;
+        (isStrong ? strong : weak).push({ normalized, compact, strong: isStrong, source: anchorSource });
+      }
+    }
+  };
+
+  for (const text of matchTexts) push(text, source);
+  if (fallbackText) push(fallbackText, 'summary');
+  return [...strong, ...weak];
+}
+
+/**
  * Builds prioritised plain-text anchors from a turn's stored items so the live Paseo chat DOM can be matched
  * reliably across default, Better Paseo, and Beautiful Chat renderers.
  *

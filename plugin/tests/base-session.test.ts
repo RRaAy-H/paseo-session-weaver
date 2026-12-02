@@ -2,9 +2,9 @@ import type { PluginButton, PluginClientContext } from '@getpaseo/plugin/client'
 import { expect, test } from 'vitest';
 
 import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
-import { buildTurnAnchors, effectiveAnchorWeight, normalizeForMatch } from '../client/base/session-chat-jump.ts';
+import { buildDirectAnchors, buildTurnAnchors, effectiveAnchorWeight, normalizeForMatch } from '../client/base/session-chat-jump.ts';
 import {
-  chapterSummary, followAgents, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter,
+  chapterSummary, followAgents, liveRoadmapChildren, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
 import { baseMapQueue, baseSessionMap } from '../shared/base.ts';
@@ -141,25 +141,46 @@ const sampleChapter = (
   closed: true,
 });
 
-test('roadmap Level-2 nodes list key moments in chronological order with unique keys even on the same turn', () => {
+test('roadmap Level-2 nodes prefer server-extracted item nodes with direct match needles and fall back cleanly', () => {
   const chapter = sampleChapter(3, 'Same-turn moments', [
     { kind: 'failure', text: '  Memory spike on 50k input  ', turn: 's:ab12#12' },
     { kind: 'decision', text: 'Page in chunks of 500', turn: 's:ab12#12' },
     { kind: 'result', text: '   ', turn: 's:ab12#14' },
   ]);
 
-  expect(roadmapChildren(chapter)).toEqual([
-    { key: '3/0', kind: 'failure', text: 'Memory spike on 50k input', turn: 12, address: 's:ab12#12' },
-    { key: '3/1', kind: 'decision', text: 'Page in chunks of 500', turn: 12, address: 's:ab12#12' },
+  const extracted: SessionNode[] = [
+    { key: 'n:12.1', chapter: 3, kind: 'user', text: 'Investigate memory spike', turn: 12, address: 's:ab12#12.1', match_texts: ['Investigate memory spike'] },
+    { key: 'n:12.9', chapter: 3, kind: 'tool', status: 'failed', text: 'Failed: npm test', turn: 12, address: 's:ab12#12.9', match_texts: ['npm test'] },
+    { key: 'n:12.24', chapter: 3, kind: 'output', text: 'Switched to streaming pages of 500', turn: 12, address: 's:ab12#12.24', match_texts: ['Switched to streaming pages of 500'] },
+    { key: 'n:15.1', chapter: null, kind: 'user', text: 'Live follow-up', turn: 15, address: 's:ab12#15.1', match_texts: ['Live follow-up'] },
+  ];
+
+  expect(roadmapChildren(chapter, extracted)).toEqual([
+    { key: 'n:12.1', kind: 'user', text: 'Investigate memory spike', turn: 12, address: 's:ab12#12.1', matchTexts: ['Investigate memory spike'] },
+    { key: 'n:12.9', kind: 'tool', status: 'failed', text: 'Failed: npm test', turn: 12, address: 's:ab12#12.9', matchTexts: ['npm test'] },
+    { key: 'n:12.24', kind: 'output', text: 'Switched to streaming pages of 500', turn: 12, address: 's:ab12#12.24', matchTexts: ['Switched to streaming pages of 500'] },
   ]);
+  expect(liveRoadmapChildren(extracted)).toEqual([
+    { key: 'n:15.1', kind: 'user', text: 'Live follow-up', turn: 15, address: 's:ab12#15.1', matchTexts: ['Live follow-up'] },
+  ]);
+
+  // Fallback when no extracted nodes exist for the chapter still works cleanly.
+  expect(roadmapChildren(chapter)).toEqual([
+    { key: '3/0', kind: 'tool', status: 'failed', text: 'Memory spike on 50k input', turn: 12, address: 's:ab12#12', matchTexts: [] },
+    { key: '3/1', kind: 'output', text: 'Page in chunks of 500', turn: 12, address: 's:ab12#12', matchTexts: [] },
+  ]);
+
+  const direct = buildDirectAnchors(['全部 4 步已完成上线，新的 Task Manager 已在 Paseo 侧边栏运行。'], 'assistant');
+  expect(direct[0]?.strong).toBe(true);
+  expect(direct[0]?.source).toBe('assistant');
 });
 
 test('chapters with no key moments fall back to one Level-2 summary node preferring outcome over asked', () => {
   expect(roadmapChildren(sampleChapter(2, 'Quiet middle', [], 'Check skew', 'Not the cause.'))).toEqual([
-    { key: '2/summary', kind: 'summary', text: 'Not the cause.', turn: 10, address: 's:ab12#10' },
+    { key: '2/summary', kind: 'summary', text: 'Not the cause.', turn: 10, address: 's:ab12#10', matchTexts: [] },
   ]);
   expect(roadmapChildren(sampleChapter(4, 'Asked only', [], '  Check skew  ', '   '))).toEqual([
-    { key: '4/summary', kind: 'summary', text: 'Check skew', turn: 16, address: 's:ab12#16' },
+    { key: '4/summary', kind: 'summary', text: 'Check skew', turn: 16, address: 's:ab12#16', matchTexts: [] },
   ]);
   expect(roadmapChildren(sampleChapter(5, 'Empty', [], ' ', ''))).toEqual([]);
 
@@ -168,15 +189,15 @@ test('chapters with no key moments fall back to one Level-2 summary node preferr
   expect(chapterSummary({ asked: { text: '' }, outcome: { text: '' } })).toBe('');
 });
 
-test('the long preview session produces a clean 2-level roadmap with direct turn addresses on every chapter', async () => {
+test('the long preview session produces a clean 2-level roadmap with direct item/turn addresses on every chapter', async () => {
   const fake = createFakeBase(CLOCK);
   const res = baseSessionMap.output.parse(await fake.invoke(baseSessionMap.name, { agentId: 'agent-daa66d13', serverId: 'preview-host' }));
   expect('value' in res && res.value !== null).toBe(true);
   if (!('value' in res) || res.value === null) return;
-  const childCounts = res.value.chapters.map((chapter) => roadmapChildren(chapter).length);
+  const childCounts = res.value.chapters.map((chapter) => roadmapChildren(chapter, res.value!.nodes).length);
   expect(childCounts.every((count) => count >= 1)).toBe(true);
-  const allChildren = res.value.chapters.flatMap((chapter) => roadmapChildren(chapter));
-  expect(allChildren.length).toBeGreaterThanOrEqual(18);
+  const allChildren = res.value.chapters.flatMap((chapter) => roadmapChildren(chapter, res.value!.nodes));
+  expect(allChildren.length).toBeGreaterThanOrEqual(28);
   expect(allChildren.every((child) => child.address.startsWith('s:') && child.address.includes('#') && Number.isFinite(child.turn))).toBe(true);
 });
 

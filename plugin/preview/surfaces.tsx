@@ -110,16 +110,19 @@ function Conversation({ agent, pills, isPanelOpen, isCompact, colors }: {
 }): ReactElement {
   const map = useBaseQuery(baseSessionMap, { agentId: agent.agentId, serverId: agent.serverId });
   const value = map.data && 'value' in map.data ? map.data.value : null;
-  const moments = value ? value.chapters.flatMap((chapter) => chapter.key_moments) : [];
+  const nodes = value?.nodes ?? [];
   return <View style={{ flex: 1, minWidth: 0 }}>
     <View style={{ paddingVertical: 10, paddingHorizontal: 16, borderBottomWidth: 1, borderColor: colors.border }}>
       <Text style={{ color: colors.foreground, fontWeight: '600', fontSize: 14 }}>{agent.title}</Text>
       <Text style={{ color: colors.foregroundMuted, fontSize: 11.5 }}>Paseo’s conversation, drawn by the preview{value ? ` · turn ${value.turns}` : ''}</Text>
     </View>
     <ScrollView testID="agent-chat-scroll" style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: 6, paddingHorizontal: 16 }}>
-      {moments.map((moment, index) => <View key={`${moment.turn}-${index}`} style={{ paddingVertical: 18, borderBottomWidth: 1, borderColor: colors.border, gap: 4 }}>
-        <Text style={{ color: colors.foreground, fontWeight: '600', fontSize: 12.5 }}>Turn {moment.turn.split('#')[1]}</Text>
-        <Text style={{ color: colors.foreground, fontSize: 13 }}><Text style={{ color: colors.foregroundMuted }}>Agent  </Text>{moment.text}</Text>
+      {nodes.map((node) => <View key={node.key} style={{ paddingVertical: 16, borderBottomWidth: 1, borderColor: colors.border, gap: 4 }}>
+        <Text style={{ color: colors.foreground, fontWeight: '600', fontSize: 12.5 }}>Turn {node.turn}</Text>
+        <Text style={{ color: colors.foreground, fontSize: 13 }}>
+          <Text style={{ color: colors.foregroundMuted }}>{node.kind === 'user' ? 'You  ' : 'Agent  '}</Text>
+          {node.text}
+        </Text>
       </View>)}
     </ScrollView>
     <View style={{ paddingVertical: 10, paddingHorizontal: isCompact ? 12 : 16, gap: 8, borderTopWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>

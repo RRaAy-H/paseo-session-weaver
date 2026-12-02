@@ -5,6 +5,7 @@ import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { ContextAddressError, parseAddress, parseChapterAddress } from '../../src/context/address.ts';
 import { markOverviewRead, resolveSession } from '../../src/context/read.ts';
 import { getSessionMap, readChapter } from '../../src/context/session-map.ts';
+import { extractSessionNodes } from '../../src/context/session-nodes.ts';
 import { explicitItem } from '../../src/context/upstream.ts';
 import { executeUserOperation } from '../../src/domain/execute.ts';
 import type { ModuleId, ModuleItem } from '../../src/domain/modules/definition.ts';
@@ -161,8 +162,11 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
       observed = row.session_key;
     }
     const key = mergeTarget(db, observed);
+    const map = getSessionMap(db, now, key);
     return {
-      ...getSessionMap(db, now, key), projects: sessionLinks(db).get(key) ?? [],
+      ...map,
+      nodes: extractSessionNodes(db, key, map),
+      projects: sessionLinks(db).get(key) ?? [],
       agent: (db.prepare(agentObservation).get(key) as { agentId: string; serverId: string } | undefined) ?? null,
     };
   }));

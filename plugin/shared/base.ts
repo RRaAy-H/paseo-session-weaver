@@ -108,15 +108,26 @@ const chapter = z.object({
   key_moments: z.object({ kind: z.enum(['decision', 'result', 'failure', 'pivot']), text, turn: text }).array(),
   first_turn: text, last_turn: text, started_at: optionalText, ended_at: optionalText, closed: z.boolean(),
 });
+const roadmapNode = z.object({
+  key: text,
+  chapter: z.int().nullable(),
+  kind: z.enum(['user', 'output', 'tool', 'subagent', 'question']),
+  status: z.enum(['ok', 'failed']).optional(),
+  text,
+  turn: z.int(),
+  address: text,
+  match_texts: texts,
+});
 /**
  * A session's map, by its address (`s:<short>`) or by the Paseo agent that runs it: the header and the chapters, each
- * statement with the turns it rests on; the projects it is linked to; and the agent Paseo opens it in. `null`: no
- * session has that address or agent.
+ * statement with the turns it rests on; item-level roadmap nodes for jumping directly into Paseo's chat window; the
+ * projects it is linked to; and the agent Paseo opens it in. `null`: no session has that address or agent.
  */
 export const baseSessionMap = read('session-map', z.union([z.strictObject({ session: id }), z.strictObject({ agentId: id, serverId: id })]), z.object({
   session: text, title: text, bucket, bucket_reason: optionalText, bucket_since: optionalText,
   header: z.object({ goal: sourced, state: sourced, next: sourced.nullable() }).nullable(),
   chapters: chapter.array(), as_of_turn: z.int(), turns: z.int(), turns_behind: z.int(),
+  nodes: roadmapNode.array().default([]),
   projects: z.object({ id, title: text }).array(), agent: agent.nullable(),
 }).nullable());
 

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { readItem, readTurn } from '../../src/context/read.ts';
 import { getSessionMap, readChapter } from '../../src/context/session-map.ts';
+import { extractSessionNodes } from '../../src/context/session-nodes.ts';
 import { execute } from '../../src/domain/execute.ts';
 import { briefing, homeLines } from '../../src/domain/modules/home.ts';
 import { getModuleItems, getProjectBoard } from '../../src/domain/modules/read.ts';
@@ -164,8 +165,12 @@ test('Each run of Experiments says how far it is from the baseline, when both me
 
 test('The session map is read by the session address and refuses any other address.', async () => {
   const map = (await call('session-map', { session: address })).value;
+  const expectedMap = getSessionMap(center.db, center.now, KEY);
   expect(map).toEqual({
-    ...getSessionMap(center.db, center.now, KEY), projects: [{ id: project, title: 'Importer' }], agent: { agentId: 'agent-remote', serverId: remote },
+    ...expectedMap,
+    nodes: extractSessionNodes(center.db, KEY, expectedMap),
+    projects: [{ id: project, title: 'Importer' }],
+    agent: { agentId: 'agent-remote', serverId: remote },
   });
   expect(map.chapters).toMatchObject([{ title: 'First import', asked: { sources: [address + '#1'] } }]);
   await expect(call('session-map', { session: address + '#1' })).rejects.toThrow('Expected a session address');
