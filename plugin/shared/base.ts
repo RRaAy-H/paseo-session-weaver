@@ -118,6 +118,7 @@ const roadmapNode = z.object({
   address: text,
   match_texts: texts,
 });
+const turnHeader = z.object({ turn: z.int(), title: text });
 /**
  * A session's map, by its address (`s:<short>`) or by the Paseo agent that runs it: the header and the chapters, each
  * statement with the turns it rests on; item-level roadmap nodes for jumping directly into Paseo's chat window; the
@@ -129,6 +130,7 @@ export const baseSessionMap = read('session-map', z.union([z.strictObject({ sess
   chapters: chapter.array(), as_of_turn: z.int(), turns: z.int(), turns_behind: z.int(),
   nodes: roadmapNode.array().default([]),
   active_goal: optionalText.default(null),
+  turn_headers: turnHeader.array().default([]),
   projects: z.object({ id, title: text }).array(), agent: agent.nullable(),
 }).nullable());
 

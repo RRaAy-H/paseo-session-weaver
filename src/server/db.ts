@@ -764,6 +764,17 @@ CREATE TRIGGER index_turn_items_insert AFTER INSERT ON turn_items BEGIN INSERT I
    CREATE TRIGGER index_module_items_update AFTER UPDATE ON module_items BEGIN DELETE FROM search_index WHERE rowid=OLD.rowid*8+7; INSERT INTO search_index(rowid,body,ref,kind,project_id,session_key,ts) SELECT docid,body,ref,kind,project_id,session_key,ts FROM search_module_items WHERE identity=NEW.rowid; END;
    CREATE TRIGGER index_module_items_delete AFTER DELETE ON module_items BEGIN DELETE FROM search_index WHERE rowid=OLD.rowid*8+7; END;
    INSERT INTO search_index(rowid,body,ref,kind,project_id,session_key,ts) SELECT docid,body,ref,kind,project_id,session_key,ts FROM search_module_items;`,
+  // High-level LLM turn headers for the Session map timeline (understand/turn-headers.ts). `last_key` records the
+  // turn's `turns.last_key` at the time the summary was generated so completed turns stay cached while an active turn
+  // refreshes once its remaining tool calls and final reply arrive.
+  `CREATE TABLE session_turn_headers (
+     session_key TEXT NOT NULL,
+     n INTEGER NOT NULL,
+     title TEXT NOT NULL,
+     last_key TEXT NOT NULL,
+     updated_at TEXT NOT NULL,
+     PRIMARY KEY (session_key, n)
+   );`,
 ];
 
 /** Opens (creating if needed) the central database in WAL mode and applies pending migrations. */

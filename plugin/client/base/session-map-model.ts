@@ -49,6 +49,12 @@ export type RoadmapChild = {
   matchTexts: readonly string[];
 };
 
+/** One LLM-generated high-level header for a single turn. */
+export type TurnHeader = {
+  turn: number;
+  title: string;
+};
+
 /** One Level-2 turn header inside a Level-1 chapter, expanding to show that turn's Level-3 item anchors. */
 export type TurnGroup = {
   key: string;
@@ -171,9 +177,18 @@ export function liveRoadmapChildren(sessionNodes: readonly SessionNode[] = []): 
 
 /**
  * Groups a chapter's Level-3 item anchors into chronological Level-2 turn headers (`t<N>`).
- * Each turn header takes the turn's user prompt when present, otherwise its primary output or first item.
+ * Prefers the LLM-synthesized high-level turn header when available, falling back to the turn's
+ * user prompt, primary output, or first item while a new turn is still awaiting summarization.
  */
-export function groupByTurn(children: readonly RoadmapChild[]): TurnGroup[] {
+export function groupByTurn(
+  children: readonly RoadmapChild[],
+  turnHeaders: readonly TurnHeader[] = [],
+): TurnGroup[] {
+  const headerByTurn = new Map<number, string>();
+  for (const entry of turnHeaders) {
+    const trimmed = entry.title.trim();
+    if (trimmed !== '') headerByTurn.set(entry.turn, trimmed);
+  }
   const byTurn = new Map<number, RoadmapChild[]>();
   const order: number[] = [];
   for (const child of children) {
@@ -193,7 +208,7 @@ export function groupByTurn(children: readonly RoadmapChild[]): TurnGroup[] {
     return {
       key: `turn/${turn}`,
       turn,
-      title: lead.text,
+      title: headerByTurn.get(turn) ?? lead.text,
       items,
     };
   });

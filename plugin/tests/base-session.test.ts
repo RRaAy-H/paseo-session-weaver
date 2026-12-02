@@ -239,17 +239,21 @@ test('chat jump anchors prioritise strong user prompts, strip Markdown/URLs, and
   expect(toolOnly[toolOnly.length - 1]?.source).toBe('summary');
 });
 
-test('groupByTurn builds Level-2 turn headers and railDotOpacity fades smoothly from newest to oldest', () => {
-  const groups = groupByTurn([
-    { key: 'n:8.1', kind: 'user', text: 'Optimize map and settings', turn: 8, address: 's:ab12#8.1', matchTexts: [] },
-    { key: 'n:8.11', kind: 'subagent', text: 'Subagents (2) · Map, Settings', turn: 8, address: 's:ab12#8.11', matchTexts: [] },
-    { key: 'n:8.118', kind: 'output', text: 'Done and reloaded', turn: 8, address: 's:ab12#8.118', matchTexts: [] },
-    { key: 'n:9.12', kind: 'output', text: 'Autonomous milestone output', turn: 9, address: 's:ab12#9.12', matchTexts: [] },
-  ]);
+test('groupByTurn prefers LLM turn headers with prompt fallback and railDotOpacity fades smoothly', () => {
+  const children = [
+    { key: 'n:8.1', kind: 'user' as const, text: 'Optimize map and settings', turn: 8, address: 's:ab12#8.1', matchTexts: [] },
+    { key: 'n:8.11', kind: 'subagent' as const, text: 'Subagents (2) · Map, Settings', turn: 8, address: 's:ab12#8.11', matchTexts: [] },
+    { key: 'n:8.118', kind: 'output' as const, text: 'Done and reloaded', turn: 8, address: 's:ab12#8.118', matchTexts: [] },
+    { key: 'n:9.12', kind: 'output' as const, text: 'Autonomous milestone output', turn: 9, address: 's:ab12#9.12', matchTexts: [] },
+  ];
+  const groups = groupByTurn(children, [{ turn: 8, title: 'Redesign Session Map & Settings via parallel subagents' }]);
   expect(groups.map((g) => [g.key, g.turn, g.title, g.items.length])).toEqual([
-    ['turn/8', 8, 'Optimize map and settings', 3],
+    ['turn/8', 8, 'Redesign Session Map & Settings via parallel subagents', 3],
     ['turn/9', 9, 'Autonomous milestone output', 1],
   ]);
+
+  const fallbackGroups = groupByTurn(children);
+  expect(fallbackGroups[0]?.title).toBe('Optimize map and settings');
 
   expect([0, 1, 2, 3, 4].map((i) => railDotOpacity(i, 5))).toEqual([0.2, 0.41, 0.61, 0.82, 1]);
   expect(railDotOpacity(0, 1)).toBe(1);

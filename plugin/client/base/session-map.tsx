@@ -10,7 +10,7 @@ import { baseRecord, baseSessionMap } from '../../shared/base.ts';
 import { projectRoute, recordRoute } from './address.ts';
 import { BaseSurface, useBase, useBaseQuery } from './data.ts';
 import { addressLabel } from './record-model.ts';
-import { Frame, ScrollTarget, Statement, type Chapter, type SessionMap } from './record.tsx';
+import { Frame, ScrollTarget, type Chapter, type SessionMap } from './record.tsx';
 import { buildDirectAnchors, buildTurnAnchors, jumpToTurnInChat, type TurnAnchor } from './session-chat-jump.ts';
 import {
   followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, roadmapChildren, shortTurnSpan, turnOf,
@@ -18,16 +18,15 @@ import {
 } from './session-map-model.ts';
 import { Button, LinkButton, Loaded, SourceChip, SourceList, Spacer, ToneChip, Txt } from './ui.tsx';
 
-// The Session map: a clean 3-level chronological roadmap beside the conversation.
-// Top starts directly with Overview (plus optional active `/goal` when invoked) followed by the Legend.
-// Below it sits the timeline rail:
-//   Level 1: Chapters along a recency-faded dot rail (no chevrons; history collapsed, only current expanded).
-//   Level 2: Turn headers inside each chapter (history collapsed, only current turn expanded).
-//   Level 3: Item-level anchors (prompt, output, tool, error, subagent, question) that jump directly in Paseo chat.
+// The Session map: two clean visual sections beside the conversation:
+//   1. Overview section (surface1): stacked editorial Overview summary (+ optional active `/goal` callout).
+//   2. Map section (surface0): Legend + 3-level chronological timeline rail:
+//        Level 1: Chapters along a recency-faded dot rail (no chevrons; history collapsed, only current expanded).
+//        Level 2: High-level LLM-summarized turn headers inside each chapter (history collapsed, only latest expanded).
+//        Level 3: Item-level anchors (prompt, output, tool, error, subagent, question) that jump directly in Paseo chat.
 
 const PANEL_ID = 'session-map';
 const PILL_ID = 'session-map';
-const HEADER_LABEL_WIDTH = 56;
 const LOCATING_BANNER_DELAY_MS = 250;
 const LOCATED_BADGE_MS = 1600;
 
@@ -127,10 +126,10 @@ function SessionMapView({ map, query, inAgentPanel, onOpen, emptyTitle, emptyTex
   const allShown: RoadmapChild[] = [...chapterGroups.flatMap((g) => g.children), ...liveChildren];
 
   return <View ref={panelRef} collapsable={false} style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-    <Frame scrollTopOnPhone top={<Top map={map} inAgentPanel={inAgentPanel} onOpen={onOpen} legendItems={allShown} />}>
+    <Frame scrollTopOnPhone top={<Top map={map} inAgentPanel={inAgentPanel} onOpen={onOpen} />}>
       <Loaded query={query}>{(value) => value === null
         ? <Empty title={emptyTitle} text={emptyText} />
-        : <Roadmap key={value.session} map={value} chapterGroups={chapterGroups} liveChildren={liveChildren} jump={jump} />}</Loaded>
+        : <Roadmap key={value.session} map={value} chapterGroups={chapterGroups} liveChildren={liveChildren} allShown={allShown} jump={jump} />}</Loaded>
     </Frame>
     <JumpBanner jump={jump} />
   </View>;
@@ -267,50 +266,60 @@ function useChatJump(map: SessionMap | undefined, panelRef: RefObject<View | nul
 }
 
 /**
- * Top bar: inside Paseo's agent panel, starts directly with Overview (plus optional active `/goal`) and the Legend
- * directly above the timeline — stripping away redundant title/status/project metadata already shown in Paseo.
+ * Overview section (top surface1 banner): stacked full-width editorial layout with generous typography for clean
+ * wrapping, plus an optional accented `/goal` callout card only when `/goal` is active.
  */
-function Top({ map, inAgentPanel, onOpen, legendItems }: {
+function Top({ map, inAgentPanel, onOpen }: {
   map: SessionMap | undefined;
   inAgentPanel: boolean;
   onOpen: (() => void) | undefined;
-  legendItems: readonly RoadmapChild[];
 }): ReactElement {
-  const { openScreen } = useBase();
+  const { openScreen, theme: { colors } } = useBase();
   const hasStandaloneHeader = !inAgentPanel;
   const hasOverview = Boolean(map?.header);
   const activeGoal = map?.active_goal ?? null;
-  const legend = <RoadmapLegend items={legendItems} />;
 
-  if (!hasStandaloneHeader && !hasOverview && !activeGoal && legendItems.length === 0) {
+  if (!hasStandaloneHeader && !hasOverview && !activeGoal) {
     return <View />;
   }
 
-  return <View style={{ paddingVertical: 10, gap: 8 }}>
+  return <View style={{ paddingVertical: 12, gap: 9 }}>
     {hasStandaloneHeader && <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
       <Txt isBold lines={1} style={{ flexShrink: 1 }}>{map?.title ?? 'Session map'}</Txt>
       {map && map.projects.length > 0 && <LinkButton label={map.projects[0]!.title} onPress={() => openScreen(projectRoute(map.projects[0]!.id))} />}
       <Spacer />
       {onOpen && <LinkButton label="Open in Paseo" onPress={onOpen} />}
     </View>}
-    {map?.header && <HeaderLine label="Overview" statement={map.header.goal} />}
-    {activeGoal && <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-      <View style={{ width: HEADER_LABEL_WIDTH, flexShrink: 0, flexDirection: 'row', alignItems: 'center' }}>
+    {map?.header && <OverviewBlock statement={map.header.goal} />}
+    {activeGoal && <View style={{
+      paddingVertical: 7, paddingHorizontal: 10, borderRadius: 7,
+      borderWidth: 1, borderColor: colors.border, borderLeftWidth: 2.5, borderLeftColor: colors.accent,
+      backgroundColor: colors.surface0, gap: 5,
+    }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <ToneChip label="/goal" tone="accent" />
+        <Txt size="tiny" tone="muted" style={{ letterSpacing: 0.4 }}>Active goal</Txt>
       </View>
-      <Txt size="row" style={{ flex: 1, minWidth: 0 }}>{activeGoal}</Txt>
+      <Txt style={{ fontSize: 12.5, lineHeight: 19, color: colors.foreground }}>{activeGoal}</Txt>
     </View>}
-    {legend}
   </View>;
 }
 
-/** The session's Overview sentence, with expandable source links to its backing turns. */
-function HeaderLine({ label, statement }: { label: string; statement: SessionMap['chapters'][number]['asked'] }): ReactElement {
+/** Stacked editorial Overview block: crisp tracked eyebrow + right-aligned source count + full-width wrapped text. */
+function OverviewBlock({ statement }: { statement: SessionMap['chapters'][number]['asked'] }): ReactElement {
+  const { colors } = useBase().theme;
   const [isOpen, setOpen] = useState(false);
-  return <View>
-    <Statement label={label} text={statement.text} width={HEADER_LABEL_WIDTH}
-      trailing={statement.sources.length > 0 && <SourceChip count={statement.sources.length} isOpen={isOpen} onPress={() => setOpen(!isOpen)} />} />
-    {isOpen && <View style={{ marginLeft: HEADER_LABEL_WIDTH + 8, marginTop: 4 }}>
+  return <View style={{ gap: 5 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+      <View style={{ width: 2.5, height: 11, borderRadius: 1.5, backgroundColor: colors.accent }} />
+      <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Overview</Txt>
+      <Spacer />
+      {statement.sources.length > 0 && <SourceChip count={statement.sources.length} isOpen={isOpen} onPress={() => setOpen(!isOpen)} />}
+    </View>
+    <Txt style={{ fontSize: 13.5, lineHeight: 21, fontWeight: '500', color: colors.foreground }}>
+      {statement.text}
+    </Txt>
+    {isOpen && <View style={{ marginTop: 2 }}>
       <SourceList addresses={statement.sources} label={addressLabel} />
     </View>}
   </View>;
@@ -398,18 +407,19 @@ function JumpBanner({ jump }: { jump: JumpController }): ReactElement | null {
 }
 
 /**
- * 3-level chronological roadmap:
+ * Map section (surface0): starts with the Map header + Legend, followed by the 3-level chronological timeline:
  *   Level 1: Chapters along a recency-graded timeline rail (history collapsed, only current expanded by default).
- *   Level 2: Turn headers inside each chapter (history collapsed, only current turn expanded by default).
+ *   Level 2: LLM-summarized turn headers inside each chapter (history collapsed, only current turn expanded by default).
  *   Level 3: Item-level anchors that jump directly inside Paseo's conversation window.
  */
-function Roadmap({ map, chapterGroups, liveChildren, jump }: {
+function Roadmap({ map, chapterGroups, liveChildren, allShown, jump }: {
   map: SessionMap;
   chapterGroups: ReadonlyArray<{ chapter: Chapter; children: readonly RoadmapChild[] }>;
   liveChildren: readonly RoadmapChild[];
+  allShown: readonly RoadmapChild[];
   jump: JumpController;
 }): ReactElement {
-  const { openSettings } = useBase();
+  const { openSettings, theme: { colors } } = useBase();
   const [expandedChapters, setExpandedChapters] = useState<Record<string, boolean>>({});
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
 
@@ -418,6 +428,7 @@ function Roadmap({ map, chapterGroups, liveChildren, jump }: {
       action={<Button label="Open settings" kind="line" onPress={() => openSettings('collection')} />} />;
   }
 
+  const turnHeaders = map.turn_headers ?? [];
   const hasLiveSection = liveChildren.length > 0;
   const totalTimelineNodes = chapterGroups.length + (hasLiveSection ? 1 : 0);
   const currentChapterKey = hasLiveSection
@@ -428,7 +439,7 @@ function Roadmap({ map, chapterGroups, liveChildren, jump }: {
   const latestChildren = hasLiveSection
     ? liveChildren
     : chapterGroups[chapterGroups.length - 1]!.children;
-  const latestTurnGroups = groupByTurn(latestChildren);
+  const latestTurnGroups = groupByTurn(latestChildren, turnHeaders);
   const defaultOpenTurnKey = latestTurnGroups.length > 0
     ? `${currentChapterKey}/${latestTurnGroups[latestTurnGroups.length - 1]!.key}`
     : undefined;
@@ -439,14 +450,24 @@ function Roadmap({ map, chapterGroups, liveChildren, jump }: {
   const isTurnOpen = (fullKey: string): boolean => expandedTurns[fullKey] ?? (fullKey === defaultOpenTurnKey);
   const toggleTurn = (fullKey: string): void => setExpandedTurns((prev) => ({ ...prev, [fullKey]: !(prev[fullKey] ?? (fullKey === defaultOpenTurnKey)) }));
 
-  return <View style={{ paddingTop: 12 }}>
+  return <View style={{ paddingTop: 10 }}>
+    <View style={{
+      flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+      columnGap: 12, rowGap: 6, marginBottom: 12,
+    }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <View style={{ width: 2.5, height: 11, borderRadius: 1.5, backgroundColor: colors.border }} />
+        <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Map</Txt>
+      </View>
+      <RoadmapLegend items={allShown} />
+    </View>
     {chapterGroups.map(({ chapter, children }, index) => {
       const chapterKey = `chapter/${chapter.position}`;
       const isLast = !hasLiveSection && index === chapterGroups.length - 1;
       const isCurrentNode = chapterKey === currentChapterKey;
       const dotOpacity = railDotOpacity(index, totalTimelineNodes);
       const node = <ChapterNode key={chapter.position} chapter={chapter} chapterKey={chapterKey}
-        turnGroups={groupByTurn(children)}
+        turnGroups={groupByTurn(children, turnHeaders)}
         isFirst={index === 0} isLast={isLast} isCurrent={isCurrentNode} dotOpacity={dotOpacity}
         isOpen={isChapterOpen(chapterKey)} onToggle={() => toggleChapter(chapterKey)}
         isTurnOpen={isTurnOpen} onToggleTurn={toggleTurn}
@@ -454,7 +475,7 @@ function Roadmap({ map, chapterGroups, liveChildren, jump }: {
       return isLast ? <ScrollTarget key={chapter.position}>{node}</ScrollTarget> : node;
     })}
     {hasLiveSection && <ScrollTarget>
-      <LiveChapterNode turnGroups={groupByTurn(liveChildren)} isFirst={chapterGroups.length === 0}
+      <LiveChapterNode turnGroups={groupByTurn(liveChildren, turnHeaders)} isFirst={chapterGroups.length === 0}
         isOpen={isChapterOpen('live')} onToggle={() => toggleChapter('live')}
         isTurnOpen={isTurnOpen} onToggleTurn={toggleTurn}
         jump={jump} />

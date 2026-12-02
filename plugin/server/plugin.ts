@@ -133,7 +133,11 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     whenReady: (listen: () => void) => { centerReady.add(listen); return () => { centerReady.delete(listen); }; },
   };
   registerBoard(server, reads);
-  registerBase(server, { ...reads, writer });
+  registerBase(server, {
+    ...reads,
+    writer,
+    onSessionMapViewed: (sessionKey) => center?.scheduler?.prioritizeTurnHeaders?.(sessionKey),
+  });
   const probes = new Map<ModelProvider, Probe>();
   server.handle(workerCheck, ({ provider, model, start }) => {
     if (start && probes.get(provider)?.status !== 'running') {

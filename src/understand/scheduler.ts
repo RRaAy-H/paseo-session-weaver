@@ -17,6 +17,7 @@ import { pickFills, runModuleFill } from './module-fill.ts';
 import { pickAreaProjects, pickRoutingProjects, pickTemplateProjects, runAreaPick, runChapterRouting, runTemplatePick } from './module-route.ts';
 import type { Decider } from './decider.ts';
 import type { SchedulerStatus } from './status.ts';
+import { hasPendingTurnHeaders, pickTurnHeaderSession, runTurnHeaders } from './turn-headers.ts';
 
 export { disabledStatus } from './status.ts';
 export type { SchedulerStatus } from './status.ts';
@@ -86,6 +87,7 @@ type Work =
   | { kind: 'curate'; ids: number[]; now: number }
   | { kind: 'digest'; window: DigestWindow; now: number }
   | { kind: 'map'; key: string }
+  | { kind: 'turn_headers'; key: string; now: number }
   | { kind: 'module'; job: ModuleJob; now: number }
   | { kind: 'restage'; ids: string[]; now: number }
   | { kind: 'review'; job: ProjectReview; now: number };
@@ -119,6 +121,8 @@ export class Scheduler {
   private readonly modelsOf: () => { digest: string; curate: string; restage?: string };
   private readonly decider: Decider;
   private readonly fillModules: boolean;
+  private readonly summarizeTurns: boolean;
+  private readonly priorityTurnHeaders = new Set<string>();
 
   private inFlight: Promise<TickResult> | null = null;
   private running: 'digest' | 'curate' | 'restage' | null = null;
@@ -151,7 +155,7 @@ export class Scheduler {
     runner: LlmRunner,
     models: { digest: string; curate: string; restage?: string } | (() => { digest: string; curate: string; restage?: string }),
     decider?: Decider,
-    options: { fillModules?: boolean } = {},
+    options: { fillModules?: boolean; summarizeTurns?: boolean } = {},
   ) {
     this.db = db;
     this.deps = deps;
@@ -160,6 +164,7 @@ export class Scheduler {
     // Without one configured (Jev), the curator's model decides.
     this.decider = decider ?? llmDecider(db, deps, runner, () => this.modelsOf().curate);
     this.fillModules = options.fillModules ?? false;
+    this.summarizeTurns = options.summarizeTurns ?? false;
   }
 
   /**
@@ -189,6 +194,7 @@ export class Scheduler {
           else if (work.kind === 'restage') this.restageFailed(work.now, work.ids, 'other', message);
           else if (work.kind === 'review') reviewFailure(this.db,this.deps.now(),work.job,message,true);
           else if (work.kind === 'map') this.db.prepare('UPDATE session_maps SET failures=failures+1 WHERE session_key=?').run(work.key);
+          else if (work.kind === 'turn_headers') this.turnHeadersFailed(work.now, work.key, 'other', message);
           else if (work.kind === 'module') this.moduleFailed(work.now, work.job, 'other', message);
           else this.digestFailed(work.now, work.window, 'other', message);
           return 'skipped';
@@ -226,6 +232,18 @@ export class Scheduler {
   /** Wake promptly after a committed structural edit; the existing one-call-at-a-time gate still applies. */
   requestProjectReview(): void {
     queueMicrotask(() => void this.tick());
+  }
+
+  /** Prioritizes generating missing/stale LLM turn headers for a session whose Session Map was just opened. */
+  prioritizeTurnHeaders(sessionKey: string): void {
+    if (!this.priorityTurnHeaders.has(sessionKey)) {
+      if (this.priorityTurnHeaders.size >= 20) {
+        const oldest = this.priorityTurnHeaders.values().next().value;
+        if (oldest !== undefined) this.priorityTurnHeaders.delete(oldest);
+      }
+      this.priorityTurnHeaders.add(sessionKey);
+    }
+    if (this.timer !== null) queueMicrotask(() => void this.tick());
   }
 
   start(): void {
@@ -357,6 +375,9 @@ export class Scheduler {
     const dueMap = pickSessionMap(this.db, false);
     if (dueMap !== null) return this.sessionMap(now, dueMap);
 
+    const priorityTurns = this.pickPriorityTurnHeaderSession(now);
+    if (priorityTurns !== null) return this.turnHeaders(now, priorityTurns, true);
+
     const moduleJob = this.fillModules ? this.pickModuleJob(now) : null;
     if (moduleJob !== null) return this.moduleStep(now, moduleJob);
 
@@ -365,6 +386,11 @@ export class Scheduler {
 
     const queuedMap = pickSessionMap(this.db, true);
     if (queuedMap !== null) return this.sessionMap(now, queuedMap);
+
+    if (this.summarizeTurns) {
+      const bgTurns = pickTurnHeaderSession(this.db, (key) => this.cooling(`turn_headers:${key}`, now));
+      if (bgTurns !== null) return this.turnHeaders(now, bgTurns, false);
+    }
 
     if (!this.fillModules && (this.restageWaitUntil === null || now >= this.restageWaitUntil)) {
       const projects = pickRestageBatch(this.db);
@@ -403,6 +429,53 @@ export class Scheduler {
     // which is also the success that makes this error stale.
     this.setLastError(`会话概要更新失败（${key}，${outcome.kind}）：${outcome.message}；连续 ${MAP_MAX_FAILURES} 次失败后等它的下一份摘要再试`, { kind: 'digest', key });
     return 'skipped';
+  }
+
+  private pickPriorityTurnHeaderSession(now: number): string | null {
+    for (const key of [...this.priorityTurnHeaders]) {
+      if (this.cooling(`turn_headers:${key}`, now)) {
+        this.priorityTurnHeaders.delete(key);
+        continue;
+      }
+      if (!hasPendingTurnHeaders(this.db, key)) {
+        this.priorityTurnHeaders.delete(key);
+        continue;
+      }
+      return key;
+    }
+    return null;
+  }
+
+  private async turnHeaders(now: number, key: string, isPriority: boolean): Promise<TickResult> {
+    this.work = { kind: 'turn_headers', key, now };
+    this.running = 'digest';
+    const outcome = await runTurnHeaders(this.db, this.deps, this.runner, key, { model: this.modelsOf().digest });
+    if (outcome.status === 'summarized') {
+      this.backoffMs = BACKOFF_START_MS;
+      this.sessionFailures.delete(`turn_headers:${key}`);
+      if (isPriority) {
+        if (outcome.remaining === 0) this.priorityTurnHeaders.delete(key);
+        else if (this.timer !== null) queueMicrotask(() => void this.tick());
+      }
+      return 'mapped';
+    }
+    if (isPausing(outcome.kind)) return this.pause(now, outcome.kind);
+    this.turnHeadersFailed(now, key, outcome.kind, outcome.message);
+    return 'skipped';
+  }
+
+  private turnHeadersFailed(now: number, key: string, kind: LlmErrorKind, message: string): void {
+    this.priorityTurnHeaders.delete(key);
+    this.setLastError(`回合标题生成失败（${key}，${kind}）：${message}`, null);
+    const failKey = `turn_headers:${key}`;
+    const failures = (this.sessionFailures.get(failKey) ?? 0) + 1;
+    if (failures < MAX_SESSION_FAILURES) {
+      this.sessionFailures.set(failKey, failures);
+      return;
+    }
+    this.sessionFailures.delete(failKey);
+    this.cooldownUntil.set(failKey, now + SESSION_COOLDOWN_MS);
+    this.lastError += `；连续 ${failures} 次失败，冷却到 ${shortIso(now + SESSION_COOLDOWN_MS)}`;
   }
 
   /**

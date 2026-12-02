@@ -44,7 +44,7 @@ export type RunningCenter = {
   db: DatabaseSync;
   port: number;
   previews: ReturnType<typeof createMergePreviews>;
-  scheduler: NonNullable<AppOptions['scheduler']> | null;
+  scheduler: (NonNullable<AppOptions['scheduler']> & Partial<Pick<Scheduler, 'prioritizeTurnHeaders'>>) | null;
   feed: ChangeFeed;
   settings: Settings;
   /** Runs one model call on the provider its model names. */
@@ -122,7 +122,10 @@ export async function startCenter({ config, configDir, webDir, log, runner, pase
       const decider = key ? jevDecider({ key: readTokenFile(key), baseUrl: process.env.TYPESAFE_BASE_URL,
         model: process.env.TYPESAFE_DEFAULT_MODEL }) : undefined;
       if (decider) log('agent-pm server: questions that need no user are decided by TypeSafe Jev');
-      scheduler = new Scheduler(database, defaultDeps(), llm, () => settings.references(), decider, { fillModules: understanding.fillModules });
+      scheduler = new Scheduler(database, defaultDeps(), llm, () => settings.references(), decider, {
+        fillModules: understanding.fillModules,
+        summarizeTurns: true,
+      });
       mergeLlm = { runner: llm, model: () => settings.references().curate };
       if (claudeCode && settings.credential().mode === 'login' && !process.env.CLAUDE_CODE_OAUTH_TOKEN) {
         log("agent-pm server: no understanding.oauthTokenFile and no CLAUDE_CODE_OAUTH_TOKEN; model calls use this machine's Claude Code login");

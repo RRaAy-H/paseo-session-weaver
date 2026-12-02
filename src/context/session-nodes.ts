@@ -32,6 +32,11 @@ export type SessionRoadmapNode = {
   match_texts: string[];
 };
 
+export type SessionTurnHeader = {
+  turn: number;
+  title: string;
+};
+
 type RawEventRow = {
   n: number;
   kind: string;
@@ -46,7 +51,7 @@ type EventMeta = {
   tool?: ToolInfo | null;
 };
 
-type ParsedItem = {
+export type ParsedItem = {
   turn: number;
   index: number; // 1-based item index inside the turn
   kind: string;
@@ -457,7 +462,7 @@ export function extractTurnNodes(
 }
 
 /** Loads all items for one session in a single indexed pass over `context_turn_events`. */
-function loadSessionItemsByTurn(db: DatabaseSync, sessionKey: string): Map<number, ParsedItem[]> {
+export function loadSessionItemsByTurn(db: DatabaseSync, sessionKey: string): Map<number, ParsedItem[]> {
   const rows = db
     .prepare('SELECT n, kind, text, meta, refused FROM context_turn_events WHERE session_key=? ORDER BY n, first_event')
     .all(sessionKey) as RawEventRow[];
@@ -640,14 +645,27 @@ export function extractSessionNodes(db: DatabaseSync, sessionKey: string, map: S
   return extractSessionExtras(db, sessionKey, map).nodes;
 }
 
-/** Reads `context_turn_events` once to produce both the 5-type roadmap `nodes` and optional `active_goal`. */
+/** Reads cached LLM-generated high-level turn headers for one session (empty on unmigrated read-only snapshots). */
+export function readSessionTurnHeaders(db: DatabaseSync, sessionKey: string): SessionTurnHeader[] {
+  try {
+    const rows = db
+      .prepare('SELECT n, title FROM session_turn_headers WHERE session_key=? ORDER BY n')
+      .all(sessionKey) as Array<{ n: number; title: string }>;
+    return rows.map((row) => ({ turn: row.n, title: row.title }));
+  } catch {
+    return [];
+  }
+}
+
+/** Reads `context_turn_events` once to produce the 5-type roadmap `nodes`, optional `active_goal`, and cached `turn_headers`. */
 export function extractSessionExtras(
   db: DatabaseSync,
   sessionKey: string,
   map: SessionMap,
-): { nodes: SessionRoadmapNode[]; active_goal: string | null } {
+): { nodes: SessionRoadmapNode[]; active_goal: string | null; turn_headers: SessionTurnHeader[] } {
+  const turn_headers = readSessionTurnHeaders(db, sessionKey);
   const byTurn = loadSessionItemsByTurn(db, sessionKey);
-  if (byTurn.size === 0) return { nodes: [], active_goal: null };
+  if (byTurn.size === 0) return { nodes: [], active_goal: null, turn_headers };
 
   const active_goal = extractActiveGoalFromItems(byTurn, map.header?.goal.text ?? null);
   const result: SessionRoadmapNode[] = [];
@@ -668,5 +686,5 @@ export function extractSessionExtras(
     }
   }
 
-  return { nodes: result, active_goal };
+  return { nodes: result, active_goal, turn_headers };
 }

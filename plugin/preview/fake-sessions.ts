@@ -148,6 +148,15 @@ export function sessionMapOf(session: Session) {
     chapters, as_of_turn: asOfTurn, turns, turns_behind: turns - asOfTurn,
     nodes,
     active_goal: null,
+    turn_headers: drawn ? [
+      { turn: 17, title: 'Scope ordering fuzz test harness' },
+      { turn: 18, title: 'Run 200 fuzz interleavings with zero failures' },
+      { turn: 22, title: 'Diagnose CI timeout at 2,000 fuzz runs' },
+      { turn: 27, title: 'Shard 2,000 fuzz runs four ways to pass CI' },
+      { turn: 56, title: 'Plan sender throttling for 10k-edit backlog' },
+      { turn: 57, title: 'Choose per-document backpressure signaling' },
+      { turn: 59, title: 'Draft passes 3/5 cases; reconnect storm fails' },
+    ] : [],
   };
 }
 

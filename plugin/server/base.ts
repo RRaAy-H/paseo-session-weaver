@@ -23,6 +23,7 @@ import { mergeTarget } from '../../src/server/sessions-repo.ts';
 import { assignShortIds } from '../../src/shared/session-key.ts';
 import type { StreamMessage } from '../../src/shared/stream-protocol.ts';
 import { mapQueue } from '../../src/understand/chapters.ts';
+import { hasPendingTurnHeaders } from '../../src/understand/turn-headers.ts';
 import {
   baseAreas, baseAreasWrite, baseBriefing, baseChanges, baseHome, baseMapQueue, baseModule, baseOperate, baseProject, baseProjectChanges, baseRecord, baseSearch,
   baseSeen, baseSessionMap, baseSessions, baseWorkspace,
@@ -38,6 +39,8 @@ type BaseOptions = {
   writer(): Promise<{ db: DatabaseSync; deps: DomainDeps }>;
   now(): Date;
   whenReady(listen: () => void): () => void;
+  /** Optional hook invoked when a session map is opened and turns still need LLM headers. */
+  onSessionMapViewed?(sessionKey: string): void;
 };
 type Change = { home: boolean; projects: string[]; sessions: string[] };
 
@@ -163,11 +166,15 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
     }
     const key = mergeTarget(db, observed);
     const map = getSessionMap(db, now, key);
-    const { nodes, active_goal } = extractSessionExtras(db, key, map);
+    const { nodes, active_goal, turn_headers } = extractSessionExtras(db, key, map);
+    if (options.onSessionMapViewed && hasPendingTurnHeaders(db, key)) {
+      options.onSessionMapViewed(key);
+    }
     return {
       ...map,
       nodes,
       active_goal,
+      turn_headers,
       projects: sessionLinks(db).get(key) ?? [],
       agent: (db.prepare(agentObservation).get(key) as { agentId: string; serverId: string } | undefined) ?? null,
     };

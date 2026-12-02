@@ -40,12 +40,13 @@ export function readFeedState(db: DatabaseSync, now: Date, status: SchedulerStat
       db
         .prepare(
           `SELECT s.key, s.live_status, s.lifecycle, s.ignored, s.merged_into, s.title, s.machine, s.content_owner, s.status_changed_at,
-                  m.updated_at AS map_updated_at
+                  m.updated_at AS map_updated_at,
+                  (SELECT max(h.updated_at) FROM session_turn_headers h WHERE h.session_key = s.key) AS turn_headers_updated_at
            FROM sessions s LEFT JOIN session_maps m ON m.session_key = s.key ORDER BY s.key`,
         )
         .all() as Array<{
           key: string; live_status: LiveStatus; lifecycle: string; ignored: number; merged_into: string | null; title: string; machine: string | null;
-          content_owner: string | null; status_changed_at: string | null; map_updated_at: string | null;
+          content_owner: string | null; status_changed_at: string | null; map_updated_at: string | null; turn_headers_updated_at: string | null;
         }>
     ).map((r) => {
       const observations = ctx.observations.get(r.key) ?? [];
@@ -67,6 +68,7 @@ export function readFeedState(db: DatabaseSync, now: Date, status: SchedulerStat
           waiting.reason,
           waiting.since,
           r.map_updated_at,
+          r.turn_headers_updated_at,
         ]),
       ] as const;
     }),
