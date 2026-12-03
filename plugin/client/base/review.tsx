@@ -10,7 +10,7 @@ import { baseBriefing, baseHome, baseProject, baseProjectChanges, baseSeen } fro
 import { projectRoute, SCREENS } from './address.ts';
 import { useBase, useBaseQuery, useOperate } from './data.ts';
 import {
-  Box, BoxRow, Button, HealthBar, LinkButton, Loaded, PriorityTag, Screen, SectionHeader, SessionMarks, Spacer, TemplateLabel, Txt, UndoNotice, useLayout,
+  Box, BoxRow, Button, HeaderBar, HealthBar, LinkButton, Loaded, PriorityTag, Screen, SectionHeader, SessionMarks, Spacer, TemplateLabel, Txt, UndoNotice, useLayout,
 } from './ui.tsx';
 
 type Line = Extract<RpcOutput<typeof baseHome>, { value: unknown }>['value']['lines'][number];
@@ -253,16 +253,21 @@ function Summary({ queue, decisions, undone, cleared, onGoTo }: {
 function Bar({ queue, step, decisions, onGoTo }: { queue: Line[]; step: number; decisions: Record<string, Decision>; onGoTo(step: number): void }): ReactElement {
   const { openScreen, theme: { colors } } = useBase();
   const isNarrow = useLayout() !== 'desktop';
-  const progress = <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexBasis: isNarrow ? '100%' : undefined }}>
+  const progress = <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
     <View style={{ flexDirection: 'row', gap: 3 }}>
       {queue.map((line, index) => <Pressable key={line.project_id} accessibilityRole="button" accessibilityLabel={line.title} hitSlop={{ top: 8, bottom: 8 }} onPress={() => onGoTo(index)}
         style={{ width: isNarrow ? 14 : 22, height: 6, borderRadius: 2, backgroundColor: index === step ? colors.accent : decisions[line.project_id] ? colors.foregroundMuted : colors.border }} />)}
     </View>
-    <Txt isBold>{step === BRIEFING ? 'Briefing' : step === queue.length ? 'Done' : `${step + 1} of ${queue.length}`}</Txt>
+    <Txt size="small" isBold>{step === BRIEFING ? 'Briefing' : step === queue.length ? 'Done' : `${step + 1} of ${queue.length}`}</Txt>
   </View>;
-  const exit = <Button kind="line" label="Exit" onPress={() => openScreen({ screenId: SCREENS.home })} />;
-  if (isNarrow) return <><Txt size="title" isBold>Weekly review</Txt><Spacer />{exit}{progress}</>;
-  return <><View><Txt size="title" isBold>Weekly review</Txt><Txt size="small" tone="muted">Focus projects, by priority</Txt></View><Spacer />{progress}{exit}</>;
+  return (
+    <HeaderBar
+      back={{ label: 'Projects', onPress: () => openScreen({ screenId: SCREENS.home }) }}
+      title="Weekly review"
+      meta={<Txt size="small" tone="muted">Focus projects, by priority</Txt>}
+      right={progress}
+    />
+  );
 }
 
 /** The weekly review: the briefing, then the Focus projects one at a time, then what was decided. */
@@ -279,7 +284,7 @@ export function Review(): ReactElement {
   const line = queue[step];
 
   return <Screen bar={<Bar queue={queue} step={step} decisions={decisions} onGoTo={goTo} />}>
-    <View style={{ width: '100%', maxWidth: 820, alignSelf: 'center' }}>
+    <View style={{ width: '100%', maxWidth: 960 }}>
       {step === BRIEFING
         ? <Loaded query={home}>{({ lines }) => {
           const focus = queue.length > 0 ? queue : lines.filter((each) => each.tier === 'focus');

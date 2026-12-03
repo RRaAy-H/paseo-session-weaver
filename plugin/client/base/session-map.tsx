@@ -22,7 +22,9 @@ import {
   createWorkspaceAgentTracker, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, railTitleOpacity, roadmapChildren, shortTurnSpan, turnOf,
   type RoadmapChild, type RoadmapChildKind, type TurnGroup, type WorkspaceAgentTracker,
 } from './session-map-model.ts';
-import { Button, LinkButton, Loaded, SourceChip, SourceList, Spacer, ToneChip, Txt } from './ui.tsx';
+import {
+  Button, HeaderBar, LinkButton, Loaded, Screen, SESSION_STATE_LABELS, SessionMark, SourceChip, SourceList, Spacer, ToneChip, Txt, useLayout, type SessionState,
+} from './ui.tsx';
 
 // The Session map: two clean visual sections beside the conversation:
 //   1. Overview section (surface1): stacked editorial Overview summary (+ optional active `/goal` callout).
@@ -273,14 +275,151 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
   const liveChildren = liveRoadmapChildren(sessionNodes);
   const allShown: RoadmapChild[] = [...chapterGroups.flatMap((g) => g.children), ...liveChildren];
 
+  if (!inAgentPanel) {
+    return (
+      <View ref={externalPanelRef ? undefined : ownPanelRef} collapsable={false} style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+        <Screen bar={<StandaloneHeader map={map} onOpen={onOpen} />}>
+          <Loaded query={query}>{(value) => value === null
+            ? <Empty title={emptyTitle} text={emptyText} />
+            : <StandaloneMapBody key={value.session} map={value} chapterGroups={chapterGroups} liveChildren={liveChildren} allShown={allShown} jump={jump} />}</Loaded>
+        </Screen>
+        <JumpBanner jump={jump} />
+      </View>
+    );
+  }
+
   return <View ref={externalPanelRef ? undefined : ownPanelRef} collapsable={false} style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-    <Frame scrollTopOnPhone top={<Top map={map} inAgentPanel={inAgentPanel} onOpen={onOpen} />}>
+    <Frame scrollTopOnPhone top={<Top map={map} />}>
       <Loaded query={query}>{(value) => value === null
         ? <Empty title={emptyTitle} text={emptyText} />
         : <Roadmap key={value.session} map={value} chapterGroups={chapterGroups} liveChildren={liveChildren} allShown={allShown} jump={jump} />}</Loaded>
     </Frame>
     <JumpBanner jump={jump} />
   </View>;
+}
+
+/** Unified full-width header bar when Session Map is opened as a standalone dashboard screen. */
+function StandaloneHeader({ map, onOpen }: { map: SessionMap | undefined; onOpen: (() => void) | undefined }): ReactElement {
+  const { openScreen } = useBase();
+  const project = map?.projects[0];
+  const back = project
+    ? { label: project.title, onPress: () => openScreen(projectRoute(project.id)) }
+    : { label: 'Projects', onPress: () => openScreen({ screenId: SCREENS.home }) };
+  const state = map && map.bucket !== 'done' ? (map.bucket as SessionState) : undefined;
+  const meta = map && (
+    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+      <ToneChip label="Session Map" tone="accent" />
+      {state && <SessionMark state={state} />}
+      <Txt size="small" tone="muted">
+        {map.turns} {map.turns === 1 ? 'turn' : 'turns'} · {map.chapters.length} {map.chapters.length === 1 ? 'chapter' : 'chapters'}
+      </Txt>
+    </View>
+  );
+  return (
+    <HeaderBar
+      back={back}
+      title={map?.title ?? 'Session map'}
+      meta={meta}
+      right={onOpen && <Button kind="primary" label="Open in Paseo ›" onPress={onOpen} />}
+    />
+  );
+}
+
+/** Standalone full-width workspace layout: Map timeline in main column, Overview & session context in side rail. */
+function StandaloneMapBody({ map, chapterGroups, liveChildren, allShown, jump }: {
+  map: SessionMap;
+  chapterGroups: ReadonlyArray<{ chapter: Chapter; children: readonly RoadmapChild[] }>;
+  liveChildren: readonly RoadmapChild[];
+  allShown: readonly RoadmapChild[];
+  jump: JumpController;
+}): ReactElement {
+  const { openScreen, theme: { colors } } = useBase();
+  const isDesktop = useLayout() === 'desktop';
+  const activeGoal = map.active_goal ?? null;
+  const state = map.bucket === 'done' ? undefined : (map.bucket as SessionState);
+
+  const overviewCard = (
+    <View style={{
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 10,
+      backgroundColor: colors.surface1,
+      paddingHorizontal: isDesktop ? 18 : 14,
+      paddingVertical: 14,
+      gap: 12,
+    }}>
+      {map.header ? (
+        <OverviewBlock statement={map.header.goal} />
+      ) : (
+        <View style={{ gap: 4 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={{ width: 2.5, height: 11, borderRadius: 1.5, backgroundColor: colors.accent }} />
+            <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Overview</Txt>
+          </View>
+          <Txt size="row" tone="muted">No overview summary generated yet for this session.</Txt>
+        </View>
+      )}
+      {activeGoal && (
+        <View style={{
+          paddingVertical: 8, paddingHorizontal: 11, borderRadius: 7,
+          borderWidth: 1, borderColor: colors.border,
+          backgroundColor: colors.surface0, gap: 5,
+        }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <ToneChip label="/goal" tone="accent" />
+            <Txt size="tiny" tone="muted" style={{ letterSpacing: 0.4 }}>Active goal</Txt>
+          </View>
+          <Txt size="row">{activeGoal}</Txt>
+        </View>
+      )}
+      <View style={{
+        flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8,
+        paddingTop: 10, borderTopWidth: 1, borderColor: colors.border,
+      }}>
+        {state && <SessionMark state={state} />}
+        <Txt size="small" tone="muted">
+          {state ? SESSION_STATE_LABELS[state] : 'Done'} · {map.turns} {map.turns === 1 ? 'turn' : 'turns'} · {map.chapters.length} {map.chapters.length === 1 ? 'chapter' : 'chapters'}
+        </Txt>
+        {map.projects.length > 0 && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, flexBasis: '100%' }}>
+            <Txt size="small" tone="muted">Project</Txt>
+            {map.projects.map((project) => (
+              <LinkButton key={project.id} label={project.title} onPress={() => openScreen(projectRoute(project.id))} />
+            ))}
+          </View>
+        )}
+      </View>
+    </View>
+  );
+
+  const roadmapCard = (
+    <View style={{
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 10,
+      backgroundColor: colors.surface1,
+      paddingHorizontal: isDesktop ? 18 : 14,
+      paddingVertical: 14,
+    }}>
+      <Roadmap map={map} chapterGroups={chapterGroups} liveChildren={liveChildren} allShown={allShown} jump={jump} standalone />
+    </View>
+  );
+
+  if (isDesktop) {
+    return (
+      <View style={{ width: '100%', flexDirection: 'row', alignItems: 'flex-start', gap: 16 }}>
+        <View style={{ flex: 1.5, minWidth: 0 }}>{roadmapCard}</View>
+        <View style={{ flex: 0.9, minWidth: 320, maxWidth: 460 }}>{overviewCard}</View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={{ width: '100%', gap: 12 }}>
+      {overviewCard}
+      {roadmapCard}
+    </View>
+  );
 }
 
 function anchorSourceFor(kind: RoadmapChildKind | undefined): TurnAnchor['source'] {
@@ -419,46 +558,32 @@ function useChatJump(
 }
 
 /**
- * Overview section (top surface1 banner): stacked full-width editorial layout with generous typography for clean
- * wrapping, plus an optional accented `/goal` callout card only when `/goal` is active.
+ * Overview section (top surface1 banner in Explorer side panel): stacked full-width editorial layout with
+ * Paseo-scaled typography, plus an optional accented `/goal` callout card only when `/goal` is active.
  */
-function Top({ map, inAgentPanel, onOpen }: {
+function Top({ map }: {
   map: SessionMap | undefined;
-  inAgentPanel: boolean;
-  onOpen: (() => void) | undefined;
 }): ReactElement {
-  const { openScreen, theme: { colors } } = useBase();
-  const hasStandaloneHeader = !inAgentPanel;
+  const { colors } = useBase().theme;
   const hasOverview = Boolean(map?.header);
   const activeGoal = map?.active_goal ?? null;
 
-  if (!hasStandaloneHeader && !hasOverview && !activeGoal) {
+  if (!hasOverview && !activeGoal) {
     return <View />;
   }
 
   return <View style={{ paddingVertical: 12, gap: 9 }}>
-    {hasStandaloneHeader && <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-      <Button
-        size="small"
-        kind="line"
-        label={map && map.projects.length > 0 ? `‹ ${map.projects[0]!.title}` : '‹ Projects'}
-        onPress={() => openScreen(map && map.projects.length > 0 ? projectRoute(map.projects[0]!.id) : { screenId: SCREENS.home })}
-      />
-      <Txt isBold lines={1} style={{ flexShrink: 1 }}>{map?.title ?? 'Session map'}</Txt>
-      <Spacer />
-      {onOpen && <Button size="small" kind="plain" label="Open in Paseo ›" onPress={onOpen} />}
-    </View>}
     {map?.header && <OverviewBlock statement={map.header.goal} />}
     {activeGoal && <View style={{
       paddingVertical: 7, paddingHorizontal: 10, borderRadius: 7,
-      borderWidth: 1, borderColor: colors.border, borderLeftWidth: 2.5, borderLeftColor: colors.accent,
+      borderWidth: 1, borderColor: colors.border,
       backgroundColor: colors.surface0, gap: 5,
     }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <ToneChip label="/goal" tone="accent" />
         <Txt size="tiny" tone="muted" style={{ letterSpacing: 0.4 }}>Active goal</Txt>
       </View>
-      <Txt style={{ fontSize: 12.5, lineHeight: 19, color: colors.foreground }}>{activeGoal}</Txt>
+      <Txt size="row">{activeGoal}</Txt>
     </View>}
   </View>;
 }
@@ -474,7 +599,7 @@ function OverviewBlock({ statement }: { statement: SessionMap['chapters'][number
       <Spacer />
       {statement.sources.length > 0 && <SourceChip count={statement.sources.length} isOpen={isOpen} onPress={() => setOpen(!isOpen)} />}
     </View>
-    <Txt style={{ fontSize: 13.5, lineHeight: 21, fontWeight: '500', color: colors.foreground }}>
+    <Txt size="body" style={{ fontWeight: '500' }}>
       {statement.text}
     </Txt>
     {isOpen && <View style={{ marginTop: 2 }}>
@@ -570,14 +695,15 @@ function JumpBanner({ jump }: { jump: JumpController }): ReactElement | null {
  *   Level 2: LLM-summarized turn headers inside each chapter (history collapsed, only current turn expanded by default).
  *   Level 3: Item-level anchors that jump directly inside Paseo's conversation window.
  */
-function Roadmap({ map, chapterGroups, liveChildren, allShown, jump }: {
+function Roadmap({ map, chapterGroups, liveChildren, allShown, jump, standalone = false }: {
   map: SessionMap;
   chapterGroups: ReadonlyArray<{ chapter: Chapter; children: readonly RoadmapChild[] }>;
   liveChildren: readonly RoadmapChild[];
   allShown: readonly RoadmapChild[];
   jump: JumpController;
+  standalone?: boolean;
 }): ReactElement {
-  const { openSettings } = useBase();
+  const { openSettings, theme: { colors } } = useBase();
   const [expandedChapters, setExpandedChapters] = useState<Record<string, boolean>>({});
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
 
@@ -608,9 +734,12 @@ function Roadmap({ map, chapterGroups, liveChildren, allShown, jump }: {
   const isTurnOpen = (fullKey: string): boolean => expandedTurns[fullKey] ?? (fullKey === defaultOpenTurnKey);
   const toggleTurn = (fullKey: string): void => setExpandedTurns((prev) => ({ ...prev, [fullKey]: !(prev[fullKey] ?? (fullKey === defaultOpenTurnKey)) }));
 
-  return <View style={{ paddingTop: 10 }}>
+  return <View style={{ paddingTop: standalone ? 0 : 10 }}>
     <View style={{ gap: 6, marginBottom: 12 }}>
-      <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Map</Txt>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <View style={{ width: 2.5, height: 11, borderRadius: 1.5, backgroundColor: colors.accent }} />
+        <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Map</Txt>
+      </View>
       <RoadmapLegend items={allShown} />
     </View>
     {chapterGroups.map(({ chapter, children }, index) => {
@@ -624,14 +753,14 @@ function Roadmap({ map, chapterGroups, liveChildren, allShown, jump }: {
         isFirst={index === 0} isLast={isLast} isCurrent={isCurrentNode} dotOpacity={dotOpacity} titleOpacity={titleOpacity}
         isOpen={isChapterOpen(chapterKey)} onToggle={() => toggleChapter(chapterKey)}
         isTurnOpen={isTurnOpen} onToggleTurn={toggleTurn}
-        jump={jump} />;
+        jump={jump} standalone={standalone} />;
       return isLast ? <ScrollTarget key={chapter.position}>{node}</ScrollTarget> : node;
     })}
     {hasLiveSection && <ScrollTarget>
       <LiveChapterNode turnGroups={groupByTurn(liveChildren, turnHeaders)} isFirst={chapterGroups.length === 0}
         isOpen={isChapterOpen('live')} onToggle={() => toggleChapter('live')}
         isTurnOpen={isTurnOpen} onToggleTurn={toggleTurn}
-        jump={jump} />
+        jump={jump} standalone={standalone} />
     </ScrollTarget>}
   </View>;
 }
@@ -640,8 +769,8 @@ function Roadmap({ map, chapterGroups, liveChildren, allShown, jump }: {
  * Vertical timeline rail beside a Level-1 node: current dot is accented at full opacity; historical dots use
  * `colors.foreground` faded smoothly from near (darker/crisper) to far (lighter/softer) via `dotOpacity`.
  */
-function Rail({ isFirst, isLast, isCurrent, dotOpacity }: {
-  isFirst: boolean; isLast: boolean; isCurrent: boolean; dotOpacity: number;
+function Rail({ isFirst, isLast, isCurrent, dotOpacity, surfaceBg }: {
+  isFirst: boolean; isLast: boolean; isCurrent: boolean; dotOpacity: number; surfaceBg: string;
 }): ReactElement {
   const { colors } = useBase().theme;
   const dotTop = isCurrent ? 9 : 6;
@@ -653,7 +782,7 @@ function Rail({ isFirst, isLast, isCurrent, dotOpacity }: {
       ...(isLast ? { height: isFirst ? 0 : dotCenter } : { bottom: 0 }),
     }} />
     {!isCurrent && <View style={{
-      position: 'absolute', left: 3, top: dotTop, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.surface0,
+      position: 'absolute', left: 3, top: dotTop, width: 8, height: 8, borderRadius: 4, backgroundColor: surfaceBg,
     }} />}
     <View style={isCurrent
       ? { position: 'absolute', left: 2, top: dotTop, width: 10, height: 10, borderRadius: 5, backgroundColor: colors.accent }
@@ -739,7 +868,7 @@ function TurnNode({ group, isOpen, onToggle, jump }: {
 
 /** Level-1 chapter node on the roadmap rail: no chevron arrow; title sits flush with rail and expands Level-2 turns underneath. */
 function ChapterNode({
-  chapter, chapterKey, turnGroups, isFirst, isLast, isCurrent, dotOpacity, titleOpacity, isOpen, onToggle, isTurnOpen, onToggleTurn, jump,
+  chapter, chapterKey, turnGroups, isFirst, isLast, isCurrent, dotOpacity, titleOpacity, isOpen, onToggle, isTurnOpen, onToggleTurn, jump, standalone = false,
 }: {
   chapter: Chapter;
   chapterKey: string;
@@ -754,6 +883,7 @@ function ChapterNode({
   isTurnOpen(fullKey: string): boolean;
   onToggleTurn(fullKey: string): void;
   jump: JumpController;
+  standalone?: boolean;
 }): ReactElement {
   const { colors } = useBase().theme;
   const [isHovered, setHovered] = useState(false);
@@ -767,10 +897,10 @@ function ChapterNode({
   const positionOpacity = isCurrent ? 1 : Math.min(1, effectiveTitleOpacity + 0.12);
 
   return <View style={{ flexDirection: 'row', columnGap: 10 }}>
-    <Rail isFirst={isFirst} isLast={isLast} isCurrent={isCurrent} dotOpacity={dotOpacity} />
+    <Rail isFirst={isFirst} isLast={isLast} isCurrent={isCurrent} dotOpacity={dotOpacity} surfaceBg={standalone ? colors.surface1 : colors.surface0} />
     <View style={[{ flex: 1, minWidth: 0, paddingBottom: isLast ? 4 : 11 }, isCurrent && {
       paddingTop: 8, paddingHorizontal: 10, paddingBottom: 8, marginTop: -3, marginBottom: 6,
-      borderWidth: 1, borderColor: colors.accent, borderRadius: 8, backgroundColor: colors.surface1,
+      borderWidth: 1, borderColor: colors.accent, borderRadius: 8, backgroundColor: standalone ? colors.surface0 : colors.surface1,
     }]}>
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
         {hasChildren ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }}
@@ -816,7 +946,7 @@ function ChapterNode({
 }
 
 /** Live unmapped turns arriving after the last closed chapter, immediately jumpable without waiting for summarisation. */
-function LiveChapterNode({ turnGroups, isFirst, isOpen, onToggle, isTurnOpen, onToggleTurn, jump }: {
+function LiveChapterNode({ turnGroups, isFirst, isOpen, onToggle, isTurnOpen, onToggleTurn, jump, standalone = false }: {
   turnGroups: readonly TurnGroup[];
   isFirst: boolean;
   isOpen: boolean;
@@ -824,16 +954,17 @@ function LiveChapterNode({ turnGroups, isFirst, isOpen, onToggle, isTurnOpen, on
   isTurnOpen(fullKey: string): boolean;
   onToggleTurn(fullKey: string): void;
   jump: JumpController;
+  standalone?: boolean;
 }): ReactElement {
   const { colors } = useBase().theme;
   const firstTurn = turnGroups[0]!.turn;
   const lastTurn = turnGroups[turnGroups.length - 1]!.turn;
   const span = firstTurn === lastTurn ? `t${firstTurn}` : `t${firstTurn}–${lastTurn}`;
   return <View style={{ flexDirection: 'row', columnGap: 10 }}>
-    <Rail isFirst={isFirst} isLast isCurrent dotOpacity={1} />
+    <Rail isFirst={isFirst} isLast isCurrent dotOpacity={1} surfaceBg={standalone ? colors.surface1 : colors.surface0} />
     <View style={{
       flex: 1, minWidth: 0, paddingTop: 8, paddingHorizontal: 10, paddingBottom: 8, marginTop: -3, marginBottom: 6,
-      borderWidth: 1, borderColor: colors.accent, borderRadius: 8, backgroundColor: colors.surface1,
+      borderWidth: 1, borderColor: colors.accent, borderRadius: 8, backgroundColor: standalone ? colors.surface0 : colors.surface1,
     }}>
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }}
         accessibilityLabel="Latest turns" onPress={onToggle}

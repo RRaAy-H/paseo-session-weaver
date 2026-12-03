@@ -1,21 +1,24 @@
 import type { RpcOutput } from '@getpaseo/plugin';
 import type { PluginScreenProps } from '@getpaseo/plugin/client';
 import { Markdown } from '@getpaseo/plugin/client/ui';
-import { createContext, useContext, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { Platform, Pressable, ScrollView, View } from 'react-native';
+import { useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Pressable, ScrollView, View } from 'react-native';
 
 import { chapterAddress } from '../../../src/context/address.ts';
 import { baseRecord, baseSessionMap } from '../../shared/base.ts';
 import { actorLabel, opLabel } from '../labels.ts';
 
-import { projectRoute, recordRoute } from './address.ts';
+import { projectRoute, recordRoute, SCREENS, sessionMapRoute } from './address.ts';
 import { useBase, useBaseQuery, useNow } from './data.ts';
 import { layoutFor } from './layout.ts';
 import { addressLabel, citedRange, sessionOf } from './record-model.ts';
 import { stamp, timeSpan, turnOf, turnSpan } from './session-map-model.ts';
 import {
-  Button, LayoutProvider, LinkButton, Loaded, SESSION_STATE_LABELS, SessionMark, SourceChip, SourceList, Spacer, ToneChip, Txt, useLayout, type SessionState,
+  Button, HeaderBar, LayoutProvider, LinkButton, Loaded, Screen, ScrollTarget, ScrollTargetsProvider, SESSION_STATE_LABELS, SessionMark, SourceChip, SourceList, Spacer,
+  ToneChip, Txt, useUiFont, type SessionState,
 } from './ui.tsx';
+
+export { ScrollTarget };
 
 // The record viewer: one screen for every evidence address `base.record` reads, a turn, one item of a turn, a chapter,
 // an excerpt, a digest, a change or a question. Refused text is flagged where it stands, never hidden or reworded.
@@ -32,21 +35,15 @@ const KIND_LABELS: Record<Evidence['kind'], string> = {
 };
 const MOMENT_LABELS: Record<MomentKind, string> = { decision: 'decision', result: 'result', failure: 'failure', pivot: 'turn of direction' };
 const DIGEST_SECTIONS = { decisions: 'Decisions', progress: 'Progress', todos_added: 'Tasks added', todos_done: 'Tasks done', blockers: 'Blockers' } as const;
-// A browser's bare `monospace` is Courier; the system faces read as the host's code does.
-const MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'ui-monospace, SFMono-Regular, Menlo, monospace' });
-// A record reads best as a column, as the approved drawer drew it, not stretched over a wide window.
+// Compact frame used by the Explorer side panel beside Paseo's chat window.
 const COLUMN_WIDTH = 760;
-// What stays visible above a passage the viewer scrolls to.
-const SCROLL_MARGIN = 48;
 // The width of the "You" and "Agent" column of a turn.
 const SPEAKER_WIDTH = 50;
 
-const ScrollTargets = createContext<{ scroll: RefObject<ScrollView | null>; content: RefObject<View | null> } | null>(null);
-
 /**
- * The frame of the record viewer and of the Session map: `top` stays put (or scrolls with the body on a phone when
- * `scrollTopOnPhone` is set, so a tall header does not swallow the viewport), the rest scrolls, and everything inside
- * is given the layout of the frame's own width. A `ScrollTarget` inside is scrolled to once it is drawn.
+ * Compact side-panel frame used when the Session map sits beside Paseo's chat in the Explorer: `top` stays put
+ * (or scrolls with the body on a phone when `scrollTopOnPhone` is set), the rest scrolls, and `ScrollTarget`
+ * scrolls into view once laid out. Standalone dashboard screens use `Screen` + `HeaderBar` instead.
  */
 export function Frame({ top, scrollTopOnPhone = false, children }: { top: ReactNode; scrollTopOnPhone?: boolean; children: ReactNode }): ReactElement {
   const { theme: { colors }, layout: host } = useBase();
@@ -57,8 +54,11 @@ export function Frame({ top, scrollTopOnPhone = false, children }: { top: ReactN
   const column = { width: '100%', maxWidth: COLUMN_WIDTH, alignSelf: 'center', paddingHorizontal: layout === 'desktop' ? 16 : 12 } as const;
   const isScrollingTop = scrollTopOnPhone && layout === 'phone';
   const header = <View style={{ backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}><View style={column}>{top}</View></View>;
-  return <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
-    {layout && <LayoutProvider value={layout}><ScrollTargets.Provider value={{ scroll, content }}>
+  return <View onLayout={(event) => {
+    const next = Math.round(event.nativeEvent.layout.width);
+    setWidth((prev) => (prev === next ? prev : next));
+  }} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
+    {layout && <LayoutProvider value={layout}><ScrollTargetsProvider value={{ scroll, content }}>
       {!isScrollingTop && header}
       <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isScrollingTop ? 0 : 4, paddingBottom: 20 }}>
         <View ref={content} collapsable={false}>
@@ -66,20 +66,8 @@ export function Frame({ top, scrollTopOnPhone = false, children }: { top: ReactN
           <View style={column}>{children}</View>
         </View>
       </ScrollView>
-    </ScrollTargets.Provider></LayoutProvider>}
+    </ScrollTargetsProvider></LayoutProvider>}
   </View>;
-}
-
-/** What the frame scrolls to when it is first drawn: the cited lines, the chapter in progress. Outside a frame, nothing. */
-export function ScrollTarget({ children }: { children: ReactNode }): ReactElement {
-  const targets = useContext(ScrollTargets);
-  const target = useRef<View>(null);
-  const hasScrolled = useRef(false);
-  return <View ref={target} collapsable={false} onLayout={() => {
-    if (!targets || hasScrolled.current) return;
-    hasScrolled.current = true;
-    target.current!.measureLayout(targets.content.current!, (_left, top) => targets.scroll.current!.scrollTo({ y: Math.max(0, top - SCROLL_MARGIN), animated: false }));
-  }}>{children}</View>;
 }
 
 /** The kind of a key moment as a mark: a diamond, a green dot, a red square, a corner turning. */
@@ -154,8 +142,10 @@ function Refused(): ReactElement {
 
 /** Text as recorded: prose renders as Markdown, while tool output, transcripts and status notes keep plain/mono text. */
 function Recorded({ children, isMono = false, tone = 'normal' }: { children: string; isMono?: boolean; tone?: 'normal' | 'muted' | 'danger' }): ReactElement {
+  const { monoBase, monoFontFamily } = useUiFont();
   if (!isMono && tone === 'normal') return <Markdown>{children}</Markdown>;
-  return <Txt size={isMono ? 'small' : 'body'} tone={tone} style={isMono ? { fontFamily: MONO, fontSize: 11, lineHeight: 16 } : undefined}>{children}</Txt>;
+  const fontSize = Math.max(11, monoBase - 0.5);
+  return <Txt size={isMono ? 'small' : 'body'} tone={tone} style={isMono ? { fontFamily: monoFontFamily, fontSize, lineHeight: Math.round(fontSize * 1.45) } : undefined}>{children}</Txt>;
 }
 
 /** One speaker's part of a turn: who in a narrow column, what beside it. Following parts of the same speaker leave `who` empty. */
@@ -193,8 +183,9 @@ function ItemPages({ address, isMono, isBoxed = true }: { address: string; isMon
 /** A tool call as one line: its name, its input, how it ended. Pressed, it shows what the tool was given and returned. */
 function ToolLine({ item }: { item: Of<'turn'>['items'][number] }): ReactElement {
   const [isOpen, setOpen] = useState(false);
+  const { monoBase, monoFontFamily } = useUiFont();
   const tool = item.tool!;
-  const mono = { fontFamily: MONO, fontSize: 11.5, lineHeight: 17 };
+  const mono = { fontFamily: monoFontFamily, fontSize: monoBase, lineHeight: Math.round(monoBase * 1.45) };
   return <>
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }} accessibilityLabel={`${tool.name} ${tool.input}, ${tool.status}`} onPress={() => setOpen(!isOpen)}
       style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8, paddingVertical: 1 }}>
@@ -452,9 +443,18 @@ function SessionLine({ map }: { map: SessionMap }): ReactElement {
   </View>;
 }
 
+function recordTitle(address: string, record: Evidence | undefined): string {
+  const turn = address.startsWith('s:') && record?.kind !== 'chapter' ? turnOf(address) : undefined;
+  if (record?.kind === 'chapter') return `Chapter ${record.chapter.position}: ${record.chapter.title}`;
+  if (record?.kind === 'item') return `Turn ${turn} · item ${address.slice(address.lastIndexOf('.') + 1)}`;
+  if (record?.kind === 'turn') return `Turn ${turn}`;
+  if (record) return `${KIND_LABELS[record.kind]} ${address.slice(address.indexOf(':') + 1).split('#')[0]}`;
+  return address;
+}
+
 /** The record viewer, the screen every evidence address opens on (`recordRoute`). */
 export function RecordScreen({ params }: Pick<PluginScreenProps, 'params'>): ReactElement {
-  const { navigation } = useBase();
+  const { navigation, openScreen, theme: { colors } } = useBase();
   const address = params.address;
   const query = useBaseQuery(baseRecord, { address });
   const record = query.data && 'value' in query.data && query.data.value !== null ? query.data.value : undefined;
@@ -462,19 +462,45 @@ export function RecordScreen({ params }: Pick<PluginScreenProps, 'params'>): Rea
   // The session's map names its project, its chapters and the agent Paseo opens it in.
   const mapQuery = useBaseQuery(baseSessionMap, { session: session! }, !!session);
   const map = mapQuery.data && 'value' in mapQuery.data && mapQuery.data.value !== null ? mapQuery.data.value : undefined;
-  return <Frame top={<Top address={address} record={record} map={map} onOpen={map?.agent && navigation ? () => navigation.openAgent(map.agent!) : undefined} />}>
-    <RecordBody address={address} />
-  </Frame>;
-}
+  const project = record && (record.kind === 'event' || record.kind === 'question') && record.project_id !== null
+    ? { id: record.project_id, title: record.project_title ?? record.project_id }
+    : map?.projects[0];
+  const mapTarget = session ? sessionMapRoute(session) : undefined;
+  const back = mapTarget
+    ? { label: map?.title ? 'Session Map' : 'Map', onPress: () => openScreen(mapTarget) }
+    : project
+      ? { label: project.title, onPress: () => openScreen(projectRoute(project.id)) }
+      : { label: 'Projects', onPress: () => openScreen({ screenId: SCREENS.home }) };
+  const onOpen = map?.agent && navigation ? () => navigation.openAgent(map.agent!) : undefined;
 
-function Top({ address, record, map, onOpen }: { address: string; record: Evidence | undefined; map: SessionMap | undefined; onOpen: (() => void) | undefined }): ReactElement {
-  const isNarrow = useLayout() !== 'desktop';
-  const open = onOpen && <Button label={isNarrow ? 'Open in Paseo' : 'Open this session in Paseo'} kind="line" onPress={onOpen} />;
-  return <>
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 9 }}>
-      <Breadcrumb address={address} record={record} map={map} />
-      {open}
-    </View>
-    {map && <SessionLine map={map} />}
-  </>;
+  return (
+    <Screen
+      bar={
+        <HeaderBar
+          back={back}
+          title={recordTitle(address, record)}
+          meta={record && <ToneChip label={KIND_LABELS[record.kind]} />}
+          right={onOpen && <Button kind="primary" label="Open in Paseo ›" onPress={onOpen} />}
+        />
+      }
+    >
+      <View style={{ width: '100%', maxWidth: 980, gap: 12 }}>
+        <View style={{
+          borderWidth: 1,
+          borderColor: colors.border,
+          borderRadius: 10,
+          backgroundColor: colors.surface1,
+          paddingHorizontal: 18,
+          paddingVertical: 14,
+          gap: 8,
+        }}>
+          <Breadcrumb address={address} record={record} map={map} />
+          {map && <SessionLine map={map} />}
+          <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 4 }}>
+            <RecordBody address={address} />
+          </View>
+        </View>
+      </View>
+    </Screen>
+  );
 }

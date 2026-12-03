@@ -16,7 +16,7 @@ import { CardProvider, headlineOf, ItemLine, ItemList, ListHeading, type Board, 
 import { ago } from './layout.ts';
 import { agoPhrase, MODULE_BODIES } from './modules.tsx';
 import {
-  AlignedRow, Button, HEALTH_LABELS, HealthBar, LinkButton, Loaded, LockMark, MenuButton, PriorityTag, Screen, SESSION_STATE_LABELS, SESSION_STATES, SessionMark, Spacer,
+  AlignedRow, Button, HeaderBar, HEALTH_LABELS, HealthBar, LinkButton, Loaded, LockMark, MenuButton, PriorityTag, Screen, SESSION_STATE_LABELS, SESSION_STATES, SessionMark, Spacer,
   TemplateLabel, ToneChip, Txt, UndoNotice, useLayout, type Column,
 } from './ui.tsx';
 
@@ -53,7 +53,7 @@ function Frame({ title, subtitle, trailing, elevated = false, children }: {
       paddingBottom: elevated ? 14 : 13,
     }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-        {typeof title === 'string' ? <Txt isBold style={{ fontSize: 13.5, lineHeight: 18 }}>{title}</Txt> : title}
+        {typeof title === 'string' ? <Txt size="body" isBold>{title}</Txt> : title}
         {subtitle !== undefined && <Txt size="small" tone="muted" lines={1} style={{ flexShrink: 1 }}>{subtitle}</Txt>}
         {trailing !== undefined && <><Spacer />{trailing}</>}
       </View>
@@ -212,7 +212,7 @@ function StatusHero({ board, card }: { board: Board; card: Card }): ReactElement
     >
       <View style={{ gap: 6 }}>
         {board.position !== null && (
-          <Txt size="lead" isBold style={{ lineHeight: 22 }}>{board.position}</Txt>
+          <Txt size="lead" isBold>{board.position}</Txt>
         )}
         <ItemList list={summarySlot} empty={board.position === null ? 'No status summary yet.' : null} row={(item, marks) => <ItemLine text={String(item.content.text)} marks={marks} />} />
       </View>
@@ -377,10 +377,7 @@ function Settings({ board, setting, onClose }: { board: Board; setting: Setting;
 function Bar({ board, onSetting }: { board: Board | null | undefined; onSetting(setting: Setting): void }): ReactElement {
   const { openScreen } = useBase();
   const openSteward = useOpenSteward();
-  const isNarrow = useLayout() !== 'desktop';
   const project = board?.project;
-  const back = <Button kind="line" label="‹ Projects" onPress={() => openScreen({ screenId: SCREENS.home })} />;
-  const title = <Txt size="title" isBold lines={isNarrow ? 2 : 1} style={{ flexShrink: 1 }}>{project?.title ?? (board === null ? 'No such project' : '…')}</Txt>;
   const meta = project && <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 }}>
     {project.priority && <PriorityTag priority={project.priority} />}
     {project.template && <TemplateLabel template={project.template} />}
@@ -394,8 +391,14 @@ function Bar({ board, onSetting }: { board: Board | null | undefined; onSetting(
       { label: project.template_remark ? `Switch template (${TEMPLATES[project.template_remark.template].label}?)` : 'Switch template', onPress: () => onSetting('template') },
     ]} />
   </>;
-  if (isNarrow) return <>{back}<Spacer />{actions}<View style={{ flexBasis: '100%' }}>{title}</View>{meta}</>;
-  return <>{back}{title}{meta}<Spacer />{actions}</>;
+  return (
+    <HeaderBar
+      back={{ label: 'Projects', onPress: () => openScreen({ screenId: SCREENS.home }) }}
+      title={project?.title ?? (board === null ? 'No such project' : '…')}
+      meta={meta}
+      right={actions}
+    />
+  );
 }
 
 function ProjectBody({ value, setting, onCloseSetting }: {
@@ -453,13 +456,13 @@ function ProjectPage({ id }: { id: string }): ReactElement {
 /** The sessions linked to no project: filterable by host, with direct Map + Chat buttons. */
 function NoProject(): ReactElement {
   const { openScreen } = useBase();
-  return <Screen bar={<>
-    <Button kind="line" label="‹ Projects" onPress={() => openScreen({ screenId: SCREENS.home })} />
-    <View style={{ flexShrink: 1 }}>
-      <Txt size="title" isBold>Unassigned sessions</Txt>
-      <Txt size="small" tone="muted">Sessions not yet linked to a project</Txt>
-    </View>
-  </>}>
+  return <Screen bar={
+    <HeaderBar
+      back={{ label: 'Projects', onPress: () => openScreen({ screenId: SCREENS.home }) }}
+      title="Unassigned sessions"
+      meta={<Txt size="small" tone="muted">Sessions not yet linked to a project</Txt>}
+    />
+  }>
     <PageContainer>
       <Frame title="Sessions" subtitle="Click Map to inspect any session’s roadmap">
         <Sessions project={undefined} showHostFilter />

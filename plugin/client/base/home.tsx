@@ -18,7 +18,7 @@ import { useBase, useBaseQuery, useNow, useOperate } from './data.ts';
 import { collectHostCounts, HostBadges, HostFilterBar, matchesHostFilter, toggleHostSelection } from './hosts.tsx';
 import { ago } from './layout.ts';
 import {
-  AlignedRow, Box, BoxRow, Button, CountChip, HEALTH_LABELS, HealthBar, LinkButton, Loaded, PriorityTag, Screen, SectionHeader, Segments, SESSION_STATES,
+  AlignedRow, Box, BoxRow, Button, CountChip, HeaderBar, HeaderDivider, HEALTH_LABELS, HealthBar, LinkButton, Loaded, PriorityTag, Screen, SectionHeader, Segments, SESSION_STATES,
   SessionMarks, Spacer, TemplateLabel, ToneChip, Txt, useLayout, useScreenWidth, useUiFont, type Column, type SessionState,
 } from './ui.tsx';
 
@@ -121,31 +121,73 @@ function Bar({ home, query, onQuery, onCreate, guideOpen, onToggleGuide }: {
   const groups = home ? [...home.lines, ...(home.no_project ? [home.no_project] : [])] : [];
   const totals = Object.fromEntries(SESSION_STATES.map((state) => [state, groups.reduce((sum, group) => sum + group.sessions[state], 0)])) as Record<SessionState, number>;
   const issue = home ? sourceIssue(home.sources) : null;
-  const status = home && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-    <SessionMarks counts={totals} showLabels hideEmpty />
-    <Txt size="small" tone="muted">{home.lines.length} open projects</Txt>
-    {issue && <Txt size="small" tone="warning">· {issue}</Txt>}
-  </View>;
-  const search = <TextInput accessibilityLabel="Search projects and records" placeholder={isNarrow ? 'Search' : 'Search projects & sessions'} placeholderTextColor={colors.foregroundMuted}
-    value={query} onChangeText={onQuery} style={{
-      width: isNarrow ? undefined : 240, flex: isNarrow ? 1 : undefined, minWidth: 0, paddingVertical: 6, paddingHorizontal: 11, borderWidth: 1, borderRadius: 7,
-      borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: base, fontFamily,
-    }} />;
-  const review = <Button label="Review" accessibilityLabel="Weekly review" kind="line" onPress={() => openScreen({ screenId: SCREENS.review })} />;
+  const status = home && (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap', flexShrink: 1 }}>
+      {!isNarrow && <HeaderDivider />}
+      <SessionMarks counts={totals} showLabels hideEmpty />
+      <Txt size="small" tone="muted">{home.lines.length} open</Txt>
+      {issue && <Txt size="small" tone="warning">· {issue}</Txt>}
+    </View>
+  );
+  const search = (
+    <TextInput
+      accessibilityLabel="Search projects and records"
+      placeholder={isNarrow ? 'Search' : 'Search projects & sessions'}
+      placeholderTextColor={colors.foregroundMuted}
+      value={query}
+      onChangeText={onQuery}
+      style={{
+        width: isNarrow ? undefined : 220,
+        flex: isNarrow ? 1 : undefined,
+        minWidth: isNarrow ? 140 : 0,
+        paddingVertical: 5,
+        paddingHorizontal: 10,
+        borderWidth: 1,
+        borderRadius: 7,
+        borderColor: colors.border,
+        backgroundColor: colors.surface0,
+        color: colors.foreground,
+        fontSize: Math.max(12, base - 0.5),
+        fontFamily,
+      }}
+    />
+  );
+  const review = <Button label="Review" accessibilityLabel="Weekly review" kind="ghost" onPress={() => openScreen({ screenId: SCREENS.review })} />;
+  const guide = <Button label={guideOpen ? t('guideClose') : t('guideBtn')} kind="ghost" onPress={onToggleGuide} />;
+  const settingsBtn = <Button label="Settings" kind="ghost" onPress={() => openSettings('collection')} />;
+  const create = <Button label="+ New" accessibilityLabel="New project" kind="line" onPress={onCreate} />;
   const steward = <Button label="Ask Steward" kind="primary" onPress={() => openSteward()} />;
-  const create = <Button label="+ New" accessibilityLabel="New project" onPress={onCreate} />;
-  const guide = <Button label={guideOpen ? t('guideClose') : t('guideBtn')} kind="line" onPress={onToggleGuide} />;
-  const settingsBtn = <Button label="Settings" kind="line" onPress={() => openSettings('collection')} />;
-  const brand = <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
-    <Image accessibilityLabel="Session Weaver" source={{ uri: SESSION_WEAVER_MARK_URI }} style={{ width: 26, height: 26, borderRadius: 6 }} />
-    <Txt size="title" isBold>Session Weaver</Txt>
-  </View>;
-  if (isNarrow) return <>
-    {brand}<Spacer />{steward}{create}
-    <View style={{ flexBasis: '100%' }}>{status}</View>
-    {search}{review}{guide}{settingsBtn}
-  </>;
-  return <><View style={{ gap: 2 }}>{brand}{status}</View><Spacer />{search}{review}{steward}{create}{guide}{settingsBtn}</>;
+  const logo = <Image accessibilityLabel="Session Weaver" source={{ uri: SESSION_WEAVER_MARK_URI }} style={{ width: 22, height: 22, borderRadius: 5 }} />;
+
+  if (isNarrow) {
+    return (
+      <HeaderBar
+        leading={logo}
+        title="Session Weaver"
+        meta={status}
+        right={<>{create}{steward}</>}
+        below={<>{search}{review}{guide}{settingsBtn}</>}
+      />
+    );
+  }
+
+  return (
+    <HeaderBar
+      leading={logo}
+      title="Session Weaver"
+      meta={status}
+      right={<>
+        {search}
+        <HeaderDivider />
+        {review}
+        {guide}
+        {settingsBtn}
+        <HeaderDivider />
+        {create}
+        {steward}
+      </>}
+    />
+  );
 }
 
 function NewProject({ onClose }: { onClose(): void }): ReactElement {

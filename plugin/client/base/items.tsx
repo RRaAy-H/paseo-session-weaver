@@ -8,7 +8,7 @@ import type { baseModule, baseProject } from '../../shared/base.ts';
 
 import { useBase, useOperate } from './data.ts';
 import { changedContent, contentOf, draftOf, fieldsOf, movedOrder, type Draft, type Field } from './fields.ts';
-import { Button, Fold, HoverRow, LinkButton, LockMark, Menu, SourceChip, SourceList, Txt, UndoNotice, useLayout, type MenuItem } from './ui.tsx';
+import { Button, Fold, HoverRow, LinkButton, LockMark, Menu, SourceChip, SourceList, Txt, UndoNotice, useLayout, useUiFont, type MenuItem } from './ui.tsx';
 
 // One item of a module card, wherever it is drawn: its marks (lock, sources, delete), editing it in place, moving,
 // finishing and deleting it with a way back; and the list around such items with its fold line and "Add".
@@ -61,6 +61,7 @@ function Editor({ list, item, onSubmit, onCancel, actions, isRunning }: {
 }): ReactElement {
   const { card, stored } = useCard();
   const { colors } = useBase().theme;
+  const { base, fontFamily } = useUiFont();
   const definition = slotDefinition(card, list.id);
   const [fields] = useState(() => fieldsOf(definition));
   const [draft, setDraft] = useState(() => draftOf(fields, item?.content ?? {}));
@@ -68,7 +69,7 @@ function Editor({ list, item, onSubmit, onCancel, actions, isRunning }: {
   // The items a reference may name: the live ones of the list it refers to, never the item itself.
   const target = definition.refers && (stored?.find((each) => each.id === definition.refers!.slot)?.active.map(fromStored) ?? card.slots.find((each) => each.id === definition.refers!.slot)!.shown);
   const choices = (target ?? []).filter((each) => each.id !== item?.id).map((each) => ({ value: each.id, label: headlineOf(card, definition.refers!.slot, each.content) }));
-  const input = { paddingVertical: 5, paddingHorizontal: 9, borderWidth: 1, borderRadius: 6, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: 13 };
+  const input = { paddingVertical: 5, paddingHorizontal: 9, borderWidth: 1, borderRadius: 6, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: base, fontFamily };
   const choose = (options: ReadonlyArray<{ value: string; label: string }>, isOn: (value: string) => boolean, onPress: (value: string) => void): ReactNode =>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
       {options.map((option) => <Button key={option.value} size="small" kind={isOn(option.value) ? 'primary' : 'line'} label={option.label} onPress={() => onPress(option.value)} />)}

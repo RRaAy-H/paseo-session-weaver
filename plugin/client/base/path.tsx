@@ -41,7 +41,7 @@ function OutcomeBox({ box, status, title, isSelected, onPress }: { box: Box; sta
       backgroundColor: isSelected ? colors.surface2 : isDropped || !status ? colors.surface0 : colors.surface1,
     }}>
     <View style={{ marginTop: 2 }}><OutcomeMark status={status ?? 'done'} /></View>
-    <Txt size="row" lines={3} tone={isDropped || !status ? 'muted' : 'normal'} isStruck={isDropped} isBold={!isDropped && status !== undefined} style={{ flex: 1, fontSize: 12, lineHeight: 15 }}>
+    <Txt size="small" lines={3} tone={isDropped || !status ? 'muted' : 'normal'} isStruck={isDropped} isBold={!isDropped && status !== undefined} style={{ flex: 1 }}>
       {title}
     </Txt>
   </Pressable>;

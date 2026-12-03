@@ -1,6 +1,6 @@
 import type { PluginTheme } from '@getpaseo/plugin';
 import type { UseQueryResult } from '@tanstack/react-query';
-import { Children, createContext, useContext, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Children, createContext, useContext, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { Modal, Platform, Pressable, ScrollView, Text, View, type TextStyle, type ViewStyle } from 'react-native';
 
 import { TEMPLATES, type TemplateId } from '../../../src/domain/modules/templates.ts';
@@ -10,29 +10,54 @@ import { recordRoute } from './address.ts';
 import { useBase } from './data.ts';
 import { layoutFor, type Layout } from './layout.ts';
 
-// What the approved mockups repeat, drawn once. Colours and typography scale come from the host's theme.
+// Shared visual primitives and layout shell. Every standalone dashboard screen shares `Screen` + `HeaderBar`
+// so header height, alignment, padding, and Paseo-scaled typography stay completely uniform across navigation.
 
 const LayoutContext = createContext<Layout>('desktop');
 const WidthContext = createContext<number>(1200);
+const ScrollTargets = createContext<{ scroll: RefObject<ScrollView | null>; content: RefObject<View | null> } | null>(null);
+const SCROLL_MARGIN = 48;
 export const useLayout = (): Layout => useContext(LayoutContext);
 export const useScreenWidth = (): number => useContext(WidthContext);
 export const LayoutProvider = LayoutContext.Provider;
+export const ScrollTargetsProvider = ScrollTargets.Provider;
+
+/** Scrolls its enclosing `Screen` or `Frame` to this element once when first laid out. */
+export function ScrollTarget({ children }: { children: ReactNode }): ReactElement {
+  const targets = useContext(ScrollTargets);
+  const target = useRef<View>(null);
+  const hasScrolled = useRef(false);
+  return <View ref={target} collapsable={false} onLayout={() => {
+    if (!targets || hasScrolled.current || !targets.content.current || !targets.scroll.current) return;
+    hasScrolled.current = true;
+    target.current!.measureLayout(targets.content.current, (_left, top) => targets.scroll.current?.scrollTo({ y: Math.max(0, top - SCROLL_MARGIN), animated: false }));
+  }}>{children}</View>;
+}
 
 type ThemeWithTypography = PluginTheme & {
-  typography?: { fontFamily?: { ui?: string }; fontSize?: { ui?: number } };
+  typography?: { fontFamily?: { ui?: string; mono?: string }; fontSize?: { ui?: number; mono?: number } };
 };
+const DEFAULT_MONO = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'ui-monospace, SFMono-Regular, Menlo, monospace' });
 
-/** Reads Paseo's configured UI font size and family so every screen scales with the user's Paseo font setting. */
-export function useUiFont(): { base: number; fontFamily?: string } {
+/** Reads Paseo's configured UI and mono font settings so every screen shares one consistent typography system. */
+export function useUiFont(): { base: number; fontFamily?: string; monoBase: number; monoFontFamily?: string } {
   const theme = useBase().theme as ThemeWithTypography;
   const ui = theme.typography?.fontSize?.ui;
   const base = typeof ui === 'number' && Number.isFinite(ui) && ui > 0 ? ui : 14;
+  const mono = theme.typography?.fontSize?.mono;
+  const monoBase = typeof mono === 'number' && Number.isFinite(mono) && mono > 0 ? mono : Math.max(11, base - 1.5);
   const rawFamily = theme.typography?.fontFamily?.ui;
-  const family = typeof rawFamily === 'string' && rawFamily.trim() !== '' ? rawFamily : undefined;
+  const family = typeof rawFamily === 'string' && rawFamily.trim() !== '' ? rawFamily.trim() : undefined;
+  // On web/Electron, leaving fontFamily undefined when Paseo omits it lets text inherit the exact host UI font.
   const fontFamily = Platform.OS === 'web'
-    ? family || 'System'
+    ? family
     : family && family !== 'system-ui' && !family.includes(',') ? family : undefined;
-  return { base, fontFamily };
+  const rawMono = theme.typography?.fontFamily?.mono;
+  const monoFamily = typeof rawMono === 'string' && rawMono.trim() !== '' ? rawMono.trim() : undefined;
+  const monoFontFamily = Platform.OS === 'web'
+    ? monoFamily ?? DEFAULT_MONO
+    : monoFamily && !monoFamily.includes(',') ? monoFamily : DEFAULT_MONO;
+  return { base, fontFamily, monoBase, monoFontFamily };
 }
 
 type Tone = 'normal' | 'muted' | 'warning' | 'danger' | 'success' | 'accent' | 'onAccent';
@@ -46,9 +71,9 @@ function useToneColor(tone: Tone): string {
 
 // Relative offsets from Paseo's configured UI font size (default 14px).
 const TEXT_SCALES = {
-  title: { offset: 5, ratio: 1.32 },
-  lead: { offset: 2.5, ratio: 1.38 },
-  body: { offset: 1, ratio: 1.44 },
+  title: { offset: 3, ratio: 1.32 },
+  lead: { offset: 1.5, ratio: 1.38 },
+  body: { offset: 0.5, ratio: 1.44 },
   row: { offset: 0, ratio: 1.46 },
   small: { offset: -1.5, ratio: 1.42 },
   label: { offset: -2, ratio: 1.4 },
@@ -71,12 +96,14 @@ export function Txt({ children, size = 'body', tone = 'normal', isBold = false, 
 }
 
 /**
- * The frame of a screen: the bar on top, the scrolling body under it. It measures itself and gives its layout and width
- * to everything inside (`useLayout`, `useScreenWidth`); nothing is drawn before the first measurement.
+ * The unified frame for every standalone dashboard screen: a consistent full-width header bar on top and a
+ * left-aligned scrolling body under it. Measures itself and provides `useLayout`, `useScreenWidth`, and `ScrollTarget`.
  */
 export function Screen({ bar, children }: { bar: ReactNode; children: ReactNode }): ReactElement {
   const { theme: { colors }, layout: host } = useBase();
   const [width, setWidth] = useState<number>();
+  const scroll = useRef<ScrollView>(null);
+  const content = useRef<View>(null);
   const layout = width === undefined ? undefined : layoutFor(width, host.compact);
   const isNarrow = layout !== 'desktop';
   return <View
@@ -86,16 +113,81 @@ export function Screen({ bar, children }: { bar: ReactNode; children: ReactNode 
     }}
     style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}
   >
-    {layout && width !== undefined && <LayoutContext.Provider value={layout}><WidthContext.Provider value={width}>
+    {layout && width !== undefined && <LayoutContext.Provider value={layout}><WidthContext.Provider value={width}><ScrollTargets.Provider value={{ scroll, content }}>
       <View style={{
-        flexDirection: 'row', alignItems: 'center', flexWrap: isNarrow ? 'wrap' : 'nowrap', gap: isNarrow ? 8 : 10, paddingVertical: 11,
-        paddingHorizontal: isNarrow ? 14 : 22, backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border,
+        flexDirection: 'row', alignItems: 'center', flexWrap: isNarrow ? 'wrap' : 'nowrap', columnGap: isNarrow ? 8 : 10, rowGap: 8,
+        minHeight: isNarrow ? 48 : 56, paddingVertical: isNarrow ? 9 : 10, paddingHorizontal: isNarrow ? 14 : 24,
+        backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border,
       }}>{bar}</View>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isNarrow ? 14 : 18, paddingHorizontal: isNarrow ? 14 : 22, paddingBottom: isNarrow ? 24 : 32 }}>
-        {children}
+      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isNarrow ? 14 : 20, paddingHorizontal: isNarrow ? 14 : 24, paddingBottom: isNarrow ? 24 : 36 }}>
+        <View ref={content} collapsable={false}>{children}</View>
       </ScrollView>
-    </WidthContext.Provider></LayoutContext.Provider>}
+    </ScrollTargets.Provider></WidthContext.Provider></LayoutContext.Provider>}
   </View>;
+}
+
+/** Subtle vertical hairline separator inside the unified dashboard header bar. */
+export function HeaderDivider(): ReactElement {
+  const { colors } = useBase().theme;
+  return <View style={{ width: 1, height: 16, backgroundColor: colors.border, flexShrink: 0 }} />;
+}
+
+/**
+ * Unified top header bar shared across Home, Project, Unassigned, standalone Session Map, Record, and Weekly Review.
+ * Keeps navigation back button, title typography (`size="title"`), inline metadata, and right-hand actions aligned
+ * on the exact same baseline and left edge so screens never jump when navigating.
+ */
+export function HeaderBar({ back, leading, title, meta, right, below }: {
+  back?: { label: string; onPress(): void };
+  leading?: ReactNode;
+  title: ReactNode;
+  meta?: ReactNode;
+  right?: ReactNode;
+  below?: ReactNode;
+}): ReactElement {
+  const isNarrow = useLayout() !== 'desktop';
+  const backButton = back && (
+    <View style={{ marginLeft: -9, flexShrink: 0 }}>
+      <Button
+        kind="ghost"
+        size="medium"
+        label={`‹ ${back.label}`}
+        accessibilityLabel={`Back to ${back.label}`}
+        onPress={back.onPress}
+      />
+    </View>
+  );
+  const titleNode = typeof title === 'string'
+    ? <Txt size="title" isBold lines={1} style={{ flexShrink: 1, minWidth: 0, letterSpacing: -0.2 }}>{title}</Txt>
+    : title;
+
+  if (isNarrow) {
+    return <>
+      {backButton ? backButton : <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0 }}>{leading}{titleNode}</View>}
+      <Spacer />
+      {right && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>{right}</View>}
+      {backButton && (
+        <View style={{ flexBasis: '100%', flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          {leading}
+          {titleNode}
+        </View>
+      )}
+      {meta && <View style={{ flexBasis: '100%', flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>{meta}</View>}
+      {below && <View style={{ flexBasis: '100%', flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>{below}</View>}
+    </>;
+  }
+
+  return <>
+    {backButton}
+    {backButton && <HeaderDivider />}
+    {leading}
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1, minWidth: 0 }}>
+      {titleNode}
+      {meta}
+    </View>
+    <Spacer />
+    {right && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>{right}</View>}
+  </>;
 }
 
 /** Pushes what follows it to the far end of a row. */
@@ -118,17 +210,47 @@ export function Loaded<Value>({ query, children }: { query: UseQueryResult<{ val
 }
 
 export function Button({ label, onPress, kind = 'plain', size = 'medium', isDisabled = false, accessibilityLabel }: {
-  label: string; onPress(): void; kind?: 'plain' | 'primary' | 'line'; size?: 'small' | 'medium' | 'large'; isDisabled?: boolean; accessibilityLabel?: string;
+  label: string; onPress(): void; kind?: 'plain' | 'primary' | 'line' | 'ghost'; size?: 'small' | 'medium' | 'large'; isDisabled?: boolean; accessibilityLabel?: string;
 }): ReactElement {
   const { colors } = useBase().theme;
-  const [paddingVertical, paddingHorizontal, text] = ({ small: [2, 7, 'small'], medium: [5, 10, 'row'], large: [7, 16, 'body'] } as const)[size];
-  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled: isDisabled }} disabled={isDisabled} onPress={onPress}
+  const [hovered, setHovered] = useState(false);
+  const [paddingVertical, paddingHorizontal, text] = ({ small: [3, 8, 'small'], medium: [5, 11, 'row'], large: [7, 16, 'body'] } as const)[size];
+  const borderColor = kind === 'primary'
+    ? colors.accent
+    : kind === 'ghost'
+      ? 'transparent'
+      : kind === 'line'
+        ? (hovered ? colors.foregroundMuted : colors.border)
+        : (hovered ? colors.border : colors.surface2);
+  const backgroundColor = kind === 'primary'
+    ? colors.accent
+    : kind === 'ghost'
+      ? (hovered ? colors.surface2 : 'transparent')
+      : kind === 'line'
+        ? (hovered ? colors.surface2 : 'transparent')
+        : colors.surface2;
+  const tone: Tone = kind === 'primary' ? 'onAccent' : kind === 'ghost' && !hovered ? 'muted' : 'normal';
+
+  return <Pressable
+    accessibilityRole="button"
+    accessibilityLabel={accessibilityLabel}
+    accessibilityState={{ disabled: isDisabled }}
+    disabled={isDisabled}
+    onPress={onPress}
+    onHoverIn={() => setHovered(true)}
+    onHoverOut={() => setHovered(false)}
     style={({ pressed }) => ({
-      flexShrink: 0, borderRadius: 6, borderWidth: 1, paddingVertical: paddingVertical - 1, paddingHorizontal: paddingHorizontal - 1, opacity: isDisabled ? 0.45 : pressed ? 0.75 : 1,
-      borderColor: kind === 'line' ? colors.border : kind === 'primary' ? colors.accent : colors.surface2,
-      backgroundColor: kind === 'line' ? 'transparent' : kind === 'primary' ? colors.accent : colors.surface2,
-    })}>
-    <Txt size={text} tone={kind === 'primary' ? 'onAccent' : 'normal'} lines={1}>{label}</Txt>
+      flexShrink: 0,
+      borderRadius: 7,
+      borderWidth: 1,
+      paddingVertical: paddingVertical - 1,
+      paddingHorizontal: paddingHorizontal - 1,
+      opacity: isDisabled ? 0.45 : pressed ? 0.78 : 1,
+      borderColor,
+      backgroundColor,
+    })}
+  >
+    <Txt size={text} tone={tone} isBold={kind === 'primary'} lines={1}>{label}</Txt>
   </Pressable>;
 }
 
