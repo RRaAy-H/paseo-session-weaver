@@ -1,4 +1,4 @@
-**December 2, 2026 · Remote Center & Security Hardening**
+**December 2, 2026 · v0.2.0 — Remote Center & Security Hardening**
 
 - **Remote Center (Thin-Client) Mode**: Secondary Paseo hosts (such as laptops or GPU workstations) can now connect to a primary Session Weaver center over Bearer-authenticated HTTP/SSE (`/plugin-rpc/*`) via **Settings → System**. Secondary hosts get native composer **Map** buttons, auto-following Explorer **Session Maps**, **Project Briefs**, and **Home**/**Project** screens without starting a local SQLite database, duplicate collectors, or duplicate model runs.
 - **Opt-In Network Pairing**: Primary hosts can toggle **Accept remote hosts** (`0.0.0.0` vs default loopback `127.0.0.1`) and reveal their Bearer token directly in **Settings → System**.
