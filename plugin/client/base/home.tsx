@@ -28,7 +28,6 @@ type Hit = Extract<RpcOutput<typeof baseSearch>, { value: unknown }>['value'][nu
 
 // Positions are interface text, so they follow the interface; what they quote stays in the project's own language.
 const LANGUAGE = 'en';
-const CONTENT_MAX_WIDTH = 1180;
 const LATER_PREVIEW_COUNT = 8;
 const CLOSED_COLUMNS: Column[] = [4, { flex: 1.2 }, 96, 150, 120, 52];
 const ALL_AREAS = '';
@@ -407,7 +406,7 @@ export function Home(): ReactElement {
     onCreate={() => setCreating(true)} guideOpen={guideOpen} onToggleGuide={() => setGuideOpen(open => !open)} />;
 
   return <Screen bar={bar}>
-    <View style={{ width: '100%', maxWidth: CONTENT_MAX_WIDTH, alignSelf: 'center' }}>
+    <View style={{ width: '100%' }}>
       {guideOpen && <HomeQuickGuide colors={colors} narrow={isNarrow} onClose={() => setGuideOpen(false)} onOpenSettings={() => openSettings('collection')} />}
       {isCreating && <NewProject onClose={() => setCreating(false)} />}
       <Loaded query={everything}>{(home) => {

@@ -25,7 +25,6 @@ type Setting = 'priority' | 'area' | 'template';
 
 // Positions are interface text, so they follow the interface; what they quote stays in the project's own language.
 const LANGUAGE = 'en';
-const PAGE_MAX_WIDTH = 1200;
 const HISTORY_COLUMNS: Column[] = [52, 84, { flex: 1 }, 64];
 const HISTORY_COLUMNS_NARROW: Column[] = [52, { flex: 1 }, 64];
 const HISTORY_SHOWN = 5;
@@ -63,9 +62,9 @@ function Frame({ title, subtitle, trailing, elevated = false, children }: {
   );
 }
 
-/** Centered page container with comfortable reading width. */
+/** Full-width page container with consistent vertical spacing. */
 function PageContainer({ children }: { children: ReactNode }): ReactElement {
-  return <View style={{ width: '100%', maxWidth: PAGE_MAX_WIDTH, alignSelf: 'center', gap: 14 }}>{children}</View>;
+  return <View style={{ width: '100%', gap: 14 }}>{children}</View>;
 }
 
 /** One session row with colored host tag, direct Map button (works for any host & archived sessions), and optional Chat jump. */
