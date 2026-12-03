@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
-import type { Context } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import { z } from 'zod';
 import { ReminderSnooze } from '../shared/board-writes.ts';
 import type { ZodType } from 'zod';
@@ -36,10 +36,10 @@ import { mountWeb } from './web.ts';
 
 /**
  * The central API. `/ingest/*` is for herdr collectors (bearer token bound to one machine), `/ingest/v2/*`
- * (`./ingest-v2.ts`) for Paseo collectors (bearer token bound to one source); the project
- * API (`./domain-routes.ts`) takes the user token on writes; `/mcp` (`../mcp/server.ts`) takes the MCP token; every
- * other GET, `/sessions*` included, is unauthenticated for now (Tailscale only), except `/evidence/:ref`, which returns raw
- * conversation text and takes the user token. Every timestamp the server stores comes from `clock`,
+ * (`./ingest-v2.ts`) for Paseo collectors (bearer token bound to one source); `/mcp` (`../mcp/server.ts`) takes
+ * the MCP token; read and write routes (`/sessions*`, `/projects*`, `/activity`, `/reminders`, `/questions`,
+ * `/status`, `/coverage`, `/evidence/:ref`, `/sync`, `/plugin-rpc/*`) require administrator auth (browser session
+ * cookie or `Authorization: Bearer <userToken>`). Every timestamp the server stores comes from `clock`,
  * never from a request body: offline detection relies on server-stamped heartbeats. `newId`
  * generates the ids of new projects, milestones and so on (random unless a test pins it).
  * `opts.scheduler` is the running understanding scheduler, or absent when the layer is switched off. `opts.webDir` is the
@@ -55,6 +55,7 @@ export function createApp(
   const config = { ...serverConfig, ...opts.plugin };
   const scheduler = opts.scheduler ?? null;
   const app = new Hono();
+  const requireUser = userAuth(config, db, clock);
   const reminderSources = { config, startedAt: clock() };
   const deps: DomainDeps = { now: clock, newId: newId ?? defaultDeps().newId };
 
@@ -67,7 +68,7 @@ export function createApp(
   if (!opts.plugin) mountHerdrIngest(app, db, config, clock);
   mountIngestV2(app, db, config, clock, opts.afterBatch);
 
-  app.get('/sessions', (c) => {
+  app.get('/sessions', requireUser, (c) => {
     const sessions = listSessions(
       db,
       { machine: c.req.query('machine') || undefined, lifecycle: c.req.query('lifecycle') || undefined },
@@ -78,10 +79,10 @@ export function createApp(
     return c.json(items);
   });
 
-  app.get('/sessions/by-short-id/:sid', (c) => c.json(findByShortId(db, c.req.param('sid'), clock())));
+  app.get('/sessions/by-short-id/:sid', requireUser, (c) => c.json(findByShortId(db, c.req.param('sid'), clock())));
 
-  // The conversation text behind a decision. It is raw, so unlike the other reads it needs the user token.
-  app.get('/evidence/:ref', userAuth(config, db, clock), async (c) => {
+  // The conversation text behind a decision.
+  app.get('/evidence/:ref', requireUser, async (c) => {
     const ref = c.req.param('ref');
     const address = parseEvidenceRef(ref);
     if (address === null) return c.json({ error: 'invalid' }, 400);
@@ -91,15 +92,15 @@ export function createApp(
   });
 
   // What waits on the user or has stalled, derived from sessions, projects and repositories (../domain/reminders.ts).
-  app.get('/reminders', (c) => c.json(listReminders(db, clock(), reminderSources)));
-  app.post('/reminders/snooze', userAuth(config, db, clock), async (c) => {
+  app.get('/reminders', requireUser, (c) => c.json(listReminders(db, clock(), reminderSources)));
+  app.post('/reminders/snooze', requireUser, async (c) => {
     const body = ReminderSnooze.safeParse(await c.req.json().catch(() => undefined));
     if (!body.success) return c.json({ error: 'invalid', message: z.prettifyError(body.error) }, 400);
     return snoozeReminder(db, clock(), body.data.key, body.data.hours, reminderSources) ? c.json({ ok: true }) : c.json({ error: 'not_found', message: '这条提醒已经不存在' }, 404);
   });
 
   // Work and milestones per day over a period, for the overview and the review page (see ../domain/activity.ts).
-  app.get('/activity', (c) => {
+  app.get('/activity', requireUser, (c) => {
     const days = Number(c.req.query('days') ?? '14');
     const tz = Number(c.req.query('tz') ?? '0');
     if (!Number.isInteger(days) || days < 1 || days > MAX_ACTIVITY_DAYS || !Number.isInteger(tz) || Math.abs(tz) > 14 * 60) {
@@ -109,20 +110,21 @@ export function createApp(
   });
 
   // What each collection source has delivered and where it falls short (see ./coverage.ts).
-  app.get('/coverage', userAuth(config, db, clock), (c) => c.json(sourceCoverage(db, config, clock())));
+  app.get('/coverage', requireUser, (c) => c.json(sourceCoverage(db, config, clock())));
 
-  app.get('/status', (c) => c.json({ understanding: scheduler?.status() ?? disabledStatus() }));
+  app.get('/status', requireUser, (c) => c.json({ understanding: scheduler?.status() ?? disabledStatus() }));
 
-  app.post('/sync', userAuth(config, db, clock), (c) => {
+  app.post('/sync', requireUser, (c) => {
     const sync = requestSync(scheduler);
     return 'error' in sync ? c.json(sync, 409) : c.json(sync, 202);
   });
 
   mountAuthRoutes(app, db, clock);
   mountDomainRoutes(app, db, config, deps, () => scheduler?.requestProjectReview?.());
-  mountMergeRoutes(app, opts.previews ?? createMergePreviews(db, deps, opts.mergeLlm ?? null), userAuth(config, db, clock), () => scheduler?.requestProjectReview?.());
+  mountMergeRoutes(app, opts.previews ?? createMergePreviews(db, deps, opts.mergeLlm ?? null), requireUser, () => scheduler?.requestProjectReview?.());
   mountAdminRoutes(app, db, config, deps, opts.settings ?? new Settings(db, config, null, clock));
   mountMcp(app, db, config, deps, opts.upstream, opts.toolUsage);
+  opts.mountExtra?.(app, requireUser);
   mountWeb(app, opts.webDir ?? null);
 
   return app;
@@ -141,7 +143,7 @@ export function requestSync(scheduler: Pick<Scheduler, 'requestSync'> | null): {
  * `settings`: the run-time settings (models, provider credential); without one, secrets cannot be set from the UI.
  * `mergeLlm`: the model that drafts merge previews; without one, previews answer `understanding_disabled`.
  */
-export type AppOptions = { previews?: ReturnType<typeof createMergePreviews>; plugin?: Pick<Required<SourceConfig>, 'paseoHostSelection'>; afterBatch?: () => void; toolUsage?: () => ToolUsage | undefined; upstream?: Upstream; scheduler?: Pick<Scheduler, 'status' | 'requestSync' | 'requestProjectReview'> | null; webDir?: string | null; settings?: Settings; mergeLlm?: MergeLlm | null };
+export type AppOptions = { previews?: ReturnType<typeof createMergePreviews>; plugin?: Pick<Required<SourceConfig>, 'paseoHostSelection'>; afterBatch?: () => void; toolUsage?: () => ToolUsage | undefined; upstream?: Upstream; scheduler?: Pick<Scheduler, 'status' | 'requestSync' | 'requestProjectReview'> | null; webDir?: string | null; settings?: Settings; mergeLlm?: MergeLlm | null; mountExtra?: (app: Hono, requireUser: MiddlewareHandler) => void };
 
 function mountHerdrIngest(app: Hono, db: DatabaseSync, config: ServerConfig, clock: () => Date): void {
   app.post('/ingest/snapshot', async (c) => {

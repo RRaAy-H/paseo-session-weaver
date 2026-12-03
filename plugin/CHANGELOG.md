@@ -1,3 +1,10 @@
+**December 2, 2026 · Remote Center & Security Hardening**
+
+- **Remote Center (Thin-Client) Mode**: Secondary Paseo hosts (such as laptops or GPU workstations) can now connect to a primary Session Weaver center over Bearer-authenticated HTTP/SSE (`/plugin-rpc/*`) via **Settings → System**. Secondary hosts get native composer **Map** buttons, auto-following Explorer **Session Maps**, **Project Briefs**, and **Home**/**Project** screens without starting a local SQLite database, duplicate collectors, or duplicate model runs.
+- **Opt-In Network Pairing**: Primary hosts can toggle **Accept remote hosts** (`0.0.0.0` vs default loopback `127.0.0.1`) and reveal their Bearer token directly in **Settings → System**.
+- **Authenticated Center Read Routes**: All center HTTP read endpoints (`/sessions`, `/projects`, `/questions`, `/reminders`, `/activity`, `/status`) now require administrator authentication (`userToken` bearer or browser session cookie).
+- **Updated Documentation & Chinese Localization**: Updated `OVERVIEW.md` to accurately document Ask Steward's user-confirmed agent actions and Remote Center mode, refreshed `OVERVIEW.zh-CN.md` for Session Weaver, and added `zh-CN` manifest translations.
+
 **December 2, 2026 · v0.1.0 — Session Weaver**
 
 - **Session Weaver**: Renamed display identity to Session Weaver with a custom app icon, monochrome SVG sidebar/panel brand mark, and refreshed plugin gallery screenshots leading with Session Map.

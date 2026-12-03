@@ -80,7 +80,7 @@ async function newProject(extra: Record<string, unknown> = {}): Promise<string> 
 }
 
 async function detail(id: string): Promise<Json> {
-  const r = await call('GET', `/projects/${id}`, undefined, null);
+  const r = await call('GET', `/projects/${id}`);
   expect(r.status).toBe(200);
   return r.body;
 }
@@ -131,13 +131,16 @@ function eventCount(): number {
 
 // ---- auth --------------------------------------------------------------------------------------------------------
 
-test('mutations require the user token; collector tokens are refused', async () => {
+test('reads and mutations require the user token; collector tokens are refused', async () => {
   const noToken = await req('POST', '/projects', { title: 'x' }, null);
   expect(noToken.status).toBe(401);
   expect(noToken.headers.get('www-authenticate')).toBe('Bearer');
   expect(await noToken.json()).toMatchObject({ error: 'unauthorized' });
   expect((await req('POST', '/projects', { title: 'x' }, COLLECTOR_TOKEN)).status).toBe(401);
-  expect((await call('GET', '/projects', undefined, null)).body).toEqual([]);
+  expect((await req('GET', '/projects', undefined, null)).status).toBe(401);
+  expect((await req('GET', '/projects', undefined, COLLECTOR_TOKEN)).status).toBe(401);
+  expect((await req('GET', '/questions', undefined, null)).status).toBe(401);
+  expect((await call('GET', '/projects')).body).toEqual([]);
 
   const ok = await req('POST', '/projects', { title: 'x' }, USER_TOKEN);
   expect(ok.status).toBe(201);
@@ -220,23 +223,23 @@ test('the user token cannot push ingest data', async () => {
 
 // ---- reading -----------------------------------------------------------------------------------------------------
 
-test('GET /projects is open and returns cards', async () => {
+test('GET /projects returns cards when authenticated', async () => {
   const a = await newProject({ title: '冒烟项目' });
   const b = await newProject({ title: 'Second', priority: 'P1', stage: 'build' });
 
-  const all = await call('GET', '/projects', undefined, null);
+  const all = await call('GET', '/projects');
   expect(all.status).toBe(200);
   expect(all.body.map((p: Json) => p.id).sort()).toEqual([a, b].sort());
   expect(all.body.find((p: Json) => p.id === a)).toMatchObject({ title: '冒烟项目', stage: 'idea', inbox: false, priority: null, created_by: 'user' });
 
-  expect((await call('GET', '/projects?stage=build', undefined, null)).body.map((p: Json) => p.id)).toEqual([b]);
-  expect((await call('GET', '/projects?priority=P1', undefined, null)).body.map((p: Json) => p.id)).toEqual([b]);
-  expect((await call('GET', '/projects?stage=idea&priority=P1', undefined, null)).body).toEqual([]);
+  expect((await call('GET', '/projects?stage=build')).body.map((p: Json) => p.id)).toEqual([b]);
+  expect((await call('GET', '/projects?priority=P1')).body.map((p: Json) => p.id)).toEqual([b]);
+  expect((await call('GET', '/projects?stage=idea&priority=P1')).body).toEqual([]);
 });
 
 test('GET /projects refuses unknown stage and priority values', async () => {
   for (const query of ['stage=nope', 'priority=P9', 'stage=', 'priority=', 'stage=IDEA']) {
-    const r = await call('GET', `/projects?${query}`, undefined, null);
+    const r = await call('GET', `/projects?${query}`);
     expect(r.status, query).toBe(400);
     expect(r.body.error, query).toBe('invalid');
     expect(r.body.message, query).toEqual(expect.any(String));
@@ -245,12 +248,12 @@ test('GET /projects refuses unknown stage and priority values', async () => {
 
 test('GET /projects/:id returns the detail, and 404 for an unknown or deleted project', async () => {
   const id = await newProject();
-  const found = await call('GET', `/projects/${id}`, undefined, null);
+  const found = await call('GET', `/projects/${id}`);
   expect(found.status).toBe(200);
   expect(found.body).toMatchObject({ id, title: 'Project', milestones: [], todos: [], decisions: [], blockers: [], tombstones: [] });
   expect(found.body.events).toHaveLength(1);
 
-  const missing = await call('GET', '/projects/p_nope', undefined, null);
+  const missing = await call('GET', '/projects/p_nope');
   expect(missing.status).toBe(404);
   expect(missing.body).toMatchObject({ error: 'not_found' });
 });
@@ -645,7 +648,7 @@ test('answering a question executes its op; answering again is 409', async () =>
   const p = await newProject();
   const q = aiProposesDone(p);
 
-  const pending = await call('GET', '/questions?status=pending', undefined, null);
+  const pending = await call('GET', '/questions?status=pending');
   expect(pending.status).toBe(200);
   expect(pending.body).toMatchObject([{ id: q, kind: 'confirm', status: 'pending', project_id: p, options: [{ label: '确认', has_op: true, op: 'transition_stage', args: { project: p, stage: 'done' } }, { label: '拒绝', has_op: false, op: null, args: null }] }]);
 
@@ -659,7 +662,7 @@ test('answering a question executes its op; answering again is 409', async () =>
   const again = await call('POST', `/questions/${q}/answer`, { option_index: 0 });
   expect(again.status).toBe(409);
   expect(again.body).toMatchObject({ error: 'not_pending' });
-  expect((await call('GET', '/questions?status=answered', undefined, null)).body).toHaveLength(1);
+  expect((await call('GET', '/questions?status=answered')).body).toHaveLength(1);
 });
 
 test('answers that do not fit the question are 400 and leave it pending; unknown questions are 404', async () => {
@@ -670,7 +673,7 @@ test('answers that do not fit the question are 400 and leave it pending; unknown
     expect(r.status, JSON.stringify(body)).toBe(400);
     expect(r.body, JSON.stringify(body)).toMatchObject({ error: 'invalid' });
   }
-  expect((await call('GET', '/questions?status=pending', undefined, null)).body).toHaveLength(1);
+  expect((await call('GET', '/questions?status=pending')).body).toHaveLength(1);
   expect((await call('POST', '/questions/q_nope/answer', { option_index: 0 })).status).toBe(404);
   expect((await call('POST', '/questions/q_nope/dismiss')).status).toBe(404);
 });
@@ -690,24 +693,24 @@ test('POST /questions/:id/dismiss withdraws the question; dismissing again is 40
   const dismissed = await call('POST', `/questions/${q}/dismiss`);
   expect(dismissed.status).toBe(200);
   expect(dismissed.body.status).toBe('applied');
-  expect((await call('GET', '/questions?status=withdrawn', undefined, null)).body).toMatchObject([{ id: q, resolution_note: 'dismissed' }]);
+  expect((await call('GET', '/questions?status=withdrawn')).body).toMatchObject([{ id: q, resolution_note: 'dismissed' }]);
   expect((await call('POST', `/questions/${q}/dismiss`)).status).toBe(409);
   expect((await call('POST', `/questions/${q}/answer`, { option_index: 0 })).status).toBe(409);
 });
 
-test('GET /questions is open, filters by status and project, and refuses an unknown status', async () => {
+test('GET /questions requires the user token, filters by status and project, and refuses an unknown status', async () => {
   const a = await newProject({ title: 'A' });
   const b = await newProject({ title: 'B' });
   const qa = aiProposesDone(a);
   const qb = aiProposesDone(b);
 
-  const all = await call('GET', '/questions', undefined, null);
+  const all = await call('GET', '/questions');
   expect(all.status).toBe(200);
   expect(all.body.map((q: Json) => q.id).sort()).toEqual([qa, qb].sort());
-  expect((await call('GET', `/questions?project_id=${a}`, undefined, null)).body.map((q: Json) => q.id)).toEqual([qa]);
-  expect((await call('GET', '/questions?status=answered', undefined, null)).body).toEqual([]);
+  expect((await call('GET', `/questions?project_id=${a}`)).body.map((q: Json) => q.id)).toEqual([qa]);
+  expect((await call('GET', '/questions?status=answered')).body).toEqual([]);
   for (const query of ['status=nope', 'status=']) {
-    const r = await call('GET', `/questions?${query}`, undefined, null);
+    const r = await call('GET', `/questions?${query}`);
     expect(r.status, query).toBe(400);
     expect(r.body.error, query).toBe('invalid');
   }
@@ -773,14 +776,14 @@ test('an unexpected exception returns JSON 500 and is logged to stderr; the data
   expect(JSON.stringify(log.mock.calls[0], (_k, v) => (v instanceof Error ? v.message : v))).toContain('boom: id generator broke');
 
   failIds = false;
-  expect((await call('GET', '/projects', undefined, null)).body).toEqual([]);
+  expect((await call('GET', '/projects')).body).toEqual([]);
   expect(eventCount()).toBe(0);
 });
 
 test('the JSON 500 applies to the whole app, not only the project routes', async () => {
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   db.close();
-  const r = await req('GET', '/sessions', undefined, null);
+  const r = await req('GET', '/sessions');
   expect(r.status).toBe(500);
   expect(await r.json()).toEqual({ error: 'internal' });
   expect(log).toHaveBeenCalled();

@@ -29,7 +29,7 @@ const USAGE = `Usage:
   agent-pm backfill-session-maps --config <path> --limit <n>   queue session maps for <n> more existing sessions
   agent-pm collect --config <path>                     run the collector on this machine
   agent-pm collect-paseo --config <path>               run a Paseo collector for one daemon (node 26)
-  agent-pm sessions [--server <url>] [--machine <m>]   list sessions known to the central server
+  agent-pm sessions [--server <url>] [--machine <m>] [--token <t>]   list sessions known to the central server
   agent-pm open [<短ID>] [--remote split|inline] [--dry-run]   open an agent by short id in herdr
 `;
 
@@ -181,7 +181,11 @@ const SessionList = z.array(
 );
 
 async function runSessions(args: string[], io: Io): Promise<number> {
-  const { server = DEFAULT_SERVER, machine } = parseOptions(args, { server: { type: 'string' }, machine: { type: 'string' } });
+  const { server = DEFAULT_SERVER, machine, token } = parseOptions(args, {
+    server: { type: 'string' },
+    machine: { type: 'string' },
+    token: { type: 'string' },
+  });
   let url: URL;
   try {
     url = new URL('sessions', server.endsWith('/') ? server : `${server}/`);
@@ -190,9 +194,13 @@ async function runSessions(args: string[], io: Io): Promise<number> {
   }
   if (machine) url.searchParams.set('machine', machine);
 
+  const authToken = token ?? process.env.AGENT_PM_USER_TOKEN;
   let response: Response;
   try {
-    response = await io.fetch(url, { signal: AbortSignal.timeout(10_000) });
+    response = await io.fetch(url, {
+      ...(authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {}),
+      signal: AbortSignal.timeout(10_000),
+    });
   } catch (err) {
     throw new Error(`cannot reach ${server}: ${describeError(err)}`);
   }

@@ -25,7 +25,8 @@ afterEach(async () => {
 test('A running center serves its understanding status.', async () => {
   const center = await startCenter(options());
   running.push(center);
-  expect((await fetch(`http://127.0.0.1:${center.port}/status`)).ok).toBe(true);
+  expect((await fetch(`http://127.0.0.1:${center.port}/status`)).status).toBe(401);
+  expect((await fetch(`http://127.0.0.1:${center.port}/status`, { headers: { authorization: `Bearer ${config.userToken}` } })).ok).toBe(true);
 });
 
 test('Stopping releases the port and database for a new center.', async () => {

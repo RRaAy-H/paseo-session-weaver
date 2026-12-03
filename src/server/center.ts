@@ -38,6 +38,7 @@ export type CenterOptions = {
   toolUsage?: AppOptions['toolUsage'];
   afterBatch?: () => void;
   openDatabase?: typeof openDb;
+  mountExtra?: AppOptions['mountExtra'];
 };
 
 export type RunningCenter = {
@@ -75,7 +76,7 @@ function readTokenFile(path: string): string {
   return token;
 }
 
-export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, directRunner, claudeModels, fetchImpl, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb }: CenterOptions): Promise<RunningCenter> {
+export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, directRunner, claudeModels, fetchImpl, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb, mountExtra }: CenterOptions): Promise<RunningCenter> {
   const understanding = understandingSettings(config);
   let guard: DatabaseSync | undefined;
   let db: DatabaseSync | undefined;
@@ -132,7 +133,7 @@ export async function startCenter({ config, configDir, webDir, log, runner, pase
       }
     }
     const previews = createMergePreviews(database, defaultDeps(), mergeLlm);
-    const app = createApp(database, config, undefined, undefined, { scheduler, webDir, settings, previews, plugin, upstream, toolUsage, afterBatch });
+    const app = createApp(database, config, undefined, undefined, { scheduler, webDir, settings, previews, plugin, upstream, toolUsage, afterBatch, mountExtra });
     const status = () => scheduler?.status() ?? disabledStatus();
     const feed = new ChangeFeed(database, { status, boardStatus: plugin ? () => [plugin.paseoHostSelection(), toolUsage?.()] : undefined });
     const server = serve({ fetch: app.fetch, port: config.port, hostname: config.listen });

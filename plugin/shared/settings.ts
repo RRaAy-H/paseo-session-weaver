@@ -29,7 +29,38 @@ export const importProgress = defineRpc({
 export const centerStatus = defineRpc({
   name: 'center.status',
   input: z.object({ action: z.enum(['retry', 'fresh']).optional() }),
-  output: z.object({ configPath: z.string(), running: z.boolean(), reason: z.string(), canStartFresh: z.boolean() }),
+  output: z.object({
+    configPath: z.string(),
+    running: z.boolean(),
+    reason: z.string(),
+    canStartFresh: z.boolean(),
+    mode: z.enum(['local', 'remote']).optional(),
+    remoteUrl: z.string().optional(),
+    remoteConnected: z.boolean().optional(),
+  }),
+});
+
+export const remoteCenterConfig = defineRpc({
+  name: 'center.remote',
+  input: z.object({
+    action: z.enum(['get', 'save', 'test', 'clear', 'reveal_local_token', 'set_network']).default('get'),
+    url: z.string().optional(),
+    token: z.string().optional(),
+    allowNetwork: z.boolean().optional(),
+  }),
+  output: z.object({
+    mode: z.enum(['local', 'remote']),
+    remoteUrl: z.string(),
+    hasRemoteToken: z.boolean(),
+    remoteTokenLast4: z.string().nullable(),
+    remoteConnected: z.boolean(),
+    remoteServerId: z.string().nullable(),
+    remoteError: z.string(),
+    localListen: z.string().nullable(),
+    localPort: z.number().nullable(),
+    localTokenLast4: z.string().nullable(),
+    localToken: z.string().nullable().optional(),
+  }),
 });
 
 export const storageState = defineRpc({

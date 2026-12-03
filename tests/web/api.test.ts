@@ -120,14 +120,14 @@ test('a fetch that rejects becomes a network error', async () => {
   expect(errorText(err)).toBe('连不上服务器');
 });
 
-test('apiGet never sends the token unless auth is asked for', async () => {
+test('apiGet sends a stored legacy bearer token when cookie auth is inactive', async () => {
   setToken('tok');
   fetchMock.mockResolvedValue(json([]));
   await apiGet('/projects');
   const [url, init] = fetchMock.mock.calls[0];
   expect(url).toBe('/projects');
   expect(init?.method).toBe('GET');
-  expect(init?.headers).toEqual({});
+  expect(init?.headers).toEqual({ Authorization: 'Bearer tok' });
 });
 
 test('apiGet with auth sends the bearer token', async () => {

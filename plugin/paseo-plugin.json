@@ -2,6 +2,12 @@
   "id": "task-manager",
   "name": "Session Weaver",
   "description": "Weave Paseo agent sessions into modular project pages, live session maps, weekly reviews, and Steward Q&A across your hosts.",
+  "translations": {
+    "zh-CN": {
+      "name": "Session Weaver",
+      "description": "将多台 Paseo 主机上的 Agent 会话编织为模块化项目看板、实时 Session Map、每周复盘与 Steward 问答。"
+    }
+  },
   "icon": "assets/icon.png",
   "requirements": {
     "paseo": ">=0.17.0"

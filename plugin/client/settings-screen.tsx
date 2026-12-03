@@ -15,7 +15,7 @@ import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
 import { useCatalogDetails } from './catalog-details.ts';
 import { ModelSettings } from './models.tsx';
 import { ReleaseNotes } from './release-notes.tsx';
-import { DatabaseSettings, HostSettings, StoragePreferences } from './settings-controls.tsx';
+import { DatabaseSettings, HostSettings, RemoteCenterSettings, StoragePreferences } from './settings-controls.tsx';
 import { SettingsBadge, SettingsLook, SettingsRow, SettingsSection, settingsLook, useSettingsLook, type SettingsTone } from './settings-look.tsx';
 import { SourceSettings } from './source-settings.tsx';
 
@@ -44,8 +44,8 @@ export const SETTINGS_TABS = [
   {
     name: 'System',
     icon: 'HardDrive',
-    heading: 'Database & Storage',
-    hint: 'Check local center database health and control how much tool detail history is retained.',
+    heading: 'Center, Database & Storage',
+    hint: 'Pair secondary hosts with a primary center, check database health, and control how much tool detail history is retained.',
   },
   {
     name: 'Version',
@@ -96,7 +96,7 @@ export const CORE_FEATURES = [
     where: 'Home bar or Command Center',
     tab: 'Models' as SettingsTab,
     tabCta: 'Steward model',
-    summary: 'Walk through Focus projects weekly to audit model changes, undo, or reprioritize — and Ask Steward cross-project questions backed by clickable source links.',
+    summary: 'Walk through Focus projects weekly to audit model changes, undo, or reprioritize — and Ask Steward cross-project questions backed by clickable citations, with user-confirmed Paseo agent actions.',
   },
 ] as const;
 
@@ -134,7 +134,7 @@ export function formatOverviewBody(raw: string): string {
 const overviewBody = formatOverviewBody(overview);
 
 export function deriveSettingsStatus(input: {
-  center?: { running: boolean; reason: string };
+  center?: { running: boolean; reason: string; mode?: 'local' | 'remote'; remoteUrl?: string; remoteConnected?: boolean };
   selectedHostsCount?: number;
   machines?: ReadonlyArray<{ state: string }>;
   stoppedMaps?: number;
@@ -142,6 +142,13 @@ export function deriveSettingsStatus(input: {
   const tabAlerts: Partial<Record<SettingsTab, SettingsTone>> = {};
   if ((input.stoppedMaps ?? 0) > 0) tabAlerts.Projects = 'warning';
 
+  if (input.center?.mode === 'remote') {
+    if (input.center.remoteConnected) {
+      return { pill: { label: 'Remote center · online', tone: 'success' }, tabAlerts };
+    }
+    tabAlerts.System = 'warning';
+    return { pill: { label: 'Remote center · offline', tone: 'warning' }, tabAlerts };
+  }
   if (input.center && !input.center.running) {
     tabAlerts.System = 'warning';
     return { pill: { label: 'Center offline', tone: 'warning' }, tabAlerts };
@@ -364,7 +371,7 @@ function ReviewStewardPreview({ colors, compact }: { colors: Colors; compact: bo
     <View style={{ flex: 1, minWidth: 0, padding: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, gap: 5 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
         <Text style={{ ...font(-3), fontWeight: '600', color: colors.foreground }}>Ask Steward</Text>
-        <MiniTag label="Read-only" colors={colors} />
+        <MiniTag label="Cited" colors={colors} />
       </View>
       <Text numberOfLines={1} style={{ ...font(-3), color: colors.foregroundMuted }}>“What’s blocking Checkout API?”</Text>
       <Text numberOfLines={2} style={{ ...font(-3), color: colors.foreground }}>Token rate-limit check is awaiting review.</Text>
@@ -561,6 +568,8 @@ const SettingsTabsSection = memo(function SettingsTabsSection({
   requestedTab,
   tabAlerts,
   selectTabRef,
+  isRemoteMode,
+  remoteUrl,
 }: {
   surfaceProps: PluginSurfaceProps & { params?: Record<string, string>; embedded?: boolean };
   colors: Colors;
@@ -569,6 +578,8 @@ const SettingsTabsSection = memo(function SettingsTabsSection({
   requestedTab?: string;
   tabAlerts: Partial<Record<SettingsTab, SettingsTone>>;
   selectTabRef: MutableRefObject<(tab: SettingsTab) => void>;
+  isRemoteMode: boolean;
+  remoteUrl: string;
 }) {
   const { font } = useSettingsLook();
   const [tab, select] = useState<SettingsTab>(() => resolveSettingsTab(requestedTab));
@@ -618,10 +629,39 @@ const SettingsTabsSection = memo(function SettingsTabsSection({
     </View>
 
     <View style={{ minHeight: compact ? undefined : SECTION_MIN_HEIGHTS.tabPanelDesktop }}>
-      {tab === 'Sources' && <Columns wide={wide} left={<HostSettings {...surfaceProps} />} right={<SourceSettings hostId={surfaceProps.host.id} />} />}
+      {tab === 'Sources' && <Columns wide={wide}
+        left={isRemoteMode
+          ? <SettingsSection title="Collection hosts" trailing={<SettingsBadge dot tone="accent" label="Remote client" />}>
+            <SettingsRow
+              label="Collection runs on the primary center"
+              hint={remoteUrl
+                ? `This host connects to ${remoteUrl} as a lightweight client — no duplicate collectors run here. Manage collection hosts on the primary center, or switch back in System.`
+                : 'This host runs in Remote Center mode. Manage collection hosts on the primary center, or switch back in System.'}
+            />
+          </SettingsSection>
+          : <HostSettings {...surfaceProps} />}
+        right={<SourceSettings hostId={surfaceProps.host.id} />} />}
       {tab === 'Projects' && <Columns wide={wide} left={<AreaSettings hostId={surfaceProps.host.id} />} right={<SessionMapSettings hostId={surfaceProps.host.id} />} />}
-      {tab === 'Models' && <ModelSettings wide={wide} />}
-      {tab === 'System' && <Columns wide={wide} left={<DatabaseSettings />} right={<StoragePreferences />} />}
+      {tab === 'Models' && (isRemoteMode
+        ? <SettingsSection title="Providers & Models" trailing={<SettingsBadge dot tone="accent" label="Remote client" />}>
+          <SettingsRow
+            label="Managed on the primary center"
+            hint={remoteUrl
+              ? `Analysis providers, API keys, and Steward models are configured on ${remoteUrl}. This host forwards live Session Maps and boards without duplicate model runs.`
+              : 'Analysis providers and models are configured on the primary center host.'}
+          />
+        </SettingsSection>
+        : <ModelSettings wide={wide} />)}
+      {tab === 'System' && <Columns wide={wide}
+        left={<View style={{ gap: 16 }}><RemoteCenterSettings /><DatabaseSettings /></View>}
+        right={isRemoteMode
+          ? <SettingsSection title="Tool detail storage">
+            <SettingsRow
+              label="Managed on primary center"
+              hint={remoteUrl ? `Tool detail retention is configured on ${remoteUrl}.` : 'Tool detail retention is configured on the primary center host.'}
+            />
+          </SettingsSection>
+          : <StoragePreferences />} />}
       {tab === 'Version' && <ReleaseNotes colors={colors} />}
     </View>
   </View>;
@@ -693,10 +733,14 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
     }
   }, [props.embedded, compact]);
 
+  const isRemoteMode = centerQuery.data?.mode === 'remote';
+  const remoteUrl = centerQuery.data?.remoteUrl ?? '';
+
   const content = <SettingsLook.Provider value={look}>
     <SettingsIntro colors={colors} compact={compact} wide={showcaseWide} stackedPreview={stackedPreview} statusPill={statusPill} onSelectTab={handleSelectTab} />
     <SettingsTabsSection surfaceProps={props} colors={colors} compact={compact} wide={wide}
-      requestedTab={props.params?.tab} tabAlerts={tabAlerts} selectTabRef={selectTabRef} />
+      requestedTab={props.params?.tab} tabAlerts={tabAlerts} selectTabRef={selectTabRef}
+      isRemoteMode={isRemoteMode} remoteUrl={remoteUrl} />
     <SettingsFooter colors={colors} host={props.host} embedded={!!props.embedded} />
   </SettingsLook.Provider>;
 

@@ -1,17 +1,32 @@
-# task-manager
+# Session Weaver
 
-从侧栏 **Task Manager** 打开项目列表。点 **Ask Steward** 可以用英文询问项目进度、阅读回答和继续追问。宽屏上对话与工作区并排，窄屏上用 **Back** 回到之前的项目或看板。右上角齿轮进入设置，**Sources** 管理来源和同步，**Models** 打开运行模型的 provider 并为摘要、整理和复核各选一个模型：Paseo 用当前主机的 Claude provider 起后台 agent；Anthropic 可用本机 Claude Code 登录、setup-token 或 API key；OpenAI、Gemini、OpenRouter 和自定义 OpenAI 兼容端点各用自己的 API key，打开且凭据齐全的 provider 会自动加载模型列表，**System** 管理数据库和存储，**Version** 在原页显示更新记录。所有标签下方共用 Overview，完整介绍默认展开；插件页的 **Details** 卡片同时列出包版本、源码修订、manifest ID、Paseo 和 Node.js 版本要求以及当前主机。点 **Check for updates** 可检查公开发布的版本。
+从侧栏打开 **Session Weaver**，将多台 Paseo 主机上的 Agent 会话自动编织为结构化的项目工作区。
 
-插件在自己的进程里运行中心、网页和 MCP，采集选中主机的会话。关闭 app 后，采集器仍在后台运行。
+- **Home 与 Areas**：将进行中的项目整理为 **Focus**（P0/P1）和 **Later**（P2/P3 与暂缓项目），支持按自定义 **Areas** 与项目模板筛选，一屏展示健康度、当前进度、一句话现状、下一步行动以及实时 Paseo 会话状态标记。
+- **模块化项目页**：按项目模板（**Build**、**Research**、**Decision**、**Pipeline**、**Operations**、**Recurring**）呈现结构化看板——包含状态、关联会话、Now / Next、专属进展模块（路径、假设与实验、方案对比、漏斗、就绪度或节奏）、关键决策、目标与变更历史——由会话自动更新，支持可点击证据引用、字段锁定与一键撤销。
+- **Session Map 与记录查看器**：在每个 Agent 输入框上方添加 **Map** 按钮，在对话旁打开一个自动跟随当前标签页的 Explorer **Session Map**——顶部呈现 Overview 摘要，下方按章节与时间衰减展示 LLM 提炼的回合标题与要点锚点，点击即可直达对应对话位置。
+- **Weekly Review 与 Ask Steward**：每周引导你复盘 Focus 项目、审计模型改动、撤销或调整优先级；并内置 **Ask Steward** 跨项目顾问，回答附带可点击来源引用，可在查看 Paseo 主机与 Agent 状态后，在**每次操作均经你明确确认**的前提下，向已有 Agent 排队发送消息或创建默认模式的新 Agent。
 
-插件读取本机和本机 daemon 已登记的一跳主机，将会话元数据、对话文本和有长度限制的工具详情直接写入本机中心。中心可能按自己的设置使用模型服务生成摘要。连接恢复后，每个来源从中心确认的位置接着同步。
+Session Weaver 还会在每个工作区内提供 **Project Brief** 面板，展示关联到当前目录的进行中项目。
 
-## 使用条件
+## 配置与设置项
 
-需要 Paseo 0.17 以上和 Node 26 以上，从准备好依赖的本地检出按路径安装。每个 daemon 有自己的私有配置、令牌与数据库身份记录，首次生成的配置仅监听本机。详见[安装说明](README.md)。
+需要 Paseo 0.17 及以上版本与 Node.js 26 及以上版本。从插件页或 Home 顶部栏打开 **Settings** 即可配置五个标签页：
 
-## 采集设置
+- **Sources**：选择要采集的本机或已配对 Paseo 主机，按需导入已关闭/已归档会话的历史对话，并查看实时同步状态、摘要覆盖率与手动同步操作。
+- **Projects**：管理 Home 页筛选用的 **Areas**，将历史会话加入 **Session Map** 生成队列，并在队列面板中重试中止的 Map。
+- **Models**：启用分析 provider（**Paseo**、**Anthropic**、**OpenAI**、**Gemini**、**OpenRouter** 或任意 OpenAI 兼容的 **Custom endpoint**），加载可搜索模型列表、使用合成工具调用测试连通性，并为各分析角色与 **Steward** 分别指定模型。
+- **System**：在 **Local primary（本地主中心）** 与 **Remote center（远程中心轻量模式）** 之间切换——让辅助主机通过带 Bearer Token 认证的 HTTP/SSE 直连主中心，无需启动重复的本地数据库、采集器或消耗重复模型 Token；同时提供数据库健康检查、恢复操作与工具详情存储上限控制。
+- **Version**：离线查看当前已安装版本的更新记录，并检查 GitHub 上是否有新版本发布。
 
-可以逐台勾选或全选主机。默认只采已关闭和已归档会话的元数据；打开历史读取后，可以在设置页查看进度。读取可能加载 provider 运行时，归档标记会保留。
+在插件页中，Paseo 的 **Details** 卡片会展示包版本、源码修订、manifest ID、Paseo 与 Node.js 版本要求以及当前连接主机。在 **Local primary** 模式下，插件会在独立进程中运行中心、网页界面与 MCP 端点，即使关闭应用也会继续在后台采集。详见[安装与使用说明](README.md)。
 
-插件以 daemon 账户的权限访问文件系统和网络，读取配置、保存待确认批次和本地状态、查询仓库状态并向中心上报。未提交变更只上报文件数。用于精确计数的可选接口不可用时，对话采集仍可继续。插件不给 agent 发送提示词。
+## 数据访问与权限边界
+
+在 **Local primary** 模式下，采集器读取本机 daemon 及该 daemon 已配对主机上的会话，将会话元数据、对话文本与有上限限制的工具详情写入本地中心。首次生成的配置默认仅监听 `127.0.0.1`，除非你在 **System** 中主动开启 **Accept remote hosts** 允许局域网/私网配对主机接入；中心所有 HTTP 读写接口均要求管理员认证（浏览器会话 Cookie 或中心生成的 Bearer `userToken`）。每个采集来源都会从中心最后确认的位置断点续传，并由你配置的模型 provider 提炼为 Session Map 与模块化项目更新。
+
+在 **Remote center** 模式下，当前主机不会启动本地 SQLite 数据库、采集器或模型分析任务；插件仅通过以 `0600` 权限保存的主中心 Bearer Token，将看板、Session Map 请求与 SSE 实时事件透明转发至已配置的主中心。
+
+默认情况下，已关闭与已归档会话仅同步元数据。你可在 **Sources** 中按需开启历史对话导入并观察进度；Paseo 读取已保存会话时不会发送提示词或产生模型费用，且归档会话会保留原有归档标记。
+
+本受信任插件使用 daemon 账户的文件系统与网络权限读取配置、写入本地锁/缓存与待确认批次、读取仓库状态（仅上报变更文件数量），并与本地或已配置的远程中心通信。后台采集全程被动运行，不会主动给 Agent 发送提示词。**Ask Steward** 仅在你主动调用时运行：其项目看板与主机/Agent 列表查询均为只读，Shell 与文件编辑类工具全部禁用，且任何向 Agent 排队发送消息或创建默认模式 Paseo Agent 的操作都会在执行前弹出确认，必须经用户逐次批准。

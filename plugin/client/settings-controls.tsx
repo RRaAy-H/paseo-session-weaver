@@ -1,12 +1,13 @@
-import { View } from 'react-native';
+import { Text, View } from 'react-native';
 import { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import type { PluginTheme, RpcOutput } from '@getpaseo/plugin';
 import { useHosts, usePaseo, useSettings, useRpc, type PluginSurfaceProps } from '@getpaseo/plugin/client';
-import { SettingsAction, SettingsBadge, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch } from './settings-look.tsx';
+import { SettingsAction, SettingsBadge, SettingsButton, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch, useSettingsLook } from './settings-look.tsx';
 import type { HostDirectory } from '@getpaseo/client';
 
 import { localTime } from '../../src/shared/board-time.ts';
-import { centerStatus, importProgress, settings } from '../shared/settings.ts';
+import { centerStatus, importProgress, remoteCenterConfig, settings } from '../shared/settings.ts';
 import { registerHost } from './register-host.ts';
 import { StorageSettings } from './storage.tsx';
 
@@ -51,6 +52,249 @@ function HistoryProgress({ selected, theme }: { selected: string[]; theme: Plugi
   </SettingsRow>;
 }
 
+function isLoopbackListen(listen: string | null | undefined): boolean {
+  if (!listen) return false;
+  return listen === '127.0.0.1' || listen === '::1' || listen === 'localhost';
+}
+
+export function RemoteCenterSettings() {
+  const { colors, font } = useSettingsLook();
+  const remoteRpc = useRpc(remoteCenterConfig);
+  const queryClient = useQueryClient();
+  const [state, setState] = useState<RpcOutput<typeof remoteCenterConfig>>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [revealedToken, setRevealedToken] = useState<string | null>(null);
+  const [showForm, setShowForm] = useState(false);
+  const [formRevision, bumpForm] = useState(0);
+  const [draftUrl, setDraftUrl] = useState('');
+  const [draftToken, setDraftToken] = useState('');
+  const [confirmLocal, setConfirmLocal] = useState(false);
+
+  const invalidateAll = () => {
+    void queryClient.invalidateQueries({ queryKey: ['task-manager-center-status'] });
+    void queryClient.invalidateQueries({ queryKey: ['task-board'] });
+    void queryClient.invalidateQueries({ queryKey: ['task-base'] });
+    void queryClient.invalidateQueries({ queryKey: ['task-manager-areas'] });
+    void queryClient.invalidateQueries({ queryKey: ['task-manager-map-queue'] });
+  };
+
+  useEffect(() => {
+    let active = true;
+    void remoteRpc({ action: 'get' }).then(value => {
+      if (!active) return;
+      setState(value);
+      setDraftUrl(value.remoteUrl);
+    }).catch(() => {
+      if (active) setError('Could not load center connection settings.');
+    });
+    return () => { active = false; };
+  }, [remoteRpc]);
+
+  function toggleForm() {
+    setError('');
+    setNotice('');
+    setConfirmLocal(false);
+    if (!showForm) {
+      setDraftUrl(state?.remoteUrl ?? '');
+      setDraftToken('');
+      bumpForm(value => value + 1);
+    }
+    setShowForm(open => !open);
+  }
+
+  async function toggleNetwork(allowNetwork: boolean) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const next = await remoteRpc({ action: 'set_network', allowNetwork });
+      setState(next);
+      setNotice(allowNetwork
+        ? `Primary center is now reachable on 0.0.0.0:${next.localPort ?? 7718}.`
+        : `Primary center is now restricted to 127.0.0.1:${next.localPort ?? 7718}.`);
+      invalidateAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update network listening.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleRevealToken() {
+    if (revealedToken) {
+      setRevealedToken(null);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const next = await remoteRpc({ action: 'reveal_local_token' });
+      setState(next);
+      setRevealedToken(next.localToken ?? null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load bearer token.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function testConnection(useDraft: boolean) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const next = await remoteRpc({
+        action: 'test',
+        ...(useDraft ? { url: draftUrl, token: draftToken || undefined } : {}),
+      });
+      setState(next);
+      if (next.remoteConnected) {
+        setNotice(`Connected to primary center (${next.remoteServerId ?? 'verified'}).`);
+      } else {
+        setError(next.remoteError || 'Could not reach remote center.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Connection test failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveRemote() {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const next = await remoteRpc({ action: 'save', url: draftUrl, token: draftToken || undefined });
+      setState(next);
+      setShowForm(false);
+      setDraftToken('');
+      setRevealedToken(null);
+      setNotice(`Switched to remote center at ${next.remoteUrl}. Local database and collectors stopped.`);
+      invalidateAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not switch to remote center.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function switchBackToLocal() {
+    if (!confirmLocal) {
+      setConfirmLocal(true);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice('');
+    setConfirmLocal(false);
+    try {
+      const next = await remoteRpc({ action: 'clear' });
+      setState(next);
+      setShowForm(false);
+      setNotice('Switched back to local center.');
+      invalidateAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not switch back to local center.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const isRemote = state?.mode === 'remote';
+  const networkEnabled = Boolean(state?.localListen && !isLoopbackListen(state.localListen));
+  const badge = !state
+    ? <SettingsBadge dot tone="muted" label="Checking" />
+    : isRemote
+      ? (state.remoteConnected
+        ? <SettingsBadge dot tone="success" label="Remote online" />
+        : <SettingsBadge dot tone="warning" label="Remote offline" />)
+      : <SettingsBadge dot tone="accent" label="Local primary" />;
+
+  return <SettingsSection
+    title="Center mode & remote pairing"
+    description="Run one primary center on your always-on host, and point secondary hosts here to get native Session Maps and Project Briefs without a duplicate database."
+    trailing={badge}>
+    {!state ? <SettingsRow label="Checking center mode…" error={error || undefined} /> : isRemote ? <>
+      <SettingsRow
+        label={state.remoteConnected ? `Connected to ${state.remoteServerId || 'primary center'}` : 'Remote center unreachable'}
+        hint={`${state.remoteUrl}${state.remoteTokenLast4 ? ` · token ••••${state.remoteTokenLast4}` : ''}`}
+        error={error || state.remoteError || undefined}
+      />
+      {!!notice && <SettingsRow label={notice} />}
+      <SettingsAction label="Verify primary center" hint="Test authenticated RPC reachability."
+        actionLabel={busy ? 'Testing…' : 'Test connection'} disabled={busy} onPress={() => void testConnection(false)} />
+      <SettingsAction label="Remote connection" hint="Update the primary center URL or bearer token."
+        actionLabel={showForm ? 'Close' : 'Edit'} disabled={busy} onPress={toggleForm} />
+      {showForm && <View key={formRevision}>
+        <SettingsInput label="Primary center URL" hint="Example: http://mac-mini:7718 or http://100.x.y.z:7718"
+          initialValue={draftUrl} onChangeText={setDraftUrl} disabled={busy} />
+        <SettingsInput label="Primary center token"
+          hint={state.remoteTokenLast4 ? `Leave blank to keep the saved token (••••${state.remoteTokenLast4}).` : 'Paste the bearer token from the primary host.'}
+          initialValue="" secureTextEntry onChangeText={setDraftToken} disabled={busy} />
+        <SettingsRow label="Save remote connection">
+          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+            <SettingsButton label="Test" disabled={busy || !draftUrl.trim()} onPress={() => void testConnection(true)} />
+            <SettingsButton label="Save" variant="accent" disabled={busy || !draftUrl.trim()} onPress={() => void saveRemote()} />
+          </View>
+        </SettingsRow>
+      </View>}
+      <SettingsAction
+        label={confirmLocal ? 'Start this host’s own local database and collectors?' : 'Return to local center'}
+        hint="Stops remote forwarding and resumes running Session Weaver locally on this host."
+        actionLabel={confirmLocal ? 'Confirm switch' : 'Use local center'}
+        disabled={busy}
+        onPress={() => void switchBackToLocal()}
+      />
+    </> : <>
+      <SettingsRow
+        label="Local center (primary host)"
+        hint={state.localPort ? `Listening on ${state.localListen ?? '0.0.0.0'}:${state.localPort}` : 'Starting local center…'}
+        error={error || undefined}
+      />
+      {!!notice && <SettingsRow label={notice} />}
+      <SettingsSwitch
+        label="Accept remote hosts"
+        hint="Bind on 0.0.0.0 so paired machines can connect with the bearer token below. Keep off for loopback-only access."
+        disabled={busy || !state.localPort}
+        value={networkEnabled}
+        onValueChange={value => void toggleNetwork(value)}
+      />
+      <SettingsAction
+        label="Primary center token"
+        hint={state.localTokenLast4 ? `Bearer token ending in ••••${state.localTokenLast4}. Paste this on secondary hosts.` : 'Generated when the local center starts.'}
+        actionLabel={revealedToken ? 'Hide token' : 'Reveal token'}
+        disabled={busy || !state.localTokenLast4}
+        onPress={() => void toggleRevealToken()}
+      />
+      {revealedToken && <SettingsRow label="Bearer token (select to copy)" hint="Keep private; grants read and RPC access to this center.">
+        <Text selectable style={{ ...font(-1), color: colors.foreground, maxWidth: '100%' }}>{revealedToken}</Text>
+      </SettingsRow>}
+      <SettingsAction
+        label="Connect to a remote center instead"
+        hint="Turn this host into a lightweight client backed by another Session Weaver host."
+        actionLabel={showForm ? 'Cancel' : 'Configure'}
+        disabled={busy}
+        onPress={toggleForm}
+      />
+      {showForm && <View key={formRevision}>
+        <SettingsInput label="Primary center URL" hint="Example: http://mac-mini:7718 or http://100.x.y.z:7718"
+          initialValue={draftUrl} onChangeText={setDraftUrl} disabled={busy} />
+        <SettingsInput label="Primary center token" hint="Reveal the bearer token on the primary host under Settings → System."
+          initialValue="" secureTextEntry onChangeText={setDraftToken} disabled={busy} />
+        <SettingsRow label="Switch to remote center">
+          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+            <SettingsButton label="Test" disabled={busy || !draftUrl.trim() || !draftToken.trim()} onPress={() => void testConnection(true)} />
+            <SettingsButton label="Use remote center" variant="accent" disabled={busy || !draftUrl.trim() || !draftToken.trim()} onPress={() => void saveRemote()} />
+          </View>
+        </SettingsRow>
+      </View>}
+    </>}
+  </SettingsSection>;
+}
+
 export function DatabaseSettings() {
   const status = useRpc(centerStatus);
   const [state, setState] = useState<RpcOutput<typeof centerStatus>>();
@@ -68,6 +312,19 @@ export function DatabaseSettings() {
     confirm(false);
     try { setState(await status({ action })); setError(''); }
     catch { setError('Operation failed. Try again.'); }
+  }
+  if (state?.mode === 'remote') {
+    const badge = state.remoteConnected
+      ? <SettingsBadge dot tone="success" label="Remote" />
+      : <SettingsBadge dot tone="warning" label="Offline" />;
+    return <SettingsSection title="Database" trailing={badge}>
+      <SettingsRow
+        label="Managed on primary center"
+        hint={state.remoteUrl ? `No local SQLite database runs on this host. Reads and writes forward to ${state.remoteUrl}.` : 'No local SQLite database runs on this host.'}
+        error={error || state.reason || undefined}
+      />
+      {!state.remoteConnected && <SettingsAction label="Check primary center connection" actionLabel="Retry" onPress={() => void recover('retry')} />}
+    </SettingsSection>;
   }
   const badge = state?.running
     ? <SettingsBadge dot tone="success" label="Online" />

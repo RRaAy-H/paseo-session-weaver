@@ -20,7 +20,7 @@ type SettingsScreenExports = {
   resolveSettingsTab(requested?: string): SettingsTabName;
   formatOverviewBody(raw: string): string;
   deriveSettingsStatus(input: {
-    center?: { running: boolean; reason: string };
+    center?: { running: boolean; reason: string; mode?: 'local' | 'remote'; remoteUrl?: string; remoteConnected?: boolean };
     selectedHostsCount?: number;
     machines?: ReadonlyArray<{ state: string }>;
     stoppedMaps?: number;
@@ -97,11 +97,23 @@ describe('settings screen metadata & helpers', () => {
 
     expect(deriveSettingsStatus({ center: { running: true, reason: '' }, selectedHostsCount: 1 }))
       .toEqual({ pill: { label: 'Center online', tone: 'success' }, tabAlerts: {} });
+
+    expect(deriveSettingsStatus({
+      center: { running: true, reason: '', mode: 'remote', remoteUrl: 'http://mac-mini:7718', remoteConnected: true },
+      selectedHostsCount: 0,
+      stoppedMaps: 0,
+    })).toEqual({ pill: { label: 'Remote center · online', tone: 'success' }, tabAlerts: {} });
+
+    expect(deriveSettingsStatus({
+      center: { running: false, reason: 'ECONNREFUSED', mode: 'remote', remoteUrl: 'http://mac-mini:7718', remoteConnected: false },
+      selectedHostsCount: 0,
+      stoppedMaps: 2,
+    })).toEqual({ pill: { label: 'Remote center · offline', tone: 'warning' }, tabAlerts: { System: 'warning', Projects: 'warning' } });
   });
 });
 
-describe('OVERVIEW.md, manifest, and React Native compatibility', () => {
-  it('documents current core capabilities and all five tabs without retired board copy', () => {
+describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibility', () => {
+  it('documents current core capabilities, Steward confirmations, Remote Center mode, and all five tabs without retired copy', () => {
     const overview = readPluginFile('OVERVIEW.md');
     for (const phrase of [
       'Home & Areas',
@@ -117,6 +129,9 @@ describe('OVERVIEW.md, manifest, and React Native compatibility', () => {
       'Session Map',
       'Weekly Review',
       'Ask Steward',
+      'Remote center',
+      'explicit confirmation',
+      'administrator authentication',
       '**Sources**',
       '**Projects**',
       '**Models**',
@@ -125,12 +140,43 @@ describe('OVERVIEW.md, manifest, and React Native compatibility', () => {
     ]) {
       expect(overview).toContain(phrase);
     }
-    for (const retired of ['Inbox', 'snooze', 'Needs attention, In progress', 'assets/project-board.png', 'all four tabs']) {
+    for (const retired of [
+      'Inbox',
+      'snooze',
+      'Needs attention, In progress',
+      'assets/project-board.png',
+      'all four tabs',
+      'read-only advisor',
+      'runs read-only Q&A',
+      'paseo plugin add',
+      'npm install',
+      'npm i ',
+    ]) {
       expect(overview).not.toContain(retired);
+    }
+
+    const overviewZh = readPluginFile('OVERVIEW.zh-CN.md');
+    for (const phrase of [
+      '# Session Weaver',
+      'Session Map',
+      'Weekly Review',
+      'Ask Steward',
+      'Remote center',
+      '**Sources**',
+      '**Projects**',
+      '**Models**',
+      '**System**',
+      '**Version**',
+      '确认',
+    ]) {
+      expect(overviewZh).toContain(phrase);
+    }
+    for (const stale of ['task-manager', 'Task Manager', 'paseo plugin add', 'npm install', 'npm i ']) {
+      expect(overviewZh).not.toContain(stale);
     }
   });
 
-  it('keeps manifest metadata, icon, and gallery media intact while reflecting current capabilities', () => {
+  it('keeps manifest metadata, zh-CN translations, icon, and gallery media intact while reflecting current capabilities', () => {
     const manifest = JSON.parse(readPluginFile('paseo-plugin.json')) as {
       id: string;
       name: string;
@@ -138,9 +184,12 @@ describe('OVERVIEW.md, manifest, and React Native compatibility', () => {
       media: string[];
       requirements: { paseo: string };
       description: string;
+      translations?: Record<string, { name?: string; description?: string }>;
     };
     expect(manifest.id).toBe('task-manager');
     expect(manifest.name).toBe('Session Weaver');
+    expect(manifest.translations?.['zh-CN']?.name).toBe('Session Weaver');
+    expect(manifest.translations?.['zh-CN']?.description).toContain('Session Map');
     expect(manifest.icon).toBe('assets/icon.png');
     expect(existsSync(resolve(PLUGIN_DIR, manifest.icon))).toBe(true);
     expect(manifest.media[0]).toBe('assets/session-map.png');

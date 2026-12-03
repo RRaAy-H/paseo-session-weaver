@@ -229,7 +229,11 @@ async function serverStatus(extra: Record<string, unknown>): Promise<{ code: num
   });
   let status: unknown;
   try {
-    status = await (await fetch(`http://127.0.0.1:${await bound}/status`)).json();
+    status = await (
+      await fetch(`http://127.0.0.1:${await bound}/status`, {
+        headers: { Authorization: 'Bearer user-token-0123456789' },
+      })
+    ).json();
   } finally {
     abort.abort();
   }
@@ -251,7 +255,14 @@ test('server serves the api on the listening port until it is aborted', async ()
   });
   const port = await bound;
   try {
-    expect(await (await fetch(`http://127.0.0.1:${port}/sessions`)).json()).toEqual([]);
+    expect((await fetch(`http://127.0.0.1:${port}/sessions`)).status).toBe(401);
+    expect(
+      await (
+        await fetch(`http://127.0.0.1:${port}/sessions`, {
+          headers: { Authorization: 'Bearer user-token-0123456789' },
+        })
+      ).json(),
+    ).toEqual([]);
     expect(out.join('')).toContain(`:${port}`);
   } finally {
     abort.abort();

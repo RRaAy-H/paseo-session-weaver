@@ -89,7 +89,8 @@ test('without a built web dir / is 503 with the build hint', async () => {
 });
 
 test('the JSON API is unaffected', async () => {
-  const res = await app().request('/projects');
+  expect((await app().request('/projects')).status).toBe(401);
+  const res = await app().request('/projects', { headers: { authorization: `Bearer ${config.userToken}` } });
   expect(res.status).toBe(200);
   expect(res.headers.get('content-type')).toMatch(/^application\/json/);
   expect(await res.json()).toEqual([]);

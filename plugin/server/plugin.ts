@@ -1,18 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createPaseoClient } from '@getpaseo/client';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
 
+import pkg from '../package.json' with { type: 'json' };
 import { startCenter, type RunningCenter } from '../../src/server/center.ts';
 import type { PaseoSource } from '../../src/server/ingest-repo.ts';
 import { ToolStorage } from '../../src/server/tool-storage.ts';
 import { askSteward, modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
 import { listCatalog, manageModels, probeModel, type Probe } from './models.ts';
 import { modelRef, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
-import { catalogOverview, centerStatus, importProgress, storageState, settings, type Preferences } from '../shared/settings.ts';
+import { catalogOverview, centerStatus, importProgress, remoteCenterConfig, storageState, settings, type Preferences } from '../shared/settings.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
 import { hasPendingTurnHeaders } from '../../src/understand/turn-headers.ts';
 import { registerBase } from './base.ts';
@@ -23,7 +24,7 @@ import { HistoryImport } from './collector/history-import.ts';
 import { PaseoCollector } from './collector/loop.ts';
 import { Outbox } from './collector/outbox.ts';
 import { agentReads, isLoaded } from './collector/sdk.ts';
-import { StateDir } from './collector/state-store.ts';
+import { StateDir, writeFileAtomic } from './collector/state-store.ts';
 import { pluginPaths } from './config.ts';
 import { DatabaseProblem, openPluginDatabase, pluginConfig } from './database.ts';
 import { inProcessClient } from './in-process.ts';
@@ -31,6 +32,10 @@ import { analysisAgents } from './analysis-agent.ts';
 import { createSteward, openSteward } from './steward.ts';
 import { latestRelease } from '../shared/releases.ts';
 import { readLatestRelease } from './releases.ts';
+import {
+  clearRemoteCenter, createPluginRpcBridge, normalizeRemoteUrl, pingRemoteCenter, readRemoteCenter,
+  tokenLast4, writeRemoteCenter, type RemoteCenterSettings,
+} from './remote-center.ts';
 import { openSource, optionalFileCounter } from './route.ts';
 import { selectSource } from './sources.ts';
 import { upstreamReader } from './upstream.ts';
@@ -116,13 +121,19 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   const startedAt = new Date();
   const centerReady = new Set<() => void>();
   const paseoHostSelection = () => ({ selected: [...registered].filter(selected), total: registered.size + unidentifiedHosts });
+  let remoteCenter: RemoteCenterSettings | null = readRemoteCenter(cfg.configPath);
+  let remoteConnected = false;
+  let remoteServerId: string | null = null;
+  let remoteError = '';
+  const bridge = createPluginRpcBridge(server, () => remoteCenter);
+
   let center: RunningCenter | undefined;
-  let config: ReturnType<typeof pluginConfig>;
+  let config: ReturnType<typeof pluginConfig> | undefined;
   let reason = '';
   let canStartFresh = false;
   let starting: Promise<void> | undefined;
   function boot(fresh = false) {
-    if (center || stopped) return;
+    if (center || stopped || remoteCenter) return;
     starting ??= (async () => {
       config = pluginConfig(cfg);
       center = await startCenter({
@@ -130,6 +141,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
         plugin: { paseoHostSelection }, paseoRunner: analysis.run, claudeModels,
         afterBatch: enforceLimit, toolUsage: () => storage?.status(),
         openDatabase: path => openPluginDatabase(cfg, path, fresh),
+        mountExtra: (app, requireUser) => bridge.mountHttp(app, requireUser, { serverId: cfg.daemonServerId, version: pkg.version }),
       });
       storage = new ToolStorage(center.db);
       for (const notify of centerReady) notify();
@@ -143,25 +155,59 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     }).finally(() => { starting = undefined; });
     return starting;
   }
-  void boot();
+  async function stopLocalServices() {
+    await Promise.all([...workers].map(([id, w]) => stop(id, w)));
+    await starting;
+    await storage?.stop();
+    storage = undefined;
+    if (center) {
+      const active = center;
+      center = undefined;
+      await active.stop();
+    }
+  }
+  async function checkRemote(target: RemoteCenterSettings | null = remoteCenter) {
+    if (!target) {
+      remoteConnected = false;
+      remoteServerId = null;
+      remoteError = '';
+      return;
+    }
+    const result = await pingRemoteCenter(target);
+    if (result.ok) {
+      remoteConnected = true;
+      remoteServerId = result.serverId;
+      remoteError = '';
+    } else {
+      remoteConnected = false;
+      remoteServerId = null;
+      remoteError = result.error;
+    }
+  }
+  if (remoteCenter) {
+    log(`using remote Session Weaver center at ${remoteCenter.url}`);
+    void checkRemote(remoteCenter);
+  } else {
+    void boot();
+  }
   const deps = defaultDeps();
   const writer = async () => {
     await starting;
-    if (!center || stopped) throw new Error(reason || 'The center is not ready yet.');
+    if (!center || !config || stopped) throw new Error(reason || 'The center is not ready yet.');
     return { ...center, deps, sources: { config: { ...config, paseoHostSelection }, startedAt } };
   };
-  registerBoardWrites(server, writer);
+  registerBoardWrites(bridge.server, writer);
   const reads = {
     center: async () => {
       await starting;
-      return center ? { db: center.db, feed: center.feed, sources: { config: { ...config, paseoHostSelection }, startedAt, upstream, toolUsage: () => storage?.status() } }
+      return center && config ? { db: center.db, feed: center.feed, sources: { config: { ...config, paseoHostSelection }, startedAt, upstream, toolUsage: () => storage?.status() } }
         : { reason: reason || 'The center is not ready yet.' };
     },
     now: () => new Date(),
     whenReady: (listen: () => void) => { centerReady.add(listen); return () => { centerReady.delete(listen); }; },
   };
-  registerBoard(server, reads);
-  registerBase(server, {
+  registerBoard(bridge.server, reads);
+  registerBase(bridge.server, {
     ...reads,
     writer,
     onSessionMapViewed: (sessionKey) => {
@@ -185,31 +231,145 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   });
   const removeStewardHook = server.addHook('agent.open.before', async ({ request }) => analysis.open(request) ?? openSteward(request, async () => {
     await starting;
-    if (!center || stopped) throw new Error(reason || 'The center is not ready yet.');
+    if (!center || !config || stopped) throw new Error(reason || (remoteCenter ? 'Ask Steward runs on the primary center host.' : 'The center is not ready yet.'));
     return { db: center.db, deps, sources: { config: { ...config, paseoHostSelection }, startedAt, upstream, toolUsage: () => storage?.status() } };
   }));
   server.handle(askSteward, async input => {
+    if (remoteCenter) throw new Error('Ask Steward runs on the primary center host. Open it on your primary center host.');
     await starting;
     if (!center || stopped) throw new Error(reason || 'The center is not ready yet.');
     await local.connect();
     return createSteward(options => local.agents.create(options), cfg.stateRoot, cfg.daemonServerId, center.settings.stewardModel(), input);
   });
   server.handle(modelSettings, input => {
+    if (remoteCenter) throw new Error('Models are managed on the primary center host.');
     if (!center) throw new Error('The center is not ready yet.');
     return manageModels(center, input);
   });
   server.handle(modelCatalog, input => {
+    if (remoteCenter) throw new Error('Models are managed on the primary center host.');
     if (!center) throw new Error('The center is not ready yet.');
     return listCatalog(center, input);
   });
   server.handle(storageState, async ({ previewLimit }) => {
-    if (!storage || !settingsReady) return null;
+    if (remoteCenter || !storage || !settingsReady) return null;
     const preview = previewLimit === undefined ? undefined : await storage.preview(previewLimit);
     return { ...storage.status(), preview };
   });
   server.handle(centerStatus, async ({ action }) => {
+    if (remoteCenter) {
+      if (action === 'retry') await checkRemote(remoteCenter);
+      return {
+        configPath: cfg.configPath,
+        running: remoteConnected,
+        reason: remoteConnected ? '' : (remoteError || `Connecting to ${remoteCenter.url}…`),
+        canStartFresh: false,
+        mode: 'remote' as const,
+        remoteUrl: remoteCenter.url,
+        remoteConnected,
+      };
+    }
     if (action === 'retry' || (action === 'fresh' && canStartFresh)) await boot(action === 'fresh');
-    return { configPath: cfg.configPath, running: Boolean(center), reason, canStartFresh };
+    return {
+      configPath: cfg.configPath,
+      running: Boolean(center),
+      reason,
+      canStartFresh,
+      mode: 'local' as const,
+      remoteUrl: '',
+      remoteConnected: false,
+    };
+  });
+
+  function remoteSnapshot(revealLocalToken = false) {
+    return {
+      mode: remoteCenter ? ('remote' as const) : ('local' as const),
+      remoteUrl: remoteCenter?.url ?? '',
+      hasRemoteToken: Boolean(remoteCenter?.token),
+      remoteTokenLast4: tokenLast4(remoteCenter?.token),
+      remoteConnected,
+      remoteServerId,
+      remoteError,
+      localListen: config ? (config.listen ?? '0.0.0.0') : null,
+      localPort: center?.port ?? config?.port ?? null,
+      localTokenLast4: tokenLast4(config?.userToken),
+      ...(revealLocalToken ? { localToken: config?.userToken ?? null } : {}),
+    };
+  }
+
+  server.handle(remoteCenterConfig, async ({ action, url, token, allowNetwork }) => {
+    if (action === 'get') {
+      if (remoteCenter) await checkRemote(remoteCenter);
+      else await starting;
+      return remoteSnapshot(false);
+    }
+    if (action === 'reveal_local_token') {
+      if (!remoteCenter) await starting;
+      return remoteSnapshot(true);
+    }
+    if (action === 'set_network') {
+      if (remoteCenter) throw new Error('Switch back to local center before changing network listening.');
+      await starting;
+      if (!existsSync(cfg.configPath)) pluginConfig(cfg);
+      const raw = JSON.parse(readFileSync(cfg.configPath, 'utf8')) as Record<string, unknown>;
+      raw.listen = allowNetwork ? '0.0.0.0' : '127.0.0.1';
+      writeFileAtomic(cfg.configPath, JSON.stringify(raw, null, 2) + '\n');
+      try { chmodSync(cfg.configPath, 0o600); } catch { /* ignore */ }
+      await stopLocalServices();
+      await boot();
+      refresh();
+      bridge.notifyModeChanged();
+      return remoteSnapshot(false);
+    }
+    if (action === 'test') {
+      const candidateUrl = normalizeRemoteUrl(url ?? remoteCenter?.url ?? '');
+      const candidateToken = (token?.trim() || remoteCenter?.token || '').trim();
+      if (!candidateToken) throw new Error('Enter the user token from the primary center.');
+      const res = await pingRemoteCenter({ url: candidateUrl, token: candidateToken });
+      if (remoteCenter && remoteCenter.url === candidateUrl) {
+        remoteConnected = res.ok;
+        remoteServerId = res.ok ? res.serverId : null;
+        remoteError = res.ok ? '' : res.error;
+      }
+      return {
+        ...remoteSnapshot(false),
+        remoteConnected: res.ok,
+        remoteServerId: res.ok ? res.serverId : null,
+        remoteError: res.ok ? '' : res.error,
+      };
+    }
+    if (action === 'save') {
+      const candidateUrl = normalizeRemoteUrl(url ?? remoteCenter?.url ?? '');
+      const candidateToken = (token?.trim() || remoteCenter?.token || '').trim();
+      if (!candidateToken) throw new Error('Enter the user token from the primary center.');
+      const res = await pingRemoteCenter({ url: candidateUrl, token: candidateToken });
+      if (!res.ok) {
+        remoteError = res.error;
+        throw new Error(res.error);
+      }
+      const saved = writeRemoteCenter(cfg.configPath, { url: candidateUrl, token: candidateToken });
+      remoteCenter = saved;
+      remoteConnected = true;
+      remoteServerId = res.serverId;
+      remoteError = '';
+      await stopLocalServices();
+      log(`switched to remote Session Weaver center at ${saved.url}`);
+      bridge.notifyModeChanged();
+      return remoteSnapshot(false);
+    }
+    if (action === 'clear') {
+      clearRemoteCenter(cfg.configPath);
+      remoteCenter = null;
+      remoteConnected = false;
+      remoteServerId = null;
+      remoteError = '';
+      await boot();
+      refresh();
+      log('switched back to local Session Weaver center');
+      bridge.notifyModeChanged();
+      return remoteSnapshot(false);
+    }
+    return remoteSnapshot(false);
   });
 
   async function start(source: PaseoSource, center: RunningCenter) {
@@ -275,9 +435,15 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   }));
 
   async function reconcile() {
+    if (remoteCenter) {
+      for (const [id, worker] of workers) await stop(id, worker);
+      await checkRemote(remoteCenter);
+      return;
+    }
     await starting;
     const running = center;
-    if (!running) return;
+    const activeConfig = config;
+    if (!running || !activeConfig) return;
     // Apply deselections even if directory lookup fails.
     for (const [id, worker] of workers) {
       if (!selected(id)) await stop(id, worker);
@@ -295,7 +461,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       if (existing || !selected(id)) return;
       const host = [hosts.self, ...hosts.hosts].find(h => h.serverId === id);
       if (!host) return;
-      const source = selectSource(running.db, id, host.label || id, Object.keys(config.paseoCollectors ?? {}));
+      const source = selectSource(running.db, id, host.label || id, Object.keys(activeConfig.paseoCollectors ?? {}));
       if (!online.has(id)) return;
       try { await start(source, running); } catch (err) { console.error(source.sourceId, String(err)); }
     }));

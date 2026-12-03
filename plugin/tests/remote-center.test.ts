@@ -1,0 +1,236 @@
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { defineRpc, defineSubscription } from '@getpaseo/plugin';
+import type { PluginServerContext, PluginSubscriptionContext } from '@getpaseo/plugin/server';
+import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+
+import { startCenter, type RunningCenter } from '../../src/server/center.ts';
+import type { ServerConfig } from '../../src/server/config.ts';
+import {
+  clearRemoteCenter,
+  createPluginRpcBridge,
+  normalizeRemoteUrl,
+  pingRemoteCenter,
+  readRemoteCenter,
+  remoteConfigPath,
+  tokenLast4,
+  writeRemoteCenter,
+  type RemoteCenterSettings,
+} from '../server/remote-center.ts';
+
+function fakeServer() {
+  const rpc = new Map<string, (input: unknown, context: unknown) => unknown>();
+  const sub = new Map<string, (input: unknown, context: PluginSubscriptionContext) => void | Promise<void>>();
+  const server: Pick<PluginServerContext, 'handle'> = {
+    handle(contract: { name: string; event?: unknown }, handler: (input: unknown, context: never) => unknown) {
+      if ('event' in contract) {
+        sub.set(contract.name, handler as (input: unknown, context: PluginSubscriptionContext) => void | Promise<void>);
+      } else {
+        rpc.set(contract.name, handler as (input: unknown, context: unknown) => unknown);
+      }
+    },
+  };
+  return { server, rpc, sub };
+}
+
+describe('remote-center config helpers', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('normalizes valid http(s) URLs and rejects invalid or credential-bearing URLs', () => {
+    expect(normalizeRemoteUrl(' http://mac-mini:7718/// ')).toBe('http://mac-mini:7718');
+    expect(normalizeRemoteUrl('https://center.example.com/base/')).toBe('https://center.example.com/base');
+    expect(() => normalizeRemoteUrl('')).toThrow(/Enter a remote center URL/);
+    expect(() => normalizeRemoteUrl('ftp://mac-mini:7718')).toThrow(/http:\/\/ or https:\/\//);
+    expect(() => normalizeRemoteUrl('http://user:pass@mac-mini:7718')).toThrow(/token field/);
+  });
+
+  it('persists remote-center.json with 0600 permissions beside configPath and clears cleanly', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sw-remote-'));
+    dirs.push(dir);
+    const configPath = join(dir, 'config.json');
+
+    expect(readRemoteCenter(configPath)).toBeNull();
+    const saved = writeRemoteCenter(configPath, { url: 'http://100.64.0.1:7718/', token: '  secret-token-abcd  ' });
+    expect(saved).toEqual({ url: 'http://100.64.0.1:7718', token: 'secret-token-abcd' });
+    expect(readRemoteCenter(configPath)).toEqual(saved);
+    expect(tokenLast4(saved.token)).toBe('abcd');
+    expect(tokenLast4('abc')).toBeNull();
+
+    if (process.platform !== 'win32') {
+      expect(statSync(remoteConfigPath(configPath)).mode & 0o777).toBe(0o600);
+    }
+
+    clearRemoteCenter(configPath);
+    expect(readRemoteCenter(configPath)).toBeNull();
+  });
+});
+
+describe('remote-center HTTP & SSE bridge end-to-end', () => {
+  const dirs: string[] = [];
+  const centers: RunningCenter[] = [];
+
+  afterEach(async () => {
+    for (const center of centers.splice(0)) await center.stop();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function bootPrimaryCenter(primaryBridge: ReturnType<typeof createPluginRpcBridge>, token = 'primary-user-token-1234') {
+    const dir = mkdtempSync(join(tmpdir(), 'sw-primary-'));
+    dirs.push(dir);
+    const config: ServerConfig & { dbPath: string } = {
+      port: 0,
+      listen: '127.0.0.1',
+      dbPath: ':memory:',
+      userToken: token,
+      mcpToken: 'primary-mcp-token',
+      collectors: {},
+    };
+    const center = await startCenter({
+      config,
+      configDir: dir,
+      webDir: join(dir, 'no-web'),
+      log: () => {},
+      mountExtra: (app, requireUser) => primaryBridge.mountHttp(app, requireUser, { serverId: 'srv_primary', version: '0.2.0' }),
+    });
+    centers.push(center);
+    return { center, url: `http://127.0.0.1:${center.port}`, token };
+  }
+
+  it('requires Bearer auth on /plugin-rpc/* and forwards RPCs, SSE events, and live mode switches', async () => {
+    const sessionMapRpc = defineRpc({
+      name: 'base.session-map',
+      input: z.object({ agentId: z.string(), serverId: z.string() }),
+      output: z.union([z.object({ value: z.object({ title: z.string() }) }), z.object({ reason: z.string() })]),
+    });
+    const writeRpc = defineRpc({
+      name: 'board.write-test',
+      input: z.object({ text: z.string() }),
+      output: z.object({ saved: z.string() }),
+    });
+    const changesSub = defineSubscription({
+      name: 'base.changes',
+      input: z.object({}),
+      event: z.union([z.literal('ready'), z.object({ kind: z.string() })]),
+    });
+
+    // Primary host (local mode)
+    const primaryHost = fakeServer();
+    const primaryBridge = createPluginRpcBridge(primaryHost.server, () => null);
+    const primaryListeners = new Set<(event: 'ready' | { kind: string }) => Promise<void>>();
+
+    primaryBridge.server.handle(sessionMapRpc, ({ agentId, serverId }) => ({
+      value: { title: `primary:${serverId}:${agentId}` },
+    }));
+    primaryBridge.server.handle(writeRpc, ({ text }) => ({ saved: `primary:${text}` }));
+    primaryBridge.server.handle(changesSub, (_input, ctx) => {
+      const push = (event: 'ready' | { kind: string }) => ctx.push(event);
+      primaryListeners.add(push);
+      ctx.signal.addEventListener('abort', () => { primaryListeners.delete(push); }, { once: true });
+    });
+
+    const { url, token } = await bootPrimaryCenter(primaryBridge);
+
+    // 1. Unauthenticated and wrong-token requests must be rejected with 401
+    expect((await fetch(`${url}/plugin-rpc/ping`)).status).toBe(401);
+    expect((await fetch(`${url}/plugin-rpc/invoke`, { method: 'POST', body: '{}' })).status).toBe(401);
+    expect((await fetch(`${url}/plugin-rpc/events?method=base.changes`)).status).toBe(401);
+    const badPing = await pingRemoteCenter({ url, token: 'wrong-token' });
+    expect(badPing.ok).toBe(false);
+    if (!badPing.ok) expect(badPing.error).toContain('401');
+
+    // 2. Authenticated ping succeeds
+    const goodPing = await pingRemoteCenter({ url, token });
+    expect(goodPing).toEqual({ ok: true, serverId: 'srv_primary', version: '0.2.0' });
+
+    // 3. Secondary host (starts in remote mode, later switches to local mode)
+    let secondaryRemote: RemoteCenterSettings | null = { url, token };
+    const secondaryHost = fakeServer();
+    const secondaryBridge = createPluginRpcBridge(secondaryHost.server, () => secondaryRemote);
+    const localListeners = new Set<(event: 'ready' | { kind: string }) => Promise<void>>();
+
+    secondaryBridge.server.handle(sessionMapRpc, ({ agentId }) => ({
+      value: { title: `local:${agentId}` },
+    }));
+    secondaryBridge.server.handle(writeRpc, ({ text }) => ({ saved: `local:${text}` }));
+    secondaryBridge.server.handle(changesSub, (_input, ctx) => {
+      const push = (event: 'ready' | { kind: string }) => ctx.push(event);
+      localListeners.add(push);
+      ctx.signal.addEventListener('abort', () => { localListeners.delete(push); }, { once: true });
+    });
+
+    // RPC calls forward to primary over HTTP
+    const remoteMap = await secondaryHost.rpc.get('base.session-map')!({ agentId: 'ag_1', serverId: 'srv_gx10' }, {});
+    expect(remoteMap).toEqual({ value: { title: 'primary:srv_gx10:ag_1' } });
+
+    const remoteWrite = await secondaryHost.rpc.get('board.write-test')!({ text: 'hello' }, {});
+    expect(remoteWrite).toEqual({ saved: 'primary:hello' });
+
+    // SSE subscription forwards live events from primary
+    const received: unknown[] = [];
+    const subAbort = new AbortController();
+    secondaryHost.sub.get('base.changes')!({}, {
+      paseo: undefined as unknown as PluginSubscriptionContext['paseo'],
+      signal: subAbort.signal,
+      async push(event) { received.push(event); },
+    });
+
+    await waitFor(() => primaryListeners.size === 1);
+    for (const send of primaryListeners) await send({ kind: 'session-map' });
+    await waitFor(() => received.some(e => typeof e === 'object' && e !== null && (e as { kind?: string }).kind === 'session-map'));
+
+    // Switching back to local mode rebinds subscription and routes RPCs locally
+    secondaryRemote = null;
+    secondaryBridge.notifyModeChanged();
+    await waitFor(() => localListeners.size === 1 && received.includes('ready'));
+
+    const localMap = await secondaryHost.rpc.get('base.session-map')!({ agentId: 'ag_1', serverId: 'srv_gx10' }, {});
+    expect(localMap).toEqual({ value: { title: 'local:ag_1' } });
+
+    for (const send of localListeners) await send({ kind: 'local-event' });
+    await waitFor(() => received.some(e => typeof e === 'object' && e !== null && (e as { kind?: string }).kind === 'local-event'));
+
+    subAbort.abort();
+    await waitFor(() => localListeners.size === 0);
+  });
+
+  it('returns { reason } for read RPCs and throws for write RPCs when the remote center is unreachable', async () => {
+    const readRpc = defineRpc({
+      name: 'base.home',
+      input: z.object({}),
+      output: z.union([z.object({ value: z.string() }), z.object({ reason: z.string() })]),
+    });
+    const writeRpc = defineRpc({
+      name: 'board.sync',
+      input: z.object({}),
+      output: z.object({ ok: z.boolean() }),
+    });
+
+    const host = fakeServer();
+    const failingFetch = (async () => { throw new Error('ECONNREFUSED'); }) as unknown as typeof fetch;
+    const bridge = createPluginRpcBridge(
+      host.server,
+      () => ({ url: 'http://127.0.0.1:1', token: 'tok' }),
+      failingFetch,
+    );
+    bridge.server.handle(readRpc, () => ({ value: 'local' }));
+    bridge.server.handle(writeRpc, () => ({ ok: true }));
+
+    const readResult = await host.rpc.get('base.home')!({}, {});
+    expect(readResult).toEqual({ reason: 'Remote center (http://127.0.0.1:1): ECONNREFUSED' });
+    await expect(host.rpc.get('board.sync')!({}, {})).rejects.toThrow(/ECONNREFUSED/);
+  });
+});
+
+async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error('Timed out waiting for condition');
+}

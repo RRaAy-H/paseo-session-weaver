@@ -57,7 +57,8 @@ test('Reloading the contribution releases the previous listener, subscriptions a
     });
     const endpoint = `http://127.0.0.1:${await bound}/status`;
     try {
-      expect((await fetch(endpoint)).ok).toBe(true);
+      expect((await fetch(endpoint)).status).toBe(401);
+      expect((await fetch(endpoint, { headers: { Authorization: `Bearer ${config.userToken}` } })).ok).toBe(true);
     } finally {
       await cleanup();
     }

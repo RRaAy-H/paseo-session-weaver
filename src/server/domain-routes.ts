@@ -110,9 +110,10 @@ type Params = Record<string, string>;
 type WriteMethod = 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
 /**
- * The project API. Reads (`GET`) are open like `/sessions`; every write needs `Authorization: Bearer <userToken>`, runs as
- * the user through `execute()`, and answers with the operation's result. The collectors' tokens are not accepted here, and
- * the user token is not accepted on `/ingest/*` (the config forbids the two overlapping).
+ * The project API. Reads (`GET`) and writes require administrator auth (browser session cookie or
+ * `Authorization: Bearer <userToken>`). Writes run as the user through `execute()`, and answer with the operation's
+ * result. The collectors' tokens are not accepted here, and the user token is not accepted on `/ingest/*` (the config
+ * forbids the two overlapping).
  */
 export function mountDomainRoutes(app: Hono, db: DatabaseSync, config: ServerConfig, deps: DomainDeps, onProjectReviewQueued?: () => void): void {
   const requireUser = userAuth(config, db, deps.now);
@@ -149,18 +150,18 @@ export function mountDomainRoutes(app: Hono, db: DatabaseSync, config: ServerCon
 
   // ---- reading ----
 
-  app.get('/projects', (c) => {
+  app.get('/projects', requireUser, (c) => {
     const filter = ProjectFilter.safeParse(c.req.query());
     if (!filter.success) return invalid(c, z.prettifyError(filter.error));
     return c.json(listProjects(db, deps.now(), filter.data));
   });
 
-  app.get('/projects/:id', (c) => {
+  app.get('/projects/:id', requireUser, (c) => {
     const project = getProject(db, deps.now(), c.req.param('id'));
     return project === null ? c.json({ error: 'not_found', message: `project ${c.req.param('id')} not found` }, 404) : c.json(project);
   });
 
-  app.get('/questions', (c) => {
+  app.get('/questions', requireUser, (c) => {
     const filter = QuestionFilter.safeParse(c.req.query());
     if (!filter.success) return invalid(c, z.prettifyError(filter.error));
     return c.json(listQuestions(db, deps, filter.data));

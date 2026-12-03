@@ -86,7 +86,7 @@ async function get(path: string, token: string | null = GX10_TOKEN): Promise<Res
 }
 
 async function sessionsBody(path = '/sessions'): Promise<Array<Record<string, unknown>>> {
-  return (await (await get(path, null)).json()) as Array<Record<string, unknown>>;
+  return (await (await get(path, config.userToken)).json()) as Array<Record<string, unknown>>;
 }
 
 test('rejects ingest without token (401)', async () => {
@@ -302,19 +302,22 @@ test('by-short-id returns matches', async () => {
   const other = 'codex:019a0000-aaaa-bbbb-cccc-111122223333';
   await post('/ingest/snapshot', snapshot(GX10, [session(CLAUDE_KEY), session(other)]));
 
-  const hit = await get('/sessions/by-short-id/5d27595b', null);
+  const hit = await get('/sessions/by-short-id/5d27595b', config.userToken);
   expect(hit.status).toBe(200);
   const sessions = (await hit.json()) as Array<{ key: string; short_id: string }>;
   expect(sessions.map((s) => s.key)).toEqual([CLAUDE_KEY]);
   expect(sessions[0].short_id).toBe('5d27595b');
 
-  expect(((await (await get('/sessions/by-short-id/5d27', null)).json()) as unknown[]).length).toBe(1);
-  expect(await (await get('/sessions/by-short-id/zzzzzzzz', null)).json()).toEqual([]);
+  expect(((await (await get('/sessions/by-short-id/5d27', config.userToken)).json()) as unknown[]).length).toBe(1);
+  expect(await (await get('/sessions/by-short-id/zzzzzzzz', config.userToken)).json()).toEqual([]);
 });
 
-test('sessions endpoints need no token, unknown routes are 404', async () => {
-  expect((await get('/sessions', null)).status).toBe(200);
-  expect((await get('/sessions/by-short-id/abcd', null)).status).toBe(200);
+test('read endpoints require the user token, unknown routes are 404', async () => {
+  for (const path of ['/sessions', '/sessions/by-short-id/abcd', '/reminders', '/activity', '/status']) {
+    expect((await get(path, null)).status, path).toBe(401);
+    expect((await get(path, GX10_TOKEN)).status, `${path} collector`).toBe(401);
+    expect((await get(path, config.userToken)).status, `${path} user`).toBe(200);
+  }
   expect((await get('/nope', null)).status).toBe(404);
   expect((await get('/ingest/snapshot', GX10_TOKEN)).status).toBe(404); // POST-only
 });
@@ -327,8 +330,9 @@ function withScheduler(): { app: ReturnType<typeof createApp>; scheduler: Schedu
   return { app: createApp(db, config, () => now, undefined, { scheduler }), scheduler };
 }
 
-test('GET /status is open and reports the scheduler state', async () => {
-  const off = await get('/status', null);
+test('GET /status requires the user token and reports the scheduler state', async () => {
+  expect((await get('/status', null)).status).toBe(401);
+  const off = await get('/status', config.userToken);
   expect(off.status).toBe(200);
   expect(await off.json()).toEqual({
     understanding: {
@@ -347,7 +351,7 @@ test('GET /status is open and reports the scheduler state', async () => {
 
   await post('/ingest/chunks', { machine: GX10, chunks: [chunk(CLAUDE_KEY, 0, 10), chunk(CLAUDE_KEY, 10, 20, { backfill: true })] });
   const { app: on } = withScheduler();
-  const res = await on.request('/status');
+  const res = await on.request('/status', { headers: { authorization: `Bearer ${config.userToken}` } });
   expect(res.status).toBe(200);
   const body = (await res.json()) as { understanding: Record<string, unknown> };
   expect(body.understanding).toMatchObject({

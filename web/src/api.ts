@@ -46,9 +46,9 @@ export function setToken(token: string | null): boolean {
 }
 
 /** Protected reads use the browser cookie; auth also supports a bearer key for legacy consumers. */
-export async function apiGet<T>(path: string, opts: { auth?: boolean } = {}): Promise<T> {
+export async function apiGet<T>(path: string, _opts: { auth?: boolean } = {}): Promise<T> {
   const headers: Record<string, string> = {};
-  if (opts.auth && !cookieAuthentication && getToken()) headers.Authorization = `Bearer ${getToken()}`;
+  if (!cookieAuthentication && getToken()) headers.Authorization = `Bearer ${getToken()}`;
   return request<T>(path, { method: 'GET', headers, cache: 'no-store' });
 }
 
