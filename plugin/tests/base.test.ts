@@ -503,3 +503,58 @@ test('base.workspace returns open Home lines linked to sessions in that Paseo wo
   expect((await call('workspace', { directory: cwd, serverId, language: 'en' })).value).toMatchObject([{ project_id: project, title: 'Importer', template: 'build' }]);
   expect((await call('workspace', { directory: '/no-such-workspace', serverId, language: 'en' })).value).toEqual([]);
 });
+
+test('base.map-queue enriches coverage and live worker activity when schedulerActivity is wired.', async () => {
+  center.db.prepare("INSERT INTO sessions(key, title, lifecycle) VALUES ('codex:backfill01', 'Historical import', 'ended')").run();
+  center.db.prepare("INSERT INTO turns(session_key, n, first_key, last_key, tool_calls, tool_failures, has_user) VALUES ('codex:backfill01', 1, 'm:1', 'm:1', 0, 0, 1)").run();
+  center.db.prepare("INSERT INTO session_maps (session_key, due_since, backfill, failures, updated_at) VALUES ('codex:backfill01', ?, 1, 0, ?)").run(center.now.toISOString(), center.now.toISOString());
+  center.db.prepare("INSERT INTO sessions(key, title, lifecycle) VALUES ('codex:unmapped01', 'Brand new', 'ended')").run();
+  center.db.prepare("INSERT INTO turns(session_key, n, first_key, last_key, tool_calls, tool_failures, has_user) VALUES ('codex:unmapped01', 1, 'm:2', 'm:2', 0, 0, 1)").run();
+
+  const localHandle = vi.fn();
+  registerBase({ handle: localHandle }, {
+    center: async () => ({ db: center.db, feed, sources: { config, startedAt: center.now } }),
+    writer: async () => ({ db: center.db, deps }),
+    now: () => center.now,
+    whenReady: () => () => {},
+    schedulerActivity: () => ({
+      enabled: true,
+      activeKind: 'module',
+      activeSessionKey: null,
+      activeProjectId: project,
+      aheadReviews: 0,
+      aheadCurates: 0,
+      aheadRealtimeDigests: 0,
+      aheadModules: 10,
+      aheadBackfillDigests: 25,
+      pausedUntil: null,
+      pauseReason: null,
+      lastError: null,
+    }),
+  });
+  const [contract, fn] = localHandle.mock.calls.find(([c]) => c.name === 'base.map-queue')!;
+  const result = contract.output.parse(await fn({}));
+  expect(result.value).toEqual({
+    due: 1,
+    stopped: 0,
+    unmapped: 1,
+    progress: {
+      mapped: 1,
+      total: 3,
+      dueLive: 0,
+      dueBackfill: 1,
+      enabled: true,
+      activeKind: 'module',
+      activeLabel: 'Importer',
+      aheadReviews: 0,
+      aheadCurates: 0,
+      aheadRealtimeDigests: 0,
+      aheadModules: 10,
+      aheadBackfillDigests: 25,
+      pausedUntil: null,
+      pauseReason: null,
+      lastError: null,
+      lastMappedAt: center.now.toISOString(),
+    },
+  });
+});

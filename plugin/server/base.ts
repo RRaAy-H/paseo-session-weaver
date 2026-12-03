@@ -22,7 +22,8 @@ import { searchBase } from '../../src/server/search.ts';
 import { mergeTarget } from '../../src/server/sessions-repo.ts';
 import { assignShortIds } from '../../src/shared/session-key.ts';
 import type { StreamMessage } from '../../src/shared/stream-protocol.ts';
-import { mapQueue } from '../../src/understand/chapters.ts';
+import { mapQueueProgress } from '../../src/understand/chapters.ts';
+import type { SchedulerActivity } from '../../src/understand/scheduler.ts';
 import {
   baseAreas, baseAreasWrite, baseBriefing, baseChanges, baseHome, baseMapQueue, baseModule, baseOperate, baseProject, baseProjectChanges, baseRecord, baseSearch,
   baseSeen, baseSessionMap, baseSessions, baseWorkspace,
@@ -40,6 +41,8 @@ type BaseOptions = {
   whenReady(listen: () => void): () => void;
   /** Optional hook invoked when a session map is opened so missing/stale maps and turn headers can be prioritized. */
   onSessionMapViewed?(sessionKey: string): void;
+  /** Optional live scheduler activity snapshot used to enrich `base.map-queue` with progress and worker state. */
+  schedulerActivity?(): SchedulerActivity;
 };
 type Change = { home: boolean; projects: string[]; sessions: string[] };
 
@@ -178,7 +181,42 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
   }));
   server.handle(baseProjectChanges, ({ project }) => read(({ db }, now) => projectChanges(db, now, project)));
   server.handle(baseSearch, ({ query, area }) => read(({ db }) => searchBase(db, query, area)));
-  server.handle(baseMapQueue, () => read(({ db }) => mapQueue(db)));
+  server.handle(baseMapQueue, () => read(({ db }) => {
+    const queue = mapQueueProgress(db);
+    if (!options.schedulerActivity) return { due: queue.due, stopped: queue.stopped, unmapped: queue.unmapped };
+    const activity = options.schedulerActivity();
+    let activeLabel: string | null = null;
+    if (activity.activeSessionKey) {
+      const row = db.prepare('SELECT title FROM sessions WHERE key = ?').get(activity.activeSessionKey) as { title: string | null } | undefined;
+      activeLabel = row?.title?.trim() || null;
+    } else if (activity.activeProjectId) {
+      const row = db.prepare('SELECT title FROM projects WHERE id = ?').get(activity.activeProjectId) as { title: string | null } | undefined;
+      activeLabel = row?.title?.trim() || null;
+    }
+    return {
+      due: queue.due,
+      stopped: queue.stopped,
+      unmapped: queue.unmapped,
+      progress: {
+        mapped: queue.mapped,
+        total: queue.total,
+        dueLive: queue.due_live,
+        dueBackfill: queue.due_backfill,
+        enabled: activity.enabled,
+        activeKind: activity.activeKind,
+        activeLabel,
+        aheadReviews: activity.aheadReviews,
+        aheadCurates: activity.aheadCurates,
+        aheadRealtimeDigests: activity.aheadRealtimeDigests,
+        aheadModules: activity.aheadModules,
+        aheadBackfillDigests: activity.aheadBackfillDigests,
+        pausedUntil: activity.pausedUntil,
+        pauseReason: activity.pauseReason,
+        lastError: activity.lastError,
+        lastMappedAt: queue.last_mapped_at,
+      },
+    };
+  }));
   server.handle(baseBriefing, ({ area, language }) => read(({ db }, now) => briefing(db, now, { area, reader: USER_READER }, language)));
   server.handle(baseAreas, () => read(({ db }) => readAreas(db)));
   server.handle(baseRecord, ({ address, offset }) => read(async ({ db, sources }, now) => {

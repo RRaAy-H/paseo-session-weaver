@@ -1179,3 +1179,38 @@ test('two refusals in the same session retain both windows and still allow the n
   expect(digested(normal)).toBe(1);
   expect(s.status().blocked_sessions).toBe(1);
 });
+
+test('activity reports in-flight work kind and counts higher-priority jobs ahead of backfill maps', async () => {
+  addSession(A);
+  addSession(B);
+  addChunk(A, BIG);
+  addChunk(B, BIG, { backfill: 1 });
+  let release!: (r: LlmResult) => void;
+  const runner: LlmRunner = () => new Promise<LlmResult>((resolve) => {
+    release = resolve;
+  });
+  const s = new Scheduler(t.db, t.deps, runner, MODELS, undefined, { fillModules: true });
+  expect(s.activity()).toEqual({
+    enabled: true,
+    activeKind: null,
+    activeSessionKey: null,
+    activeProjectId: null,
+    aheadReviews: 0,
+    aheadCurates: 0,
+    aheadRealtimeDigests: 1,
+    aheadModules: 0,
+    aheadBackfillDigests: 1,
+    pausedUntil: null,
+    pauseReason: null,
+    lastError: null,
+  });
+
+  const inFlight = s.tick();
+  await vi.waitFor(() => expect(s.activity().activeKind).toBe('digest'));
+  expect(s.activity().activeSessionKey).toBe(A);
+  release(ok());
+  expect(await inFlight).toBe('digested');
+  expect(s.activity().activeKind).toBeNull();
+  expect(s.activity().aheadRealtimeDigests).toBe(0);
+  expect(s.activity().aheadBackfillDigests).toBe(1);
+});

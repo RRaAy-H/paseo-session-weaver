@@ -20,6 +20,7 @@ import { listCatalog, manageModels, probeModel, type Probe } from './models.ts';
 import { modelRef, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
 import { catalogOverview, centerStatus, importProgress, remoteCenterConfig, storageState, settings, type Preferences } from '../shared/settings.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
+import { disabledActivity } from '../../src/understand/scheduler.ts';
 import { hasPendingTurnHeaders } from '../../src/understand/turn-headers.ts';
 import { registerBase } from './base.ts';
 import { registerBoardWrites } from './board-writes.ts';
@@ -252,6 +253,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
         center.scheduler.prioritizeTurnHeaders?.(sessionKey);
       }
     },
+    schedulerActivity: () => center?.scheduler?.activity?.() ?? disabledActivity(),
   });
   const probes = new Map<ModelProvider, Probe>();
   server.handle(workerCheck, ({ provider, model, start }) => {

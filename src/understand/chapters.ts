@@ -413,6 +413,50 @@ export function mapQueue(db: DatabaseSync): { due: number; stopped: number; unma
   return { due: Number(row.due), stopped: Number(row.stopped), unmapped: Number(unmapped) };
 }
 
+export type MapQueueProgress = {
+  due: number;
+  due_live: number;
+  due_backfill: number;
+  stopped: number;
+  unmapped: number;
+  mapped: number;
+  total: number;
+  last_mapped_at: string | null;
+};
+
+/**
+ * Detailed snapshot of Session Map coverage and queue split (live updates vs historical backfill).
+ * `mapped + due + unmapped` equals `total`.
+ */
+export function mapQueueProgress(db: DatabaseSync): MapQueueProgress {
+  const row = db
+    .prepare(
+      `SELECT
+         coalesce(sum(due_since IS NULL), 0) AS mapped,
+         coalesce(sum(due_since IS NOT NULL), 0) AS due,
+         coalesce(sum(due_since IS NOT NULL AND backfill = 0 AND failures < ?1), 0) AS due_live,
+         coalesce(sum(due_since IS NOT NULL AND backfill = 1 AND failures < ?1), 0) AS due_backfill,
+         coalesce(sum(due_since IS NOT NULL AND failures >= ?1), 0) AS stopped,
+         max(CASE WHEN due_since IS NULL AND header IS NOT NULL THEN updated_at END) AS last_mapped_at
+       FROM session_maps`,
+    )
+    .get(MAP_MAX_FAILURES)!;
+  const { unmapped } = db.prepare(`SELECT count(*) AS unmapped FROM sessions s WHERE ${UNMAPPED}`).get()!;
+  const mapped = Number(row.mapped);
+  const due = Number(row.due);
+  const unmappedCount = Number(unmapped);
+  return {
+    due,
+    due_live: Number(row.due_live),
+    due_backfill: Number(row.due_backfill),
+    stopped: Number(row.stopped),
+    unmapped: unmappedCount,
+    mapped,
+    total: mapped + due + unmappedCount,
+    last_mapped_at: row.last_mapped_at === null ? null : String(row.last_mapped_at),
+  };
+}
+
 /**
  * Closes the last chapter of every session that has ended with its map complete: nothing due, nothing waiting for a
  * digest, no turn the map has not read. From then on that chapter is frozen like the others; a session that is

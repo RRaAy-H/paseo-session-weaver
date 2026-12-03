@@ -159,8 +159,33 @@ export const baseSearch = read('search', z.strictObject({ query: text.trim().min
 /**
  * Where the session maps stand: how many wait to be brought up to date, how many of those stopped after their
  * failures (`board.session-maps` retries them), and how many sessions have no map yet for its backfill to queue.
+ * When the center scheduler is wired in, `progress` adds overall coverage and what higher-priority work runs ahead.
  */
-export const baseMapQueue = read('map-queue', empty, z.object({ due: count, stopped: count, unmapped: count }));
+export const mapQueueWorkKind = z.enum(['map', 'digest', 'curate', 'module', 'turn_headers', 'review', 'restage']);
+export const mapQueueProgress = z.object({
+  mapped: count,
+  total: count,
+  dueLive: count,
+  dueBackfill: count,
+  enabled: z.boolean(),
+  activeKind: mapQueueWorkKind.nullable(),
+  activeLabel: optionalText,
+  aheadReviews: count,
+  aheadCurates: count,
+  aheadRealtimeDigests: count,
+  aheadModules: count,
+  aheadBackfillDigests: count,
+  pausedUntil: optionalText,
+  pauseReason: optionalText,
+  lastError: optionalText,
+  lastMappedAt: optionalText,
+});
+export const baseMapQueue = read('map-queue', empty, z.object({
+  due: count,
+  stopped: count,
+  unmapped: count,
+  progress: mapQueueProgress.optional(),
+}));
 
 /** The few things most worth knowing now. `through_event_id` is what `base.seen` takes once the user has read them. */
 export const baseBriefing = read('briefing', scope, z.object({

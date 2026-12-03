@@ -48,6 +48,41 @@ export const STALL_GRACE_CYCLES = 2;
 
 export type TickResult = 'curated' | 'digested' | 'mapped' | 'filled' | 'restaged' | 'skipped' | 'idle' | 'paused' | 'busy';
 
+export type ActiveWorkKind = 'map' | 'digest' | 'curate' | 'module' | 'turn_headers' | 'review' | 'restage';
+
+export type SchedulerActivity = {
+  enabled: boolean;
+  activeKind: ActiveWorkKind | null;
+  activeSessionKey: string | null;
+  activeProjectId: string | null;
+  aheadReviews: number;
+  aheadCurates: number;
+  aheadRealtimeDigests: number;
+  aheadModules: number;
+  aheadBackfillDigests: number;
+  pausedUntil: string | null;
+  pauseReason: string | null;
+  lastError: string | null;
+};
+
+/** Reported when the background understanding scheduler is disabled. */
+export function disabledActivity(): SchedulerActivity {
+  return {
+    enabled: false,
+    activeKind: null,
+    activeSessionKey: null,
+    activeProjectId: null,
+    aheadReviews: 0,
+    aheadCurates: 0,
+    aheadRealtimeDigests: 0,
+    aheadModules: 0,
+    aheadBackfillDigests: 0,
+    pausedUntil: null,
+    pauseReason: null,
+    lastError: null,
+  };
+}
+
 const PAUSE_LABELS: Record<string, string> = {
   rate_limit: '限流（429）',
   overloaded: '模型过载（529）',
@@ -304,6 +339,55 @@ export class Scheduler {
   }
 
   /**
+   * Live snapshot of what the single-worker scheduler is executing right now and how many higher-priority tasks stand
+   * ahead of queued Session Maps. Used by `base.map-queue` so Settings can show accurate progress instead of a static count.
+   */
+  activity(): SchedulerActivity {
+    const now = this.deps.now().getTime();
+    const paused = this.pausedUntil !== null && now < this.pausedUntil;
+    const scalar = (sql: string): number => (this.db.prepare(sql).get() as { n: number }).n;
+    const uncurated = this.db
+      .prepare('SELECT count(*) AS n, min(created_at) AS oldest FROM digests WHERE curated = 0')
+      .get() as { n: number; oldest: string | null };
+    const curateWaiting = this.curateWaitUntil !== null && now < this.curateWaitUntil;
+    const aheadCurates =
+      uncurated.n > 0 &&
+      !curateWaiting &&
+      (uncurated.n >= CURATE_BATCH || age(now, uncurated.oldest) >= CURATE_DELAY_MS || this.sync !== null)
+        ? uncurated.n
+        : 0;
+    const counts = this.readChunkCounts(now);
+    const work = this.work;
+    const activeKind: ActiveWorkKind | null = work?.kind ?? null;
+    const activeSessionKey =
+      work?.kind === 'map' || work?.kind === 'turn_headers'
+        ? work.key
+        : work?.kind === 'digest'
+          ? work.window.sessionKey
+          : null;
+    const activeProjectId =
+      work?.kind === 'module'
+        ? work.job.project
+        : work?.kind === 'review'
+          ? work.job.project_id
+          : null;
+    return {
+      enabled: true,
+      activeKind,
+      activeSessionKey,
+      activeProjectId,
+      aheadReviews: scalar("SELECT count(*) AS n FROM project_reviews WHERE status = 'pending'"),
+      aheadCurates,
+      aheadRealtimeDigests: counts.waiting_sessions > 0 && this.pickRealtime(now) !== null ? counts.waiting_sessions : 0,
+      aheadModules: this.pendingModuleJobs(now).length,
+      aheadBackfillDigests: this.candidates(true, now).length,
+      pausedUntil: paused ? new Date(this.pausedUntil!).toISOString() : null,
+      pauseReason: paused ? this.pauseReason : null,
+      lastError: this.lastError,
+    };
+  }
+
+  /**
    * The status counts that scan `chunks` (backfill ones have no index: hundreds of ms on a big history), reused for
    * `STATUS_CACHE_MS` or until the next tick ends.
    */
@@ -519,17 +603,26 @@ export class Scheduler {
   }
 
   /**
-   * The next step for the modules: give a project its template, route a project's new chapters, or fill a module that
-   * is due, in that order, skipping what is cooling down after failures.
+   * The pending steps for keeping project modules up to date (template, area, chapter routing, module fills),
+   * skipping anything cooling down after failures.
    */
-  private pickModuleJob(now: number): ModuleJob | null {
+  private pendingModuleJobs(now: number): ModuleJob[] {
+    if (!this.fillModules) return [];
     const jobs: ModuleJob[] = [
       ...pickTemplateProjects(this.db).map((project): ModuleJob => ({ key: `module:template:${project}`, project, step: 'template' })),
       ...pickAreaProjects(this.db).map((project): ModuleJob => ({ key: `module:area:${project}`, project, step: 'area' })),
       ...pickRoutingProjects(this.db).map((project): ModuleJob => ({ key: `module:route:${project}`, project, step: 'route' })),
       ...pickFills(this.db).map(({ project, module }): ModuleJob => ({ key: `module:fill:${project}:${module}`, project, step: 'fill', module })),
     ];
-    return jobs.find((job) => !this.cooling(job.key, now)) ?? null;
+    return jobs.filter((job) => !this.cooling(job.key, now));
+  }
+
+  /**
+   * The next step for the modules: give a project its template, route a project's new chapters, or fill a module that
+   * is due, in that order, skipping what is cooling down after failures.
+   */
+  private pickModuleJob(now: number): ModuleJob | null {
+    return this.pendingModuleJobs(now)[0] ?? null;
   }
 
   private async moduleStep(now: number, job: ModuleJob): Promise<TickResult> {

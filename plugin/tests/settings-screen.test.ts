@@ -305,4 +305,157 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
     const releaseNotesSource = readPluginFile('client/release-notes.tsx');
     expect(releaseNotesSource).toContain('<ScrollView nestedScrollEnabled');
   });
+
+  it('summarizes Map queue progress and explains why history maps wait behind higher-priority work', async () => {
+    const baseSettingsPath = ['..', 'client', 'base', 'settings.tsx'].join('/');
+    const { summarizeMapQueue } = await import(/* @vite-ignore */ baseSettingsPath) as {
+      summarizeMapQueue(counts: {
+        due: number;
+        stopped: number;
+        unmapped: number;
+        progress?: {
+          mapped: number;
+          total: number;
+          dueLive: number;
+          dueBackfill: number;
+          enabled: boolean;
+          activeKind: 'map' | 'digest' | 'curate' | 'module' | 'turn_headers' | 'review' | 'restage' | null;
+          activeLabel: string | null;
+          aheadReviews: number;
+          aheadCurates: number;
+          aheadRealtimeDigests: number;
+          aheadModules: number;
+          aheadBackfillDigests: number;
+          pausedUntil: string | null;
+          pauseReason: string | null;
+          lastError: string | null;
+          lastMappedAt: string | null;
+        };
+      }, now?: Date): {
+        badge: { label: string; tone: SettingsTone };
+        percent: number | null;
+        progressLabel: string | null;
+        lastMappedLabel: string | null;
+        statusLine: string;
+        statusTone: SettingsTone;
+        tip?: string;
+        warning?: string;
+        shouldPoll: boolean;
+      };
+    };
+
+    const now = new Date('2026-12-03T20:15:00Z');
+    const queuedBehind = summarizeMapQueue({
+      due: 32,
+      stopped: 0,
+      unmapped: 0,
+      progress: {
+        mapped: 128,
+        total: 160,
+        dueLive: 0,
+        dueBackfill: 32,
+        enabled: true,
+        activeKind: 'module',
+        activeLabel: 'Session Weaver',
+        aheadReviews: 0,
+        aheadCurates: 0,
+        aheadRealtimeDigests: 0,
+        aheadModules: 10,
+        aheadBackfillDigests: 25,
+        pausedUntil: null,
+        pauseReason: null,
+        lastError: null,
+        lastMappedAt: '2026-12-03T20:02:00Z',
+      },
+    }, now);
+    expect(queuedBehind.percent).toBe(80);
+    expect(queuedBehind.badge).toEqual({ label: '80% · 32 queued', tone: 'accent' });
+    expect(queuedBehind.progressLabel).toBe('128 / 160 sessions mapped (80%)');
+    expect(queuedBehind.statusLine).toContain('Updating project modules “Session Weaver” now…');
+    expect(queuedBehind.statusLine).toContain('10 project updates and 25 history digests');
+    expect(queuedBehind.tip).toContain('Opening any session’s Map');
+    expect(queuedBehind.shouldPoll).toBe(true);
+
+    const activelyMapping = summarizeMapQueue({
+      due: 5,
+      stopped: 0,
+      unmapped: 0,
+      progress: {
+        mapped: 95,
+        total: 100,
+        dueLive: 1,
+        dueBackfill: 4,
+        enabled: true,
+        activeKind: 'map',
+        activeLabel: 'Fix auth token',
+        aheadReviews: 0,
+        aheadCurates: 0,
+        aheadRealtimeDigests: 0,
+        aheadModules: 0,
+        aheadBackfillDigests: 0,
+        pausedUntil: null,
+        pauseReason: null,
+        lastError: null,
+        lastMappedAt: null,
+      },
+    }, now);
+    expect(activelyMapping.badge).toEqual({ label: 'Mapping · 95%', tone: 'accent' });
+    expect(activelyMapping.statusLine).toBe('Mapping “Fix auth token” now…');
+    expect(activelyMapping.shouldPoll).toBe(true);
+
+    const paused = summarizeMapQueue({
+      due: 10,
+      stopped: 0,
+      unmapped: 0,
+      progress: {
+        mapped: 90,
+        total: 100,
+        dueLive: 0,
+        dueBackfill: 10,
+        enabled: true,
+        activeKind: null,
+        activeLabel: null,
+        aheadReviews: 0,
+        aheadCurates: 0,
+        aheadRealtimeDigests: 0,
+        aheadModules: 0,
+        aheadBackfillDigests: 0,
+        pausedUntil: '2026-12-03T20:20:00Z',
+        pauseReason: '限流（429），2026-12-03T20:20:00Z 恢复',
+        lastError: null,
+        lastMappedAt: null,
+      },
+    }, now);
+    expect(paused.badge).toEqual({ label: 'Paused', tone: 'warning' });
+    expect(paused.statusLine).toContain('限流（429）');
+    expect(paused.shouldPoll).toBe(true);
+
+    const allDone = summarizeMapQueue({
+      due: 0,
+      stopped: 0,
+      unmapped: 0,
+      progress: {
+        mapped: 160,
+        total: 160,
+        dueLive: 0,
+        dueBackfill: 0,
+        enabled: true,
+        activeKind: null,
+        activeLabel: null,
+        aheadReviews: 0,
+        aheadCurates: 0,
+        aheadRealtimeDigests: 0,
+        aheadModules: 0,
+        aheadBackfillDigests: 0,
+        pausedUntil: null,
+        pauseReason: null,
+        lastError: null,
+        lastMappedAt: '2026-12-03T20:14:00Z',
+      },
+    }, now);
+    expect(allDone.percent).toBe(100);
+    expect(allDone.badge).toEqual({ label: 'All mapped', tone: 'success' });
+    expect(allDone.statusLine).toBe('All 160 sessions mapped.');
+    expect(allDone.shouldPoll).toBe(false);
+  });
 });
