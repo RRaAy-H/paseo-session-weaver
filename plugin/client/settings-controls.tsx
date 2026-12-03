@@ -57,81 +57,50 @@ function isLoopbackListen(listen: string | null | undefined): boolean {
   return listen === '127.0.0.1' || listen === '::1' || listen === 'localhost';
 }
 
-export function RemoteCenterSettings({ autoOpenForm = 0 }: { autoOpenForm?: number }) {
+function useInvalidateCenterQueries() {
+  const queryClient = useQueryClient();
+  return () => {
+    void queryClient.invalidateQueries({ queryKey: ['task-manager-center-status'] });
+    void queryClient.invalidateQueries({ queryKey: ['task-board'] });
+    void queryClient.invalidateQueries({ queryKey: ['task-base'] });
+    void queryClient.invalidateQueries({ queryKey: ['task-manager-areas'] });
+    void queryClient.invalidateQueries({ queryKey: ['task-manager-map-queue'] });
+    void queryClient.invalidateQueries({ queryKey: ['task-manager-models-ready'] });
+  };
+}
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    const clip = (globalThis as { navigator?: { clipboard?: { writeText?(value: string): Promise<void> } } }).navigator?.clipboard;
+    if (clip?.writeText) {
+      await clip.writeText(text);
+      return true;
+    }
+  } catch { /* fall through */ }
+  return false;
+}
+
+/** Host Mode → System: share this primary center with Client Mode hosts via one sw-pair:// code. */
+export function HostPairingSettings() {
   const { colors, font } = useSettingsLook();
   const remoteRpc = useRpc(remoteCenterConfig);
-  const prefs = useSettings(settings);
-  const queryClient = useQueryClient();
+  const invalidateAll = useInvalidateCenterQueries();
   const [state, setState] = useState<RpcOutput<typeof remoteCenterConfig>>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
   const [revealedPairing, setRevealedPairing] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const [manualFields, setManualFields] = useState(false);
-  const [formRevision, bumpForm] = useState(0);
-  const [draftPairing, setDraftPairing] = useState('');
-  const [draftUrl, setDraftUrl] = useState('');
-  const [draftToken, setDraftToken] = useState('');
-  const [confirmLocal, setConfirmLocal] = useState(false);
-
-  const invalidateAll = () => {
-    void queryClient.invalidateQueries({ queryKey: ['task-manager-center-status'] });
-    void queryClient.invalidateQueries({ queryKey: ['task-board'] });
-    void queryClient.invalidateQueries({ queryKey: ['task-base'] });
-    void queryClient.invalidateQueries({ queryKey: ['task-manager-areas'] });
-    void queryClient.invalidateQueries({ queryKey: ['task-manager-map-queue'] });
-  };
 
   useEffect(() => {
     let active = true;
     void remoteRpc({ action: 'get' }).then(value => {
-      if (!active) return;
-      setState(value);
-      setDraftUrl(value.remoteUrl);
+      if (active) setState(value);
     }).catch(() => {
-      if (active) setError('Could not load center connection settings.');
+      if (active) setError('Could not load pairing settings.');
     });
     return () => { active = false; };
   }, [remoteRpc]);
-
-  useEffect(() => {
-    if (autoOpenForm > 0) {
-      setError('');
-      setNotice('');
-      setDraftPairing('');
-      setManualFields(false);
-      bumpForm(value => value + 1);
-      setShowForm(true);
-    }
-  }, [autoOpenForm]);
-
-  async function copyText(text: string, label: string) {
-    try {
-      const clip = (globalThis as { navigator?: { clipboard?: { writeText?(value: string): Promise<void> } } }).navigator?.clipboard;
-      if (clip?.writeText) {
-        await clip.writeText(text);
-        setNotice(`${label} copied to clipboard.`);
-        return;
-      }
-    } catch { /* fall through to selectable text */ }
-    setNotice(`${label} revealed below — select and copy it.`);
-  }
-
-  function toggleForm() {
-    setError('');
-    setNotice('');
-    setConfirmLocal(false);
-    if (!showForm) {
-      setDraftPairing('');
-      setDraftUrl(state?.remoteUrl ?? '');
-      setDraftToken('');
-      setManualFields(false);
-      bumpForm(value => value + 1);
-    }
-    setShowForm(open => !open);
-  }
 
   async function toggleNetwork(allowNetwork: boolean) {
     setBusy(true);
@@ -142,8 +111,8 @@ export function RemoteCenterSettings({ autoOpenForm = 0 }: { autoOpenForm?: numb
       const next = await remoteRpc({ action: 'set_network', allowNetwork });
       setState(next);
       setNotice(allowNetwork
-        ? `Primary center is now reachable on 0.0.0.0:${next.localPort ?? 7718}.`
-        : `Primary center is now restricted to 127.0.0.1:${next.localPort ?? 7718}.`);
+        ? `Host center is now reachable on 0.0.0.0:${next.localPort ?? 7718}.`
+        : `Host center is now restricted to 127.0.0.1:${next.localPort ?? 7718}.`);
       invalidateAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update network listening.');
@@ -164,7 +133,10 @@ export function RemoteCenterSettings({ autoOpenForm = 0 }: { autoOpenForm?: numb
       const next = await remoteRpc({ action: 'reveal_pairing' });
       setState(next);
       setRevealedPairing(next.pairingCode ?? null);
-      if (next.pairingCode) await copyText(next.pairingCode, 'Pairing code');
+      if (next.pairingCode) {
+        const copied = await copyToClipboard(next.pairingCode);
+        setNotice(copied ? 'Pairing code copied to clipboard.' : 'Pairing code revealed below — select and copy it.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not build pairing code.');
     } finally {
@@ -190,6 +162,90 @@ export function RemoteCenterSettings({ autoOpenForm = 0 }: { autoOpenForm?: numb
     }
   }
 
+  const networkEnabled = Boolean(state?.localListen && !isLoopbackListen(state.localListen));
+  const badge = !state
+    ? <SettingsBadge dot tone="muted" label="Checking" />
+    : networkEnabled
+      ? <SettingsBadge dot tone="success" label="Pairing ready" />
+      : <SettingsBadge dot tone="muted" label="Loopback only" />;
+
+  return <SettingsSection
+    title="Client host pairing"
+    description="Share this Host Mode center with other Paseo hosts (such as mbp or gx10). Switch those hosts to Client Mode and paste one sw-pair:// code."
+    trailing={badge}>
+    {!state ? <SettingsRow label="Checking network settings…" error={error || undefined} /> : <>
+      <SettingsRow
+        label="Listening address"
+        hint={state.localPort
+          ? `${state.localListen ?? '0.0.0.0'}:${state.localPort}${state.suggestedLocalUrl ? ` · suggested URL ${state.suggestedLocalUrl}` : ''}`
+          : 'Starting local center…'}
+        error={error || undefined}
+      />
+      {!!notice && <SettingsRow label={notice} />}
+      <SettingsSwitch
+        label="Accept client hosts"
+        hint="Listen on 0.0.0.0 so Client Mode machines can connect and auto-push sessions. Keep off for loopback-only access."
+        disabled={busy || !state.localPort}
+        value={networkEnabled}
+        onValueChange={value => void toggleNetwork(value)}
+      />
+      <SettingsAction
+        label="One-click pairing code"
+        hint={networkEnabled
+          ? `Bundles ${state.suggestedLocalUrl ?? 'this center URL'} and bearer token into one sw-pair:// code.`
+          : 'Turn on Accept client hosts above so other machines can reach this address.'}
+        actionLabel={revealedPairing ? 'Hide code' : 'Copy pairing code'}
+        disabled={busy || !state.localTokenLast4}
+        onPress={() => void toggleRevealPairing()}
+      />
+      {revealedPairing && <SettingsRow label="Pairing code (select to copy)" hint="Paste into Client Mode on another host and click Connect.">
+        <Text selectable style={{ ...font(-1), color: colors.foreground, maxWidth: '100%' }}>{revealedPairing}</Text>
+      </SettingsRow>}
+      <SettingsAction
+        label="Bearer token"
+        hint={state.localTokenLast4 ? `Token ending in ••••${state.localTokenLast4} (for manual setup or API access).` : 'Generated when the local center starts.'}
+        actionLabel={revealedToken ? 'Hide token' : 'Reveal token'}
+        disabled={busy || !state.localTokenLast4}
+        onPress={() => void toggleRevealToken()}
+      />
+      {revealedToken && <SettingsRow label="Bearer token (select to copy)" hint="Keep private; grants read and RPC access to this center.">
+        <Text selectable style={{ ...font(-1), color: colors.foreground, maxWidth: '100%' }}>{revealedToken}</Text>
+      </SettingsRow>}
+    </>}
+  </SettingsSection>;
+}
+
+/** Client Mode → Connection: pair with a Host Mode primary center and configure companion display. */
+export function ClientConnectionSettings({ onConnected }: { onConnected?: () => void }) {
+  const remoteRpc = useRpc(remoteCenterConfig);
+  const prefs = useSettings(settings);
+  const invalidateAll = useInvalidateCenterQueries();
+  const [state, setState] = useState<RpcOutput<typeof remoteCenterConfig>>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [manualFields, setManualFields] = useState(false);
+  const [formRevision, bumpForm] = useState(0);
+  const [draftPairing, setDraftPairing] = useState('');
+  const [draftUrl, setDraftUrl] = useState('');
+  const [draftToken, setDraftToken] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    void remoteRpc({ action: 'get' }).then(value => {
+      if (!active) return;
+      setState(value);
+      setDraftUrl(value.remoteUrl);
+    }).catch(() => {
+      if (active) setError('Could not load client connection settings.');
+    });
+    return () => { active = false; };
+  }, [remoteRpc]);
+
+  const isConnectedClient = state?.mode === 'remote';
+  const showForm = !isConnectedClient || editing;
+
   function draftPayload() {
     if (!manualFields && draftPairing.trim()) {
       return { pairingCode: draftPairing.trim() };
@@ -198,7 +254,7 @@ export function RemoteCenterSettings({ autoOpenForm = 0 }: { autoOpenForm?: numb
   }
 
   const canSubmitDraft = manualFields
-    ? Boolean(draftUrl.trim() && (state?.mode === 'remote' || draftToken.trim()))
+    ? Boolean(draftUrl.trim() && (isConnectedClient || draftToken.trim()))
     : Boolean(draftPairing.trim());
 
   async function testConnection(useDraft: boolean) {
@@ -206,15 +262,12 @@ export function RemoteCenterSettings({ autoOpenForm = 0 }: { autoOpenForm?: numb
     setError('');
     setNotice('');
     try {
-      const next = await remoteRpc({
-        action: 'test',
-        ...(useDraft ? draftPayload() : {}),
-      });
+      const next = await remoteRpc({ action: 'test', ...(useDraft ? draftPayload() : {}) });
       setState(next);
       if (next.remoteConnected) {
-        setNotice(`Connected to primary center (${next.remoteServerId ?? 'verified'}).`);
+        setNotice(`Verified Host Mode center (${next.remoteServerId ?? 'online'}).`);
       } else {
-        setError(next.remoteError || 'Could not reach remote center.');
+        setError(next.remoteError || 'Could not reach Host Mode center.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Connection test failed.');
@@ -223,80 +276,47 @@ export function RemoteCenterSettings({ autoOpenForm = 0 }: { autoOpenForm?: numb
     }
   }
 
-  async function saveRemote() {
+  async function connectClient() {
     setBusy(true);
     setError('');
     setNotice('');
     try {
       const next = await remoteRpc({ action: 'save', ...draftPayload() });
       setState(next);
-      setShowForm(false);
+      setEditing(false);
       setDraftPairing('');
       setDraftToken('');
-      setRevealedToken(null);
-      setRevealedPairing(null);
-      setNotice(`Connected to remote center at ${next.remoteUrl}. Local database stopped; this host’s sessions will sync automatically.`);
+      setNotice(`Connected to ${next.remoteUrl} in Client Mode. Local database stopped; this host’s sessions will sync automatically.`);
       invalidateAll();
+      onConnected?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not switch to remote center.');
+      setError(err instanceof Error ? err.message : 'Could not connect to Host Mode center.');
     } finally {
       setBusy(false);
     }
   }
-
-  async function switchBackToLocal() {
-    if (!confirmLocal) {
-      setConfirmLocal(true);
-      return;
-    }
-    setBusy(true);
-    setError('');
-    setNotice('');
-    setConfirmLocal(false);
-    try {
-      const next = await remoteRpc({ action: 'clear' });
-      setState(next);
-      setShowForm(false);
-      setNotice('Switched back to local center.');
-      invalidateAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not switch back to local center.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const isRemote = state?.mode === 'remote';
-  const networkEnabled = Boolean(state?.localListen && !isLoopbackListen(state.localListen));
-  const badge = !state
-    ? <SettingsBadge dot tone="muted" label="Checking" />
-    : isRemote
-      ? (state.remoteConnected
-        ? <SettingsBadge dot tone="success" label="Remote online" />
-        : <SettingsBadge dot tone="warning" label="Remote offline" />)
-      : <SettingsBadge dot tone="accent" label="Local primary" />;
 
   const collectionHint = state?.remoteCollectionMode === 'push'
-    ? 'Auto-pushing this host’s sessions to the primary center (no daemon pairing needed).'
+    ? 'Auto-pushing this host’s sessions to the Host Mode center (no daemon pairing needed).'
     : state?.remoteCollectionMode === 'collected_by_primary'
-      ? 'Sessions on this host are already collected directly by the primary center.'
-      : 'Negotiating automatic session sync with the primary center…';
+      ? 'This host’s sessions are already collected directly by the Host Mode center.'
+      : 'Negotiating automatic session sync with the Host Mode center…';
 
   const pairingForm = <View key={formRevision}>
     {!manualFields ? (
       <SettingsInput
         label="Pairing code"
-        hint="Paste the sw-pair:// code from the primary host’s Settings → System."
+        hint="Open Settings → System on your Host Mode machine and click Copy pairing code."
         initialValue={draftPairing}
         secureTextEntry
         onChangeText={setDraftPairing}
         disabled={busy}
       />
     ) : <>
-      <SettingsInput label="Primary center URL" hint="Example: http://100.x.y.z:7718 or http://mac-mini:7718"
+      <SettingsInput label="Host center URL" hint="Example: http://100.x.y.z:7718 or http://mac-mini:7718"
         initialValue={draftUrl} onChangeText={setDraftUrl} disabled={busy} />
-      <SettingsInput label="Primary center token"
-        hint={isRemote && state?.remoteTokenLast4 ? `Leave blank to keep the saved token (••••${state.remoteTokenLast4}).` : 'Reveal the bearer token on the primary host under Settings → System.'}
+      <SettingsInput label="Host bearer token"
+        hint={isConnectedClient && state?.remoteTokenLast4 ? `Leave blank to keep the saved token (••••${state.remoteTokenLast4}).` : 'Reveal the bearer token under Settings → System on your Host Mode machine.'}
         initialValue="" secureTextEntry onChangeText={setDraftToken} disabled={busy} />
     </>}
     <SettingsAction
@@ -305,91 +325,119 @@ export function RemoteCenterSettings({ autoOpenForm = 0 }: { autoOpenForm?: numb
       disabled={busy}
       onPress={() => { setManualFields(m => !m); setError(''); }}
     />
-    <SettingsRow label={isRemote ? 'Save remote connection' : 'Connect to primary center'}>
+    <SettingsRow
+      label={isConnectedClient ? 'Update Host Mode connection' : 'Activate Client Mode'}
+      hint={isConnectedClient ? undefined : 'Stops any local database on this host, hides the duplicate sidebar entry, and auto-pushes local sessions.'}
+    >
       <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
         <SettingsButton label="Test" disabled={busy || !canSubmitDraft} onPress={() => void testConnection(true)} />
-        <SettingsButton label={isRemote ? 'Save' : 'Connect'} variant="accent" disabled={busy || !canSubmitDraft} onPress={() => void saveRemote()} />
+        <SettingsButton label={isConnectedClient ? 'Save' : 'Connect'} variant="accent" disabled={busy || !canSubmitDraft} onPress={() => void connectClient()} />
       </View>
     </SettingsRow>
   </View>;
 
+  const badge = !state
+    ? <SettingsBadge dot tone="muted" label="Checking" />
+    : isConnectedClient
+      ? (state.remoteConnected
+        ? <SettingsBadge dot tone="success" label="Connected" />
+        : <SettingsBadge dot tone="warning" label="Offline" />)
+      : <SettingsBadge dot tone="accent" label="Not paired yet" />;
+
+  return <View style={{ gap: 16 }}>
+    <SettingsSection
+      title={isConnectedClient ? 'Host center connection' : 'Connect to a Host Mode center'}
+      description={isConnectedClient
+        ? 'All Session Maps, Project Briefs, and board views on this host forward to your primary Host Mode center with zero duplicate database or token usage.'
+        : 'Paste the sw-pair:// code from your primary Host Mode machine to turn this machine into a lightweight Client Mode companion.'}
+      trailing={badge}>
+      {!state ? <SettingsRow label="Checking connection…" error={error || undefined} /> : <>
+        {isConnectedClient && <>
+          <SettingsRow
+            label={state.remoteConnected ? `Connected to ${state.remoteServerId || 'Host Mode center'}` : 'Host Mode center unreachable'}
+            hint={`${state.remoteUrl}${state.remoteTokenLast4 ? ` · token ••••${state.remoteTokenLast4}` : ''}\n${collectionHint}`}
+            error={error || state.remoteError || undefined}
+          />
+          {!!notice && <SettingsRow label={notice} />}
+          <SettingsAction label="Verify Host Mode center" hint="Test authenticated RPC reachability."
+            actionLabel={busy ? 'Testing…' : 'Test connection'} disabled={busy} onPress={() => void testConnection(false)} />
+          <SettingsAction label="Connection details" hint="Switch to a different Host Mode center or update the token."
+            actionLabel={editing ? 'Close' : 'Edit'} disabled={busy}
+            onPress={() => {
+              setError('');
+              setNotice('');
+              if (!editing) {
+                setDraftPairing('');
+                setDraftUrl(state.remoteUrl);
+                setDraftToken('');
+                setManualFields(false);
+                bumpForm(v => v + 1);
+              }
+              setEditing(open => !open);
+            }} />
+        </>}
+        {!isConnectedClient && <>
+          {!!error && <SettingsRow label="Connection check failed" error={error} />}
+          {!!notice && <SettingsRow label={notice} />}
+        </>}
+        {showForm && pairingForm}
+      </>}
+    </SettingsSection>
+
+    {isConnectedClient && prefs.status === 'ready' && (
+      <SettingsSection title="Companion sidebar">
+        <SettingsSwitch
+          label="Show sidebar entry on this host"
+          hint="Off by default while your Host Mode machine is connected in Paseo App so you only see one Session Weaver dashboard on the left."
+          disabled={prefs.saving}
+          value={prefs.values.showSidebarInRemote}
+          onValueChange={value => void prefs.save({ ...prefs.values, showSidebarInRemote: value }, prefs.revision)}
+        />
+      </SettingsSection>
+    )}
+  </View>;
+}
+
+/** Confirmation card shown when a Client Mode host selects Host Mode in the top switcher. */
+export function SwitchToHostCard({ remoteUrl, onSwitched }: { remoteUrl: string; onSwitched(): void }) {
+  const remoteRpc = useRpc(remoteCenterConfig);
+  const invalidateAll = useInvalidateCenterQueries();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function confirmSwitch() {
+    setBusy(true);
+    setError('');
+    try {
+      await remoteRpc({ action: 'clear' });
+      invalidateAll();
+      onSwitched();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not switch to Host Mode.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <SettingsSection
-    title="Center mode & remote pairing"
-    description="Primary host (e.g. always-on Mac mini) keeps the single database, models, and sidebar dashboard. Secondary hosts paste one sw-pair:// code to hide duplicate sidebar items, auto-push local sessions, and get native Map buttons."
-    trailing={badge}>
-    {!state ? <SettingsRow label="Checking center mode…" error={error || undefined} /> : isRemote ? <>
-      <SettingsRow
-        label={state.remoteConnected ? `Connected to ${state.remoteServerId || 'primary center'}` : 'Remote center unreachable'}
-        hint={`${state.remoteUrl}${state.remoteTokenLast4 ? ` · token ••••${state.remoteTokenLast4}` : ''}\n${collectionHint}`}
-        error={error || state.remoteError || undefined}
-      />
-      {!!notice && <SettingsRow label={notice} />}
-      {prefs.status === 'ready' && <SettingsSwitch
-        label="Show sidebar entry on this host"
-        hint="Off by default while the primary host is connected in Paseo App so you only see one Session Weaver dashboard on the left."
-        disabled={prefs.saving}
-        value={prefs.values.showSidebarInRemote}
-        onValueChange={value => void prefs.save({ ...prefs.values, showSidebarInRemote: value }, prefs.revision)}
-      />}
-      <SettingsAction label="Verify primary center" hint="Test authenticated RPC reachability."
-        actionLabel={busy ? 'Testing…' : 'Test connection'} disabled={busy} onPress={() => void testConnection(false)} />
-      <SettingsAction label="Remote connection" hint="Update the pairing code, URL, or bearer token."
-        actionLabel={showForm ? 'Close' : 'Edit'} disabled={busy} onPress={toggleForm} />
-      {showForm && pairingForm}
-      <SettingsAction
-        label={confirmLocal ? 'Start this host’s own local database and collectors?' : 'Return to local center'}
-        hint="Stops remote forwarding and resumes running Session Weaver locally on this host."
-        actionLabel={confirmLocal ? 'Confirm switch' : 'Use local center'}
+    title="Switch this host to Host Mode"
+    description="Host Mode runs an independent local SQLite database, session collectors, and analysis models on this machine."
+    trailing={<SettingsBadge dot tone="accent" label="Currently Client Mode" />}>
+    <SettingsRow
+      label="Currently connected to a remote Host Mode center"
+      hint={remoteUrl
+        ? `This host currently forwards to ${remoteUrl}. Switching to Host Mode stops remote forwarding and starts a local center here.`
+        : 'Switching to Host Mode stops remote forwarding and starts a local center here.'}
+      error={error || undefined}
+    />
+    <SettingsRow label="Start local Host Mode center on this machine">
+      <SettingsButton
+        label={busy ? 'Switching…' : 'Switch to Host Mode'}
+        variant="accent"
         disabled={busy}
-        onPress={() => void switchBackToLocal()}
+        onPress={() => void confirmSwitch()}
       />
-    </> : <>
-      <SettingsRow
-        label="Local center (primary host)"
-        hint={state.localPort
-          ? `Listening on ${state.localListen ?? '0.0.0.0'}:${state.localPort}${state.suggestedLocalUrl ? ` · ${state.suggestedLocalUrl}` : ''}`
-          : 'Starting local center…'}
-        error={error || undefined}
-      />
-      {!!notice && <SettingsRow label={notice} />}
-      <SettingsSwitch
-        label="Accept remote hosts"
-        hint="Bind on 0.0.0.0 so secondary hosts can connect and auto-sync their sessions. Keep off for loopback-only access."
-        disabled={busy || !state.localPort}
-        value={networkEnabled}
-        onValueChange={value => void toggleNetwork(value)}
-      />
-      <SettingsAction
-        label="One-click pairing code"
-        hint={networkEnabled
-          ? `Bundles ${state.suggestedLocalUrl ?? 'this center URL'} and bearer token into one sw-pair:// code for secondary hosts.`
-          : 'Turn on Accept remote hosts above so secondary hosts can reach this address.'}
-        actionLabel={revealedPairing ? 'Hide code' : 'Copy pairing code'}
-        disabled={busy || !state.localTokenLast4}
-        onPress={() => void toggleRevealPairing()}
-      />
-      {revealedPairing && <SettingsRow label="Pairing code (select to copy)" hint="Paste this single code on mbp or gx10 under Settings → System → Connect.">
-        <Text selectable style={{ ...font(-1), color: colors.foreground, maxWidth: '100%' }}>{revealedPairing}</Text>
-      </SettingsRow>}
-      <SettingsAction
-        label="Primary center token"
-        hint={state.localTokenLast4 ? `Bearer token ending in ••••${state.localTokenLast4} (for manual setup or API access).` : 'Generated when the local center starts.'}
-        actionLabel={revealedToken ? 'Hide token' : 'Reveal token'}
-        disabled={busy || !state.localTokenLast4}
-        onPress={() => void toggleRevealToken()}
-      />
-      {revealedToken && <SettingsRow label="Bearer token (select to copy)" hint="Keep private; grants read and RPC access to this center.">
-        <Text selectable style={{ ...font(-1), color: colors.foreground, maxWidth: '100%' }}>{revealedToken}</Text>
-      </SettingsRow>}
-      <SettingsAction
-        label="Connect to a remote center instead"
-        hint="Turn this host into a lightweight client backed by another Session Weaver host."
-        actionLabel={showForm ? 'Cancel' : 'Configure'}
-        disabled={busy}
-        onPress={toggleForm}
-      />
-      {showForm && pairingForm}
-    </>}
+    </SettingsRow>
   </SettingsSection>;
 }
 

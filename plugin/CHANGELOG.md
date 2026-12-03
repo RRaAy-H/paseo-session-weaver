@@ -1,7 +1,8 @@
-**December 3, 2026 · Onboarding Guide & Single-Sidebar Multi-Host UX**
+**December 3, 2026 · Host Mode / Client Mode Switcher, Onboarding Guide & Single-Sidebar UX**
 
-- **Single Sidebar Dashboard Across Multiple Hosts**: Secondary hosts in Remote Center mode now automatically hide their duplicate left-sidebar **Session Weaver** row whenever the primary center host is present in Paseo App (with an optional override switch under **Settings → System** and automatic fallback if the primary host isn't connected in the app).
-- **Interactive Quick Start & Bilingual Usage Guides (EN / 简体中文)**: Added a live 4-step **Quick Start** checklist in **Settings** (with multi-host companion detection and auto-collapse once configured), a first-run **Welcome** card and **Guide / 使用指南** quick-reference drawer in **Home**, and one-click clipboard copy for `sw-pair://` pairing codes.
+- **Explicit Host Mode / Client Mode Switcher**: Added a top-level **Host Mode (Primary)** vs **Client Mode (Companion)** selector in **Settings**, scoping each mode strictly to its own configuration (**Host Mode**: `Sources`, `Projects`, `Models`, `System` with client pairing/database/storage, `Version`; **Client Mode**: focused `Connection` & `Version` tabs only, with clean confirmation when switching back to Host Mode).
+- **Single Sidebar Dashboard Across Multiple Hosts**: Secondary hosts in Client Mode automatically hide their duplicate left-sidebar **Session Weaver** row whenever the Host Mode center is present in Paseo App (with an optional override switch under **Client Mode → Connection** and automatic fallback if the Host Mode machine isn't connected in the app).
+- **Interactive Quick Start & Bilingual Usage Guides (EN / 简体中文)**: Added a live mode-aware **Quick Start** checklist in **Settings** (with multi-host companion detection and auto-collapse once configured), a first-run **Welcome** card and **Guide / 使用指南** quick-reference drawer in **Home**, and one-click clipboard copy for `sw-pair://` pairing codes.
 
 **December 3, 2026 · v0.2.1 — Claude Login & Paseo Provider Fixes + One-Click Remote Pairing**
 

@@ -23,6 +23,7 @@ type SettingsTabName = 'Sources' | 'Projects' | 'Models' | 'System' | 'Version';
 type SettingsTone = 'muted' | 'accent' | 'success' | 'warning' | 'danger';
 type SettingsScreenExports = {
   SETTINGS_TABS: ReadonlyArray<{ name: SettingsTabName; icon: string; heading: string; hint: string }>;
+  CLIENT_SETTINGS_TABS: ReadonlyArray<{ name: 'Connection' | 'Version'; icon: string; heading: string; hint: string }>;
   CORE_FEATURES: ReadonlyArray<{ id: string; icon: string; title: string; short: string; where: string; tab: SettingsTabName; tabCta: string; summary: string }>;
   SECTION_MIN_HEIGHTS: { showcaseWide: number; tabPanelDesktop: number };
   resolveSettingsTab(requested?: string): SettingsTabName;
@@ -40,7 +41,7 @@ const settingsScreenPath = ['..', 'client', 'settings-screen.tsx'].join('/');
 const brandPath = ['..', 'client', 'brand.ts'].join('/');
 const releaseNotesPath = ['..', 'client', 'release-notes.tsx'].join('/');
 const guidePath = ['..', 'client', 'guide.tsx'].join('/');
-const { CORE_FEATURES, SECTION_MIN_HEIGHTS, deriveSettingsStatus, formatOverviewBody, resolveSettingsTab, SETTINGS_TABS } =
+const { CLIENT_SETTINGS_TABS, CORE_FEATURES, SECTION_MIN_HEIGHTS, deriveSettingsStatus, formatOverviewBody, resolveSettingsTab, SETTINGS_TABS } =
   (await import(/* @vite-ignore */ settingsScreenPath)) as SettingsScreenExports;
 const { SESSION_WEAVER_ICON } = (await import(/* @vite-ignore */ brandPath)) as { SESSION_WEAVER_ICON: { svg: string } };
 const { RELEASE_NOTES_MAX_HEIGHT } = (await import(/* @vite-ignore */ releaseNotesPath)) as { RELEASE_NOTES_MAX_HEIGHT: { desktop: number; compact: number } };
@@ -65,8 +66,9 @@ const PLUGIN_DIR = resolve(import.meta.dirname, '..');
 const readPluginFile = (relativePath: string) => readFileSync(resolve(PLUGIN_DIR, relativePath), 'utf8');
 
 describe('settings screen metadata & helpers', () => {
-  it('exposes the five settings tabs in order and resolves tab params cleanly', () => {
+  it('exposes the five Host Mode tabs and two Client Mode tabs in order and resolves tab params cleanly', () => {
     expect(SETTINGS_TABS.map(tab => tab.name)).toEqual(['Sources', 'Projects', 'Models', 'System', 'Version']);
+    expect(CLIENT_SETTINGS_TABS.map(tab => tab.name)).toEqual(['Connection', 'Version']);
     expect(resolveSettingsTab()).toBe('Sources');
     expect(resolveSettingsTab('Version')).toBe('Version');
     expect(resolveSettingsTab('projects')).toBe('Projects');
@@ -127,13 +129,13 @@ describe('settings screen metadata & helpers', () => {
       center: { running: true, reason: '', mode: 'remote', remoteUrl: 'http://mac-mini:7718', remoteConnected: true },
       selectedHostsCount: 0,
       stoppedMaps: 0,
-    })).toEqual({ pill: { label: 'Remote center · online', tone: 'success' }, tabAlerts: {} });
+    })).toEqual({ pill: { label: 'Client mode · online', tone: 'success' }, tabAlerts: {} });
 
     expect(deriveSettingsStatus({
       center: { running: false, reason: 'ECONNREFUSED', mode: 'remote', remoteUrl: 'http://mac-mini:7718', remoteConnected: false },
       selectedHostsCount: 0,
       stoppedMaps: 2,
-    })).toEqual({ pill: { label: 'Remote center · offline', tone: 'warning' }, tabAlerts: { System: 'warning', Projects: 'warning' } });
+    })).toEqual({ pill: { label: 'Client mode · offline', tone: 'warning' }, tabAlerts: { System: 'warning', Projects: 'warning' } });
   });
 
   it('auto-hides duplicate sidebar rows on remote companion hosts and drives Quick Start state', () => {
@@ -179,7 +181,7 @@ describe('settings screen metadata & helpers', () => {
       selectedHostsCount: 0,
       hasReadyProvider: false,
       otherHosts: [{ serverId: 'srv_primary', label: 'Mac mini' }],
-    })).toEqual({ hostsDone: true, modelsDone: true, doneCount: 2, totalCore: 2, isComplete: true, showCompanionBanner: false });
+    })).toEqual({ hostsDone: true, modelsDone: true, doneCount: 1, totalCore: 1, isComplete: true, showCompanionBanner: false });
 
     expect(Object.keys(guideMessages.resources['zh-CN']).sort()).toEqual(Object.keys(guideMessages.resources.en).sort());
   });

@@ -14,10 +14,10 @@ import { modelSettings } from '../shared/models.ts';
 import { catalogOverview, centerStatus, settings } from '../shared/settings.ts';
 import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
 import { useCatalogDetails } from './catalog-details.ts';
-import { SettingsQuickStart } from './guide.tsx';
+import { ModeSwitcher, SettingsQuickStart, type CenterUiMode } from './guide.tsx';
 import { ModelSettings } from './models.tsx';
 import { ReleaseNotes } from './release-notes.tsx';
-import { DatabaseSettings, HostSettings, RemoteCenterSettings, StoragePreferences } from './settings-controls.tsx';
+import { ClientConnectionSettings, DatabaseSettings, HostPairingSettings, HostSettings, StoragePreferences, SwitchToHostCard } from './settings-controls.tsx';
 import { SettingsBadge, SettingsLook, SettingsRow, SettingsSection, settingsLook, useSettingsLook, type SettingsTone } from './settings-look.tsx';
 import { SourceSettings } from './source-settings.tsx';
 
@@ -46,8 +46,23 @@ export const SETTINGS_TABS = [
   {
     name: 'System',
     icon: 'HardDrive',
-    heading: 'Center, Database & Storage',
-    hint: 'Pair secondary hosts with a primary center, check database health, and control how much tool detail history is retained.',
+    heading: 'Client Pairing, Database & Storage',
+    hint: 'Share a sw-pair:// pairing code with Client Mode hosts, check database health, and control tool detail retention.',
+  },
+  {
+    name: 'Version',
+    icon: 'Info',
+    heading: 'Build & Updates',
+    hint: 'Read offline release notes for this installed build and check GitHub for newer releases.',
+  },
+] as const;
+
+export const CLIENT_SETTINGS_TABS = [
+  {
+    name: 'Connection',
+    icon: 'Link2',
+    heading: 'Host Connection & Companion',
+    hint: 'Pair with your Host Mode center via one sw-pair:// code, inspect live session push, and control companion sidebar display.',
   },
   {
     name: 'Version',
@@ -58,6 +73,7 @@ export const SETTINGS_TABS = [
 ] as const;
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number]['name'];
+export type ClientSettingsTab = (typeof CLIENT_SETTINGS_TABS)[number]['name'];
 
 export const CORE_FEATURES = [
   {
@@ -146,10 +162,10 @@ export function deriveSettingsStatus(input: {
 
   if (input.center?.mode === 'remote') {
     if (input.center.remoteConnected) {
-      return { pill: { label: 'Remote center · online', tone: 'success' }, tabAlerts };
+      return { pill: { label: 'Client mode · online', tone: 'success' }, tabAlerts };
     }
     tabAlerts.System = 'warning';
-    return { pill: { label: 'Remote center · offline', tone: 'warning' }, tabAlerts };
+    return { pill: { label: 'Client mode · offline', tone: 'warning' }, tabAlerts };
   }
   if (input.center && !input.center.running) {
     tabAlerts.System = 'warning';
@@ -570,9 +586,10 @@ const SettingsTabsSection = memo(function SettingsTabsSection({
   requestedTab,
   tabAlerts,
   selectTabRef,
-  isRemoteMode,
+  actualMode,
+  viewMode,
   remoteUrl,
-  openPairingForm,
+  onResetViewMode,
 }: {
   surfaceProps: PluginSurfaceProps & { params?: Record<string, string>; embedded?: boolean };
   colors: Colors;
@@ -581,21 +598,83 @@ const SettingsTabsSection = memo(function SettingsTabsSection({
   requestedTab?: string;
   tabAlerts: Partial<Record<SettingsTab, SettingsTone>>;
   selectTabRef: MutableRefObject<(tab: SettingsTab) => void>;
-  isRemoteMode: boolean;
+  actualMode: CenterUiMode;
+  viewMode: CenterUiMode;
   remoteUrl: string;
-  openPairingForm: number;
+  onResetViewMode(): void;
 }) {
   const { font } = useSettingsLook();
-  const [tab, select] = useState<SettingsTab>(() => resolveSettingsTab(requestedTab));
+  const [hostTab, selectHostTab] = useState<SettingsTab>(() => resolveSettingsTab(requestedTab));
+  const [clientTab, selectClientTab] = useState<ClientSettingsTab>(() =>
+    requestedTab?.trim().toLowerCase() === 'version' ? 'Version' : 'Connection',
+  );
 
   useEffect(() => {
-    selectTabRef.current = select;
+    selectTabRef.current = selectHostTab;
   }, [selectTabRef]);
   useEffect(() => {
-    if (requestedTab) select(resolveSettingsTab(requestedTab));
+    if (!requestedTab) return;
+    selectHostTab(resolveSettingsTab(requestedTab));
+    if (requestedTab.trim().toLowerCase() === 'version') selectClientTab('Version');
   }, [requestedTab]);
 
-  const activeTab = SETTINGS_TABS.find(s => s.name === tab) ?? SETTINGS_TABS[0];
+  if (viewMode === 'client') {
+    const activeClientTab = CLIENT_SETTINGS_TABS.find(s => s.name === clientTab) ?? CLIENT_SETTINGS_TABS[0];
+    return <View style={{ gap: 20 }}>
+      <View style={{ gap: 10, paddingHorizontal: compact ? 0 : 4 }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View accessibilityRole="tablist" accessibilityLabel="Client Mode settings sections"
+            style={{ flexDirection: 'row', alignItems: 'stretch', gap: 2, borderRadius: 8, padding: 3, minHeight: compact ? 36 : 32, backgroundColor: colors.surface2 }}>
+            {CLIENT_SETTINGS_TABS.map(s => {
+              const selected = clientTab === s.name;
+              const alertTone = s.name === 'Connection' ? tabAlerts.System : undefined;
+              return <Pressable key={s.name} accessibilityRole="tab" accessibilityLabel={alertTone ? `${s.name}, needs attention` : s.name}
+                accessibilityState={{ selected }} hitSlop={compact ? { top: 4, bottom: 4 } : undefined}
+                onPress={() => selectClientTab(s.name)} style={({ pressed }) => ({
+                  flexDirection: 'row', alignItems: 'center', gap: 6,
+                  paddingHorizontal: compact ? 10 : 12, paddingVertical: 4,
+                  borderWidth: 1, borderColor: selected ? colors.border : 'transparent',
+                  borderRadius: 6, backgroundColor: selected ? colors.surface0 : 'transparent',
+                  opacity: pressed ? 0.78 : 1,
+                })}>
+                <Icon name={s.icon} size={14} color={selected ? colors.foreground : colors.foregroundMuted} />
+                <Text numberOfLines={1} style={{ ...font(-1), color: selected ? colors.foreground : colors.foregroundMuted, fontWeight: selected ? '600' : '400' }}>{s.name}</Text>
+                {alertTone && <View style={{
+                  width: 6, height: 6, borderRadius: 3,
+                  backgroundColor: alertTone === 'danger' ? colors.statusDanger : alertTone === 'warning' ? colors.statusWarning : colors.accent,
+                }} />}
+              </Pressable>;
+            })}
+          </View>
+        </ScrollView>
+        <View style={{ gap: 2 }}>
+          <Text accessibilityRole="header" style={{ color: colors.foreground, ...font(1), fontWeight: '600' }}>{activeClientTab.heading}</Text>
+          <Text style={{ color: colors.foregroundMuted, ...font(-1) }}>{activeClientTab.hint}</Text>
+        </View>
+      </View>
+
+      <View style={{ minHeight: compact ? undefined : SECTION_MIN_HEIGHTS.tabPanelDesktop }}>
+        {clientTab === 'Connection' && <Columns wide={wide}
+          left={<ClientConnectionSettings onConnected={onResetViewMode} />}
+          right={actualMode === 'client'
+            ? <SourceSettings hostId={surfaceProps.host.id} />
+            : <SettingsSection title="What Client Mode does">
+              <SettingsRow label="No local database or duplicate models" hint="All analysis, storage, and token usage stay on your single Host Mode machine." />
+              <SettingsRow label="Native Map buttons on this host" hint="Adds the Map pill above every composer and auto-following Explorer Session Maps here." />
+              <SettingsRow label="Automatic session sync & single sidebar" hint="Pushes this host’s sessions automatically and hides the duplicate sidebar dashboard while your Host Mode machine is in Paseo App." />
+            </SettingsSection>} />}
+        {clientTab === 'Version' && <ReleaseNotes colors={colors} />}
+      </View>
+    </View>;
+  }
+
+  if (actualMode === 'client') {
+    return <View style={{ minHeight: compact ? undefined : SECTION_MIN_HEIGHTS.tabPanelDesktop }}>
+      <SwitchToHostCard remoteUrl={remoteUrl} onSwitched={onResetViewMode} />
+    </View>;
+  }
+
+  const activeTab = SETTINGS_TABS.find(s => s.name === hostTab) ?? SETTINGS_TABS[0];
 
   return <View style={{ gap: 20 }}>
     {/* Segmented tab bar + active tab title/intro, adapted from Better Paseo's settings pattern */}
@@ -604,11 +683,11 @@ const SettingsTabsSection = memo(function SettingsTabsSection({
         <View accessibilityRole="tablist" accessibilityLabel="Session Weaver settings sections"
           style={{ flexDirection: 'row', alignItems: 'stretch', gap: 2, borderRadius: 8, padding: 3, minHeight: compact ? 36 : 32, backgroundColor: colors.surface2 }}>
           {SETTINGS_TABS.map(s => {
-            const selected = tab === s.name;
+            const selected = hostTab === s.name;
             const alertTone = tabAlerts[s.name];
             return <Pressable key={s.name} accessibilityRole="tab" accessibilityLabel={alertTone ? `${s.name}, needs attention` : s.name}
               accessibilityState={{ selected }} hitSlop={compact ? { top: 4, bottom: 4 } : undefined}
-              onPress={() => select(s.name)} style={({ pressed }) => ({
+              onPress={() => selectHostTab(s.name)} style={({ pressed }) => ({
                 flexDirection: 'row', alignItems: 'center', gap: 6,
                 paddingHorizontal: compact ? 10 : 12, paddingVertical: 4,
                 borderWidth: 1, borderColor: selected ? colors.border : 'transparent',
@@ -633,40 +712,13 @@ const SettingsTabsSection = memo(function SettingsTabsSection({
     </View>
 
     <View style={{ minHeight: compact ? undefined : SECTION_MIN_HEIGHTS.tabPanelDesktop }}>
-      {tab === 'Sources' && <Columns wide={wide}
-        left={isRemoteMode
-          ? <SettingsSection title="Collection hosts" trailing={<SettingsBadge dot tone="accent" label="Remote client" />}>
-            <SettingsRow
-              label="Collection runs on the primary center"
-              hint={remoteUrl
-                ? `This host connects to ${remoteUrl} as a lightweight client — no duplicate collectors run here. Manage collection hosts on the primary center, or switch back in System.`
-                : 'This host runs in Remote Center mode. Manage collection hosts on the primary center, or switch back in System.'}
-            />
-          </SettingsSection>
-          : <HostSettings {...surfaceProps} />}
-        right={<SourceSettings hostId={surfaceProps.host.id} />} />}
-      {tab === 'Projects' && <Columns wide={wide} left={<AreaSettings hostId={surfaceProps.host.id} />} right={<SessionMapSettings hostId={surfaceProps.host.id} />} />}
-      {tab === 'Models' && (isRemoteMode
-        ? <SettingsSection title="Providers & Models" trailing={<SettingsBadge dot tone="accent" label="Remote client" />}>
-          <SettingsRow
-            label="Managed on the primary center"
-            hint={remoteUrl
-              ? `Analysis providers, API keys, and Steward models are configured on ${remoteUrl}. This host forwards live Session Maps and boards without duplicate model runs.`
-              : 'Analysis providers and models are configured on the primary center host.'}
-          />
-        </SettingsSection>
-        : <ModelSettings wide={wide} />)}
-      {tab === 'System' && <Columns wide={wide}
-        left={<View style={{ gap: 16 }}><RemoteCenterSettings autoOpenForm={openPairingForm} /><DatabaseSettings /></View>}
-        right={isRemoteMode
-          ? <SettingsSection title="Tool detail storage">
-            <SettingsRow
-              label="Managed on primary center"
-              hint={remoteUrl ? `Tool detail retention is configured on ${remoteUrl}.` : 'Tool detail retention is configured on the primary center host.'}
-            />
-          </SettingsSection>
-          : <StoragePreferences />} />}
-      {tab === 'Version' && <ReleaseNotes colors={colors} />}
+      {hostTab === 'Sources' && <Columns wide={wide} left={<HostSettings {...surfaceProps} />} right={<SourceSettings hostId={surfaceProps.host.id} />} />}
+      {hostTab === 'Projects' && <Columns wide={wide} left={<AreaSettings hostId={surfaceProps.host.id} />} right={<SessionMapSettings hostId={surfaceProps.host.id} />} />}
+      {hostTab === 'Models' && <ModelSettings wide={wide} />}
+      {hostTab === 'System' && <Columns wide={wide}
+        left={<View style={{ gap: 16 }}><HostPairingSettings /><DatabaseSettings /></View>}
+        right={<StoragePreferences />} />}
+      {hostTab === 'Version' && <ReleaseNotes colors={colors} />}
     </View>
   </View>;
 });
@@ -697,13 +749,16 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
   const look = useMemo(() => settingsLook(props.theme, compact), [props.theme, compact]);
   const root = useRef<View>(null);
   const selectTabRef = useRef<(tab: SettingsTab) => void>(() => {});
-  const [openPairingForm, bumpOpenPairingForm] = useState(0);
+  const [selectedMode, setSelectedMode] = useState<CenterUiMode>();
   const handleSelectTab = useCallback((next: SettingsTab) => {
+    setSelectedMode('host');
     selectTabRef.current(next);
   }, []);
   const handleConnectCompanion = useCallback(() => {
-    selectTabRef.current('System');
-    bumpOpenPairingForm(v => v + 1);
+    setSelectedMode('client');
+  }, []);
+  const handleResetViewMode = useCallback(() => {
+    setSelectedMode(undefined);
   }, []);
 
   // Share query keys with child panels so header status & tab badges add no duplicate requests.
@@ -716,6 +771,8 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
   const readModels = useRpc(modelSettings);
   const centerQuery = useQuery({ queryKey: ['task-manager-center-status', props.host.id], queryFn: () => readCenter({}), staleTime: 10_000, retry: false });
   const isRemoteMode = centerQuery.data?.mode === 'remote';
+  const actualMode: CenterUiMode = isRemoteMode ? 'client' : 'host';
+  const viewMode: CenterUiMode = selectedMode ?? actualMode;
   const overviewQuery = useQuery({ queryKey: ['task-board', props.host.id, 'overview', {}], queryFn: () => readOverview({}), staleTime: 10_000, retry: false });
   const queueQuery = useQuery({ queryKey: ['task-manager-map-queue', props.host.id], queryFn: () => readQueue({}), staleTime: Infinity, retry: false });
   const modelsQuery = useQuery({
@@ -759,9 +816,11 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
 
   const content = <SettingsLook.Provider value={look}>
     <SettingsIntro colors={colors} compact={compact} wide={showcaseWide} stackedPreview={stackedPreview} statusPill={statusPill} onSelectTab={handleSelectTab} />
+    <ModeSwitcher colors={colors} compact={compact} actualMode={actualMode} selectedMode={viewMode} onSelectMode={setSelectedMode} />
     <SettingsQuickStart
       colors={colors}
       compact={compact}
+      viewMode={viewMode}
       isRemoteMode={isRemoteMode}
       remoteConnected={Boolean(centerQuery.data?.remoteConnected)}
       remoteUrl={remoteUrl}
@@ -773,7 +832,7 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
     />
     <SettingsTabsSection surfaceProps={props} colors={colors} compact={compact} wide={wide}
       requestedTab={props.params?.tab} tabAlerts={tabAlerts} selectTabRef={selectTabRef}
-      isRemoteMode={isRemoteMode} remoteUrl={remoteUrl} openPairingForm={openPairingForm} />
+      actualMode={actualMode} viewMode={viewMode} remoteUrl={remoteUrl} onResetViewMode={handleResetViewMode} />
     <SettingsFooter colors={colors} host={props.host} embedded={!!props.embedded} />
   </SettingsLook.Provider>;
 
