@@ -29,6 +29,8 @@ export type HomeLine = {
   /** The first item of Next. */
   next_step: string | null;
   sessions: SessionCounts;
+  /** Distinct hosts (`sessions.machine`) linked to this project. */
+  hosts: string[];
   /** When the project's record last changed. */
   updated_at: string;
   /** The clock of both `quiet` and the greyed line: a week without anything said in its sessions. */
@@ -45,13 +47,15 @@ export type ClosedLine = {
   stage: ClosedStage;
   /** When it reached that stage. */
   ended_at: string;
+  /** Distinct hosts linked to this project. */
+  hosts: string[];
 };
 
 export type HomeLines = {
   /** Focus before Later; within a tier by priority, then needs you before moving before quiet, then latest activity. */
   lines: HomeLine[];
   /** The sessions linked to no project. `null` when the lines are limited to an area: such sessions have none. */
-  no_project: { health: Health; sessions: SessionCounts; last_activity_at: string | null } | null;
+  no_project: { health: Health; sessions: SessionCounts; last_activity_at: string | null; hosts: string[] } | null;
   /** Projects that are done, abandoned or merged, the latest to end first. */
   closed: ClosedLine[];
 };
@@ -109,6 +113,7 @@ function survey(db: DatabaseSync, now: Date, area: string | undefined, language:
           sentence: firstActive('status', 'sentence'),
           next_step: firstActive('now_next', 'next'),
           sessions: sessions.counts,
+          hosts: sessions.hosts,
           updated_at: project.changed ?? project.created_at,
           last_activity_at: lastActivityAt,
         },
@@ -141,7 +146,7 @@ export function homeLines(db: DatabaseSync, now: Date, scope: { area?: string },
       ),
     no_project:
       scope.area === undefined
-        ? { health: healthOf(unlinked.counts, unlinked.last_activity_at, now), sessions: unlinked.counts, last_activity_at: unlinked.last_activity_at }
+        ? { health: healthOf(unlinked.counts, unlinked.last_activity_at, now), sessions: unlinked.counts, last_activity_at: unlinked.last_activity_at, hosts: unlinked.hosts }
         : null,
     closed: projects
       .filter((project) => project.isClosed)
@@ -149,6 +154,7 @@ export function homeLines(db: DatabaseSync, now: Date, scope: { area?: string },
         project_id: line.project_id, title: line.title, template: line.template, area: line.area, stage: line.stage as ClosedStage,
         // A merge applied from its target is filed under the target, so the merged project has no closing event of its own.
         ended_at: ended_at ?? line.updated_at,
+        hosts: line.hosts,
       }))
       .sort((a, b) => compareText(b.ended_at, a.ended_at)),
   };

@@ -11,11 +11,11 @@ export type CenterUiMode = 'host' | 'client';
 
 const ZH_MESSAGES = {
   modeHeading: '运行模式',
-  modeHint: '只需在 1 台常开主机使用 Host Mode，其余主机选 Client Mode 一键接入。',
+  modeHint: '1 台常开主机开 Host Mode 就能管理并查看所有主机的看板与 Map；只有需要本机聊天框「Map」按钮的常用机才需装 Client Mode。',
   hostModeTitle: 'Host Mode（主中心）',
-  hostModeDesc: '运行唯一 SQLite 数据库、采集与模型分析，显示唯一的左侧 Dashboard，并可生成配对码供其他主机接入。',
-  clientModeTitle: 'Client Mode（客户端）',
-  clientModeDesc: '不建本地库、不花重复 Token；自动隐藏重复侧栏、自动推送本机会话，并为本机对话提供原生 Map 按钮。',
+  hostModeDesc: '运行唯一 SQLite 数据库、采集与模型分析，提供统一看板；仅装这 1 台即可在项目页直接点开所有已配对主机的 Session Map，也可生成配对码。',
+  clientModeTitle: 'Client Mode（可选伴侣）',
+  clientModeDesc: '完全可选——仅当你想在这台机器的聊天框上方直接看到原生「Map」按钮时开启（Paseo 按主机隔离聊天框 UI）。不建本地库、自动隐藏重复侧栏并自动推送本机会话。',
   modeActiveBadge: '当前运行',
   modePreviewBadge: '切换预览',
   quickStartTitle: '快速上手与配置向导',
@@ -74,11 +74,11 @@ export const guideMessages = defineTranslations({
   resources: {
     en: {
       modeHeading: 'Operating Mode',
-      modeHint: 'Run Host Mode on one always-on machine and Client Mode on your other machines.',
+      modeHint: 'One Host Mode machine covers all hosts in the dashboard and Session Maps; install Client Mode only on machines where you want native Map pills above chat composers.',
       hostModeTitle: 'Host Mode (Primary)',
-      hostModeDesc: 'Runs the single SQLite database, session collectors, analysis models, and unified sidebar dashboard, and generates sw-pair:// codes for Client hosts.',
-      clientModeTitle: 'Client Mode (Companion)',
-      clientModeDesc: 'No local DB or duplicate token spend. Auto-hides the duplicate sidebar entry, auto-pushes local sessions, and adds native Map buttons on this host.',
+      hostModeDesc: 'Runs the single SQLite database, session collectors, analysis models, and unified dashboard. Sufficient on its own to view every paired host’s projects and Session Maps.',
+      clientModeTitle: 'Client Mode (Optional Companion)',
+      clientModeDesc: 'Optional — only needed on machines where you want the native Map pill directly above chat composers (Paseo scopes composer UI per host). No local DB; auto-hides the duplicate sidebar and auto-pushes local sessions.',
       modeActiveBadge: 'Active',
       modePreviewBadge: 'Switch',
       quickStartTitle: 'Quick Start & Setup Guide',

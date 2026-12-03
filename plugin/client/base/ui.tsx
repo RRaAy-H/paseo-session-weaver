@@ -161,9 +161,10 @@ export function HealthBar({ health }: { health: Health }): ReactElement {
 export const SESSION_STATES = ['needs_input', 'failed', 'review', 'running'] as const;
 export type SessionState = (typeof SESSION_STATES)[number];
 export const SESSION_STATE_LABELS: Record<SessionState, string> = { needs_input: 'Needs input', failed: 'Failed', review: 'To review', running: 'Running' };
+const SESSION_SHORT_LABELS: Record<SessionState, string> = { needs_input: 'input', failed: 'failed', review: 'review', running: 'running' };
 
 /** A session state in the host's status-mark language: hollow amber ring, red dot, green dot, open blue ring. */
-export function SessionMark({ state, count }: { state: SessionState; count?: number }): ReactElement {
+export function SessionMark({ state, count, showLabel = false }: { state: SessionState; count?: number; showLabel?: boolean }): ReactElement {
   const { colors } = useBase().theme;
   const mark: ViewStyle = {
     needs_input: { borderWidth: 2, borderColor: colors.statusWarning },
@@ -171,18 +172,19 @@ export function SessionMark({ state, count }: { state: SessionState; count?: num
     review: { backgroundColor: colors.statusSuccess },
     running: { borderWidth: 2, borderColor: colors.accent, borderRightColor: colors.surface2 },
   }[state];
+  const tone: Tone = ({ needs_input: 'warning', failed: 'danger', review: 'success', running: 'accent' } as const)[state];
   return <View accessibilityLabel={(count === undefined ? '' : count + ' ') + SESSION_STATE_LABELS[state].toLowerCase()} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-    <View style={[{ width: 9, height: 9, borderRadius: 4.5 }, mark]} />
-    {count !== undefined && <Txt size="small">{count}</Txt>}
+    <View style={[{ width: 8, height: 8, borderRadius: 4 }, mark]} />
+    {count !== undefined && <Txt size="small" tone={showLabel ? tone : 'normal'}>{showLabel ? `${count} ${SESSION_SHORT_LABELS[state]}` : count}</Txt>}
   </View>;
 }
 
 /** Session counts by state; a state with none is not drawn, and a dash stands for no session at all. */
-export function SessionMarks({ counts }: { counts: Record<SessionState, number> }): ReactElement {
+export function SessionMarks({ counts, showLabels = false, hideEmpty = false }: { counts: Record<SessionState, number>; showLabels?: boolean; hideEmpty?: boolean }): ReactElement | null {
   const present = SESSION_STATES.filter((state) => counts[state] > 0);
-  if (present.length === 0) return <Txt size="small" tone="muted">—</Txt>;
-  return <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
-    {present.map((state) => <SessionMark key={state} state={state} count={counts[state]} />)}
+  if (present.length === 0) return hideEmpty ? null : <Txt size="small" tone="muted">—</Txt>;
+  return <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: showLabels ? 10 : 8 }}>
+    {present.map((state) => <SessionMark key={state} state={state} count={counts[state]} showLabel={showLabels} />)}
   </View>;
 }
 

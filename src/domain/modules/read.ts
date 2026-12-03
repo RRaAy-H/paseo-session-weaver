@@ -99,10 +99,12 @@ export type SessionSummary = {
   last_activity_at: string | null;
   /** The sessions that need the user, longest wait first. */
   waiting: Array<{ key: string; title: string; bucket: WaitingBucket; since: string }>;
+  /** Distinct host labels (`sessions.machine`) across all tracked sessions in this group, sorted alphabetically. */
+  hosts: string[];
 };
 
 export function noSessions(): SessionSummary {
-  return { counts: { needs_input: 0, failed: 0, review: 0, running: 0, done: 0 }, last_activity_at: null, waiting: [] };
+  return { counts: { needs_input: 0, failed: 0, review: 0, running: 0, done: 0 }, last_activity_at: null, waiting: [], hosts: [] };
 }
 
 /**
@@ -125,6 +127,7 @@ export function summarizeSessions(db: DatabaseSync, now: Date): { byProject: Map
   for (const session of listSessions(db, {}, now)) {
     if (session.ignored || session.merged_into !== null) continue;
     const { bucket } = session;
+    const host = session.machine?.trim() || '';
     const activity = later(lastTurn.get(session.key) ?? null, session.status_changed_at);
     const summaries = (linksOf.get(session.key) ?? []).map((link) => {
       const found = byProject.get(link.project_id) ?? noSessions();
@@ -133,6 +136,7 @@ export function summarizeSessions(db: DatabaseSync, now: Date): { byProject: Map
     });
     for (const summary of summaries.length > 0 ? summaries : [unlinked]) {
       summary.last_activity_at = later(summary.last_activity_at, activity);
+      if (host !== '' && !summary.hosts.includes(host)) summary.hosts.push(host);
       // An ended session with nothing left for the user is history, not a state to show.
       if (bucket === 'done' && session.lifecycle !== 'live') continue;
       summary.counts[bucket] += 1;
@@ -141,7 +145,10 @@ export function summarizeSessions(db: DatabaseSync, now: Date): { byProject: Map
       }
     }
   }
-  for (const summary of [...byProject.values(), unlinked]) summary.waiting.sort((a, b) => compareText(a.since, b.since));
+  for (const summary of [...byProject.values(), unlinked]) {
+    summary.waiting.sort((a, b) => compareText(a.since, b.since));
+    summary.hosts.sort(compareText);
+  }
   return { byProject, unlinked };
 }
 
@@ -155,15 +162,26 @@ export type BoardSession = {
   /** `permission`, `question`, the error's first line, `finished`, `offline`. */
   reason: string | null;
   since: string;
+  /** Host machine label where this session ran (`sessions.machine`). */
+  host: string | null;
+  /** True when included as a recent ended session rather than an active/waiting one. */
+  ended?: boolean;
 };
 
 const BUCKET_ORDER: SessionBucket[] = ['needs_input', 'failed', 'review', 'running', 'done'];
+const DEFAULT_RECENT_LIMIT = 12;
 
 /**
  * The sessions the counts of a project add up (see `summarizeSessions`), or those of no project for `null`: the ones
- * that need the user first, the longest wait first within a bucket.
+ * that need the user first, the longest wait first within a bucket. When `includeRecent` is set, also appends recent
+ * ended sessions (newest first) so users can open their Session Maps directly from the project page.
  */
-export function listBoardSessions(db: DatabaseSync, now: Date, projectId: string | null): BoardSession[] {
+export function listBoardSessions(
+  db: DatabaseSync,
+  now: Date,
+  projectId: string | null,
+  opts: { includeRecent?: boolean; recentLimit?: number } = {},
+): BoardSession[] {
   const linked = new Set(
     db
       .prepare(
@@ -173,18 +191,34 @@ export function listBoardSessions(db: DatabaseSync, now: Date, projectId: string
       .all(projectId)
       .map((link) => String(link.session_key)),
   );
-  return listSessions(db, {}, now)
-    .filter((session) => !session.ignored && session.merged_into === null && linked.has(session.key) === (projectId !== null))
+  const matching = listSessions(db, {}, now)
+    .filter((session) => !session.ignored && session.merged_into === null && linked.has(session.key) === (projectId !== null));
+
+  const toRow = (session: (typeof matching)[number], ended?: boolean): BoardSession => ({
+    key: session.key,
+    address: 's:' + session.short_id,
+    title: session.title || session.short_id,
+    bucket: session.bucket,
+    reason: session.bucket_reason,
+    since: ended ? (session.last_seen ?? session.status_changed_at ?? now.toISOString()) : (session.bucket_since ?? session.status_changed_at ?? session.last_seen),
+    host: session.machine?.trim() || null,
+    ...(ended ? { ended: true } : {}),
+  });
+
+  const active = matching
     .filter((session) => !(session.bucket === 'done' && session.lifecycle !== 'live'))
-    .map((session) => ({
-      key: session.key,
-      address: 's:' + session.short_id,
-      title: session.title || session.short_id,
-      bucket: session.bucket,
-      reason: session.bucket_reason,
-      since: session.bucket_since ?? session.status_changed_at ?? session.last_seen,
-    }))
+    .map((session) => toRow(session))
     .sort((a, b) => BUCKET_ORDER.indexOf(a.bucket) - BUCKET_ORDER.indexOf(b.bucket) || compareText(a.since, b.since));
+
+  if (!opts.includeRecent) return active;
+
+  const limit = opts.recentLimit ?? DEFAULT_RECENT_LIMIT;
+  const recent = matching
+    .filter((session) => session.bucket === 'done' && session.lifecycle !== 'live')
+    .map((session) => toRow(session, true))
+    .sort((a, b) => compareText(b.since, a.since))
+    .slice(0, limit);
+  return [...active, ...recent];
 }
 
 /** An item on a card. Its sources are counted, not listed; `getModuleItems` has them. */
@@ -246,6 +280,7 @@ export type ProjectBoard = {
   updated_at: string;
   last_activity_at: string;
   sessions: SessionCounts;
+  hosts: string[];
   /** The template's modules in order; the four common ones while the project has no template. */
   modules: BoardModule[];
 };
@@ -284,6 +319,7 @@ export function getProjectBoard(db: DatabaseSync, now: Date, id: string, languag
     updated_at: lastEvent?.recorded_at ?? project.created_at,
     last_activity_at: lastActivityAt,
     sessions: sessions.counts,
+    hosts: sessions.hosts,
     modules: modulesOf(project.template).map((moduleId) => {
       const module = MODULES[moduleId];
       return {

@@ -130,9 +130,9 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
       }),
     };
   }));
-  server.handle(baseSessions, ({ project }) => read(({ db }, now) => {
+  server.handle(baseSessions, ({ project, include_recent }) => read(({ db }, now) => {
     const agent = db.prepare(agentObservation);
-    return listBoardSessions(db, now, project ?? null).map(({ key, ...session }) => ({
+    return listBoardSessions(db, now, project ?? null, { includeRecent: include_recent }).map(({ key, ...session }) => ({
       ...session, agent: (agent.get(key) as { agentId: string; serverId: string } | undefined) ?? null,
     }));
   }));

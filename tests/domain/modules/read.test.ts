@@ -159,6 +159,7 @@ test('a home line carries health, position, the sentence, the next step, session
     sentence: '导入已合并，在排查大文件超时。',
     next_step: '先补上回归测试。',
     sessions: { needs_input: 0, failed: 0, review: 0, running: 1, done: 0 },
+    hosts: ['laptop'],
     updated_at: ago(-1),
     // The project was made at NOW, later than its session last changed.
     last_activity_at: NOW,
@@ -197,8 +198,8 @@ test('Focus is P0 and P1, Later is the rest, and closed projects are listed apar
 
   const home = homeLines(t.db, now, {});
   expect(home.closed).toEqual([
-    { project_id: dropped, title: 'Dropped', template: 'research', area: null, stage: 'abandoned', ended_at: NOW },
-    { project_id: done, title: 'Done', template: null, area: null, stage: 'done', ended_at: ago(48) },
+    { project_id: dropped, title: 'Dropped', template: 'research', area: null, stage: 'abandoned', ended_at: NOW, hosts: [] },
+    { project_id: done, title: 'Done', template: null, area: null, stage: 'done', ended_at: ago(48), hosts: [] },
   ]);
   expect(home.lines.map((entry) => [entry.project_id, entry.tier])).toEqual([
     [p0, 'focus'], [p1, 'focus'], [parked, 'later'], [p2, 'later'], [p3, 'later'], [unset, 'later'],
@@ -241,6 +242,7 @@ test('sessions linked to no project add up to the "No project" line', () => {
     health: 'needs_you',
     sessions: { needs_input: 1, failed: 0, review: 0, running: 1, done: 1 },
     last_activity_at: ago(1),
+    hosts: ['laptop'],
   });
 });
 

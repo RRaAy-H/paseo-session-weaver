@@ -1,5 +1,5 @@
-import { Children, type ComponentType, type ReactElement, type ReactNode } from 'react';
-import { View, type ViewStyle } from 'react-native';
+import { Children, useState, type ComponentType, type ReactElement, type ReactNode } from 'react';
+import { Pressable, View, type ViewStyle } from 'react-native';
 
 import { counted, daysUntil, monthDay, weekday, type ModuleId } from '../../../src/domain/modules/definition.ts';
 
@@ -72,16 +72,45 @@ function NowNext({ card }: { card: Card }): ReactElement {
 }
 
 function Goal({ card }: { card: Card }): ReactElement {
-  return <>
+  const objective = listOf(card, 'objective');
+  const criteria = listOf(card, 'done_criteria');
+  const nonGoals = listOf(card, 'non_goals');
+  const why = listOf(card, 'why');
+  const detailCount = criteria.shown.length + criteria.below_line + nonGoals.shown.length + nonGoals.below_line + why.shown.length + why.below_line;
+  const [detailsOpen, setDetailsOpen] = useState(objective.shown.length === 0);
+
+  return <View style={{ gap: 6 }}>
     <TextList card={card} id="objective" isFirst />
-    <Columns><TextList card={card} id="done_criteria" /><TextList card={card} id="non_goals" /></Columns>
-    <TextList card={card} id="why" />
-  </>;
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: detailsOpen }}
+      onPress={() => setDetailsOpen((open) => !open)}
+      style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 4, opacity: pressed ? 0.7 : 1 })}
+    >
+      <Txt size="small" tone="muted">{detailsOpen ? '▾' : '▸'}</Txt>
+      <Txt size="small" tone="muted">
+        {detailsOpen ? 'Hide criteria, non-goals & why' : `Criteria, non-goals & why${detailCount > 0 ? ` (${detailCount})` : ''}`}
+      </Txt>
+    </Pressable>
+    {detailsOpen && (
+      <View style={{ gap: 6, paddingTop: 2 }}>
+        <TextList card={card} id="done_criteria" isFirst />
+        <TextList card={card} id="non_goals" />
+        <TextList card={card} id="why" />
+      </View>
+    )}
+  </View>;
 }
 
 function Decisions({ card }: { card: Card }): ReactElement {
-  return <ItemList list={listOf(card, 'decisions')} row={(item, marks) =>
-    <ItemLine lead={dateLead(text(item, 'decided_on'))} text={text(item, 'decision')} details={[text(item, 'reason')]} marks={marks} />} />;
+  return <ItemList list={listOf(card, 'decisions')} row={(item, marks) => (
+    <ItemLine
+      lead={dateLead(text(item, 'decided_on'))}
+      text={<Txt isBold={false}>{text(item, 'decision')}</Txt>}
+      details={[<Txt key="r" size="small" tone="muted" lines={2} style={{ marginTop: 2 }}>{text(item, 'reason')}</Txt>]}
+      marks={marks}
+    />
+  )} />;
 }
 
 function Hypotheses({ card }: { card: Card }): ReactElement {

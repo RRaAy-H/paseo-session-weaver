@@ -4,13 +4,14 @@ import { useState, type ReactElement, type ReactNode } from 'react';
 import { Pressable, View } from 'react-native';
 
 import { monthDay } from '../../../src/domain/modules/definition.ts';
-import { MODULES, TEMPLATE_IDS, TEMPLATES, type TemplateId } from '../../../src/domain/modules/templates.ts';
+import { TEMPLATE_IDS, TEMPLATES, type TemplateId } from '../../../src/domain/modules/templates.ts';
 import { PRIORITIES } from '../../../src/shared/vocab.ts';
 import { baseAreas, baseModule, baseProject, baseSessions } from '../../shared/base.ts';
 import { useOpenSteward } from '../steward.tsx';
 
-import { SCREENS } from './address.ts';
+import { recordRoute, SCREENS } from './address.ts';
 import { useBase, useBaseQuery, useNow, useOperate } from './data.ts';
+import { collectHostCounts, HostBadges, HostChip, HostFilterBar, matchesHostFilter, toggleHostSelection } from './hosts.tsx';
 import { CardProvider, headlineOf, ItemLine, ItemList, ListHeading, type Board, type Card, type CardScope, type Stored } from './items.tsx';
 import { ago } from './layout.ts';
 import { agoPhrase, MODULE_BODIES } from './modules.tsx';
@@ -24,87 +25,203 @@ type Setting = 'priority' | 'area' | 'template';
 
 // Positions are interface text, so they follow the interface; what they quote stays in the project's own language.
 const LANGUAGE = 'en';
-const COLUMN_WIDTH = 1440;
-// A session: its title and why it waits, how long it has, and where it opens.
-const SESSION_COLUMNS: Column[] = [{ flex: 1 }, 78, 104];
-const SESSION_COLUMNS_NARROW: Column[] = [{ flex: 1 }, 44];
-// History: when, what happened, the item, what can be done.
+const PAGE_MAX_WIDTH = 1200;
 const HISTORY_COLUMNS: Column[] = [52, 84, { flex: 1 }, 64];
 const HISTORY_COLUMNS_NARROW: Column[] = [52, { flex: 1 }, 64];
 const HISTORY_SHOWN = 5;
+const RECENT_PREVIEW = 5;
 const WAITING = ['needs_input', 'failed', 'review'] as const;
+const RAIL_MODULE_IDS = new Set(['sessions', 'goal', 'decisions']);
 
-/** One module card: its question as the title, its name on the right. */
-function Frame({ question, label, children }: { question: ReactNode; label?: string; children: ReactNode }): ReactElement {
+/** Clean module card: concise module title on the left, subtle trailing meta on the right. */
+function Frame({ title, subtitle, trailing, elevated = false, children }: {
+  title: ReactNode;
+  subtitle?: string;
+  trailing?: ReactNode;
+  elevated?: boolean;
+  children: ReactNode;
+}): ReactElement {
   const { colors } = useBase().theme;
   const isNarrow = useLayout() !== 'desktop';
-  return <View style={{ borderWidth: 1, borderColor: colors.border, borderRadius: 9, backgroundColor: colors.surface1, paddingHorizontal: isNarrow ? 12 : 14, paddingTop: 10, paddingBottom: 12 }}>
-    <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8, marginBottom: 8 }}>
-      {typeof question === 'string' ? <Txt isBold style={{ flex: 1, fontSize: 13.5, lineHeight: 19 }}>{question}</Txt> : question}
-      {label !== undefined && <Txt size="label" tone="muted">{label}</Txt>}
-    </View>
-    {children}
-  </View>;
-}
-
-/** The page's single column of cards, centred and no wider than reads well. */
-function Column({ children }: { children: ReactNode }): ReactElement {
-  return <View style={{ width: '100%', maxWidth: COLUMN_WIDTH, alignSelf: 'center', gap: 12 }}>{children}</View>;
-}
-
-function SessionRow({ session }: { session: Session }): ReactElement {
-  const { navigation } = useBase();
-  const now = useNow();
-  const isNarrow = useLayout() !== 'desktop';
-  const [isHovered, setHovered] = useState(false);
-  // Paseo forgets a session it has not seen for long; such a row says so instead of opening nothing.
-  const agent = navigation && session.agent;
-  const title = <View>
-    <Txt lines={1} style={{ textDecorationLine: isHovered && agent ? 'underline' : 'none' }}>{session.title}</Txt>
-    {session.reason !== null && <Txt size="small" tone="muted" lines={1}>{session.reason}</Txt>}
-  </View>;
-  const waited = <Txt size="small" tone="muted" style={{ textAlign: 'right' }}>{ago(session.since, now)}</Txt>;
-  return <Pressable accessibilityRole="link" accessibilityLabel={agent ? `${session.title}, open in Paseo` : session.title} disabled={!agent} onPress={() => agent && navigation.openAgent(agent)}
-    onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}>
-    {isNarrow
-      ? <AlignedRow columns={SESSION_COLUMNS_NARROW} gap={12} style={{ paddingVertical: 4 }}>{title}{waited}</AlignedRow>
-      : <AlignedRow columns={SESSION_COLUMNS} gap={12} style={{ paddingVertical: 4 }}>
-        {title}{waited}<Txt size="small" tone="muted" style={{ textAlign: 'right' }}>{agent ? 'Open in Paseo ›' : 'Not in Paseo'}</Txt>
-      </AlignedRow>}
-  </Pressable>;
-}
-
-/** The Sessions card: the sessions in Paseo's four states, those that need the user first. Approving and stopping stay in Paseo. */
-function Sessions({ project }: { project: string | undefined }): ReactElement {
-  const sessions = useBaseQuery(baseSessions, project === undefined ? {} : { project });
-  return <Loaded query={sessions}>{(rows) => {
-    const groups = SESSION_STATES.map((state) => ({ state, rows: rows.filter((session) => session.bucket === state) })).filter((group) => group.rows.length > 0);
-    if (groups.length === 0) return <Txt size="row" tone="muted">No session is waiting or running.</Txt>;
-    return groups.map((group, index) => <View key={group.state}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: index === 0 ? 0 : 10, marginBottom: 2 }}>
-        <SessionMark state={group.state} /><Txt size="small" tone="muted">{SESSION_STATE_LABELS[group.state]}</Txt><Txt size="small" tone="muted">{group.rows.length}</Txt>
+  return (
+    <View style={{
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 10,
+      backgroundColor: colors.surface1,
+      paddingHorizontal: isNarrow ? 12 : 16,
+      paddingTop: elevated ? 13 : 11,
+      paddingBottom: elevated ? 14 : 13,
+    }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+        {typeof title === 'string' ? <Txt isBold style={{ fontSize: 13.5, lineHeight: 18 }}>{title}</Txt> : title}
+        {subtitle !== undefined && <Txt size="small" tone="muted" lines={1} style={{ flexShrink: 1 }}>{subtitle}</Txt>}
+        {trailing !== undefined && <><Spacer />{trailing}</>}
       </View>
-      {group.rows.map((session) => <SessionRow key={session.address} session={session} />)}
-    </View>);
+      {children}
+    </View>
+  );
+}
+
+/** Centered page container with comfortable reading width. */
+function PageContainer({ children }: { children: ReactNode }): ReactElement {
+  return <View style={{ width: '100%', maxWidth: PAGE_MAX_WIDTH, alignSelf: 'center', gap: 14 }}>{children}</View>;
+}
+
+/** One session row with colored host tag, direct Map button (works for any host & archived sessions), and optional Chat jump. */
+function SessionRow({ session }: { session: Session }): ReactElement {
+  const { navigation, openScreen, theme: { colors } } = useBase();
+  const now = useNow();
+  const [hovered, setHovered] = useState(false);
+  const agent = navigation && session.agent;
+  const mapRoute = recordRoute(session.address);
+  const openMap = (): void => {
+    if (mapRoute) openScreen(mapRoute);
+  };
+
+  return (
+    <View style={{
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      paddingVertical: 7,
+      paddingHorizontal: 6,
+      borderRadius: 7,
+      backgroundColor: hovered ? colors.surface2 : 'transparent',
+    }}>
+      <Pressable
+        accessibilityRole="link"
+        accessibilityLabel={`${session.title}, open Session Map`}
+        onPress={openMap}
+        onHoverIn={() => setHovered(true)}
+        onHoverOut={() => setHovered(false)}
+        style={{ flex: 1, minWidth: 0, gap: 3 }}
+      >
+        <Txt size="row" tone={session.ended ? 'muted' : 'normal'} isBold={!session.ended} lines={1} style={{ textDecorationLine: hovered ? 'underline' : 'none' }}>
+          {session.title}
+        </Txt>
+        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+          {session.host && <HostChip host={session.host} compact />}
+          {session.reason !== null && !session.ended && <Txt size="tiny" tone="muted" lines={1} style={{ flexShrink: 1 }}>{session.reason}</Txt>}
+          <Txt size="tiny" tone="muted">{ago(session.since, now)}</Txt>
+        </View>
+      </Pressable>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <Button size="small" kind="line" label="Map" accessibilityLabel={`Open map for ${session.title}`} onPress={openMap} />
+        {agent && (
+          <Button size="small" kind="plain" label="Chat ›" accessibilityLabel={`Open ${session.title} in Paseo`} onPress={() => navigation.openAgent(agent)} />
+        )}
+      </View>
+    </View>
+  );
+}
+
+/** The Sessions card: active/waiting sessions first, plus recent ended sessions so every session's Map is 1 click away. */
+function Sessions({ project, showHostFilter = false }: { project: string | undefined; showHostFilter?: boolean }): ReactElement {
+  const sessions = useBaseQuery(baseSessions, project === undefined ? { include_recent: true } : { project, include_recent: true });
+  const [recentOpen, setRecentOpen] = useState(false);
+  const [selectedHosts, setSelectedHosts] = useState<string[]>([]);
+  const toggleHost = (name: string): void => setSelectedHosts((prev) => toggleHostSelection(prev, name));
+
+  return <Loaded query={sessions}>{(allRows) => {
+    const hostOptions = showHostFilter
+      ? collectHostCounts(allRows.map((row) => ({ hosts: row.host ? [row.host] : [] })))
+      : [];
+    const rows = showHostFilter && selectedHosts.length > 0
+      ? allRows.filter((row) => matchesHostFilter(row.host ? [row.host] : [], selectedHosts))
+      : allRows;
+    const activeRows = rows.filter((row) => !row.ended && row.bucket !== 'done');
+    const recentRows = rows.filter((row) => row.ended || row.bucket === 'done');
+    const groups = SESSION_STATES
+      .map((state) => ({ state, rows: activeRows.filter((session) => session.bucket === state) }))
+      .filter((group) => group.rows.length > 0);
+    const showRecentByDefault = groups.length === 0;
+    const visibleRecent = recentOpen ? recentRows : showRecentByDefault ? recentRows.slice(0, RECENT_PREVIEW) : [];
+    const moreRecent = recentRows.length - visibleRecent.length;
+
+    return <View style={{ gap: 6 }}>
+      {showHostFilter && hostOptions.length > 1 && (
+        <View style={{ marginBottom: 4 }}>
+          <HostFilterBar hosts={hostOptions} selected={selectedHosts} onToggle={toggleHost} onClear={() => setSelectedHosts([])} />
+        </View>
+      )}
+      {groups.length === 0 && recentRows.length === 0 && (
+        <Txt size="row" tone="muted">No sessions recorded yet.</Txt>
+      )}
+      {groups.map((group, index) => (
+        <View key={group.state} style={{ marginTop: index === 0 ? 0 : 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 3, paddingHorizontal: 6 }}>
+            <SessionMark state={group.state} />
+            <Txt size="label" tone="muted" isBold>{SESSION_STATE_LABELS[group.state]}</Txt>
+            <Txt size="label" tone="muted">{group.rows.length}</Txt>
+          </View>
+          {group.rows.map((session) => <SessionRow key={session.address} session={session} />)}
+        </View>
+      ))}
+      {recentRows.length > 0 && (
+        <View style={{ marginTop: groups.length > 0 ? 8 : 0 }}>
+          {groups.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: recentOpen }}
+              onPress={() => setRecentOpen((open) => !open)}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4, paddingHorizontal: 6 }}
+            >
+              <Txt size="small" tone="muted">{recentOpen ? '▾' : '▸'} Recent sessions ({recentRows.length})</Txt>
+            </Pressable>
+          ) : (
+            <View style={{ paddingHorizontal: 6, marginBottom: 3 }}>
+              <Txt size="label" tone="muted" isBold>Recent · {recentRows.length}</Txt>
+            </View>
+          )}
+          {visibleRecent.map((session) => <SessionRow key={session.address} session={session} />)}
+          {moreRecent > 0 && showRecentByDefault && (
+            <Pressable accessibilityRole="button" onPress={() => setRecentOpen(true)} style={{ paddingVertical: 4, paddingHorizontal: 6 }}>
+              <Txt size="small" tone="muted">▸ Show {moreRecent} more</Txt>
+            </Pressable>
+          )}
+          {recentOpen && showRecentByDefault && recentRows.length > RECENT_PREVIEW && (
+            <Pressable accessibilityRole="button" onPress={() => setRecentOpen(false)} style={{ paddingVertical: 4, paddingHorizontal: 6 }}>
+              <Txt size="small" tone="muted">▾ Show fewer</Txt>
+            </Pressable>
+          )}
+        </View>
+      )}
+    </View>;
   }}</Loaded>;
 }
 
-function Status({ board, card }: { board: Board; card: Card }): ReactElement {
+function StatusHero({ board, card }: { board: Board; card: Card }): ReactElement {
   const now = useNow();
   const { sessions } = board;
   const waiting = WAITING.filter((state) => sessions[state] > 0).map((state) => `${sessions[state]} ${SESSION_STATE_LABELS[state].toLowerCase()}`);
-  const why = board.health === 'needs_you' ? waiting.join(', ') : sessions.running > 0 ? `${sessions.running} running` : `last active ${agoPhrase(board.last_activity_at, now)}`;
-  return <>
-    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 10, rowGap: 2 }}>
-      <HealthBar health={board.health} /><Txt isBold>{HEALTH_LABELS[board.health]}</Txt><Txt size="small" tone="muted">{why}</Txt>
-      <Spacer /><Txt size="small" tone="muted">updated {agoPhrase(board.updated_at, now)}</Txt>
-    </View>
-    <Txt size="lead" isBold tone={board.position === null ? 'muted' : 'normal'} style={{ marginTop: 6 }}>{board.position ?? 'No position yet'}</Txt>
-    <ItemList list={card.slots[0]} empty="No sentence yet." row={(item, marks) => <ItemLine text={String(item.content.text)} marks={marks} />} />
-  </>;
+  const why = board.health === 'needs_you' ? waiting.join(', ') : sessions.running > 0 ? `${sessions.running} running` : `active ${agoPhrase(board.last_activity_at, now)}`;
+  const summarySlot = card.slots[0];
+
+  return (
+    <Frame
+      elevated
+      title={
+        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, flex: 1 }}>
+          <HealthBar health={board.health} />
+          <Txt isBold>{HEALTH_LABELS[board.health]}</Txt>
+          <Txt size="small" tone="muted">{why}</Txt>
+          <HostBadges hosts={board.hosts} max={4} />
+        </View>
+      }
+      trailing={<Txt size="small" tone="muted">Updated {agoPhrase(board.updated_at, now)}</Txt>}
+    >
+      <View style={{ gap: 6 }}>
+        {board.position !== null && (
+          <Txt size="lead" isBold style={{ lineHeight: 22 }}>{board.position}</Txt>
+        )}
+        <ItemList list={summarySlot} empty={board.position === null ? 'No status summary yet.' : null} row={(item, marks) => <ItemLine text={String(item.content.text)} marks={marks} />} />
+      </View>
+    </Frame>
+  );
 }
 
-/** A card of the page, with everything its items share: the module's full read and clearing. */
+/** A module card wired with full `base.module` reads and overflow clearing. */
 function ModuleCard({ board, card }: { board: Board; card: Card }): ReactElement {
   const project = board.project.id;
   const stored = useBaseQuery(baseModule, { project, module: card.id }, card.slots.length > 0);
@@ -119,10 +236,25 @@ function ModuleCard({ board, card }: { board: Board; card: Card }): ReactElement
     undoClear: () => void clearing.run({ op: 'revert_event', args: { event_id: cleared!.eventId } }).then((applied) => { if (applied) setCleared(undefined); }),
   };
   const Body = MODULE_BODIES[card.id];
-  return <CardProvider value={scope}><Frame question={card.question} label={card.label}>
-    {card.id === 'status' ? <Status board={board} card={card} /> : card.id === 'sessions' ? <Sessions project={project} /> : Body && <Body card={card} />}
-    {clearing.error !== '' && <Txt size="small" tone="warning">{clearing.error}</Txt>}
-  </Frame></CardProvider>;
+  const itemCount = card.slots.reduce((sum, slot) => sum + slot.shown.length + slot.below_line, 0);
+
+  if (card.id === 'status') {
+    return (
+      <CardProvider value={scope}>
+        <StatusHero board={board} card={card} />
+        {clearing.error !== '' && <Txt size="small" tone="warning">{clearing.error}</Txt>}
+      </CardProvider>
+    );
+  }
+
+  return (
+    <CardProvider value={scope}>
+      <Frame title={card.label} trailing={card.id !== 'sessions' && itemCount > 0 ? <Txt size="label" tone="muted">{itemCount}</Txt> : undefined}>
+        {card.id === 'sessions' ? <Sessions project={project} /> : Body && <Body card={card} />}
+        {clearing.error !== '' && <Txt size="small" tone="warning">{clearing.error}</Txt>}
+      </Frame>
+    </CardProvider>
+  );
 }
 
 type Entry = { id: string; list: string; kind: 'done' | 'superseded' | 'archived' | 'deleted'; at: string; content: Record<string, unknown> };
@@ -135,7 +267,6 @@ function HistoryRow({ project, card, entry, onRestored }: { project: string; car
   const when = <Txt size="small" tone="muted">{monthDay(entry.at.slice(0, 10), 'en')}</Txt>;
   const kind = <View style={{ alignItems: 'flex-start' }}><ToneChip label={ENTRY_LABELS[entry.kind]} /></View>;
   const words = <Txt size="row">{entry.kind === 'superseded' ? `Was “${headline}” until ${monthDay(entry.at.slice(0, 10), 'en')}.` : headline}</Txt>;
-  // What the user deleted and what the migration set aside can come back; what was finished stays finished.
   const restore = (entry.kind === 'deleted' || entry.kind === 'archived') && <View style={{ alignItems: 'flex-end' }}>
     <LinkButton label="Restore" isDisabled={isRunning} onPress={() => void run({ op: 'restore_module_item', args: { project, id: entry.id } }).then((applied) => { if (applied) onRestored(applied.event_id!); })} />
   </View>;
@@ -150,7 +281,6 @@ function HistoryRow({ project, card, entry, onRestored }: { project: string; car
 function ModuleHistory({ project, card }: { project: string; card: Card }): ReactElement | null {
   const stored = useBaseQuery(baseModule, { project, module: card.id });
   const [isAll, setAll] = useState(false);
-  // A restored item leaves the history at once; what it was and its Undo stay here, at the top of its module.
   const [restored, setRestored] = useState<Array<{ headline: string; eventId: number }>>([]);
   const undo = useOperate();
   const lists: Stored[] = stored.data && 'value' in stored.data ? stored.data.value ?? [] : [];
@@ -172,21 +302,29 @@ function ModuleHistory({ project, card }: { project: string; card: Card }): Reac
   </View>;
 }
 
-/** Everything that has left the cards, by module, folded until asked for. Nothing leaves on its own. */
+/** Everything that has left the cards, by module, folded until asked for. */
 function History({ board }: { board: Board }): ReactElement {
-  const isNarrow = useLayout() !== 'desktop';
   const [isOpen, setOpen] = useState(false);
   const total = board.modules.reduce((sum, card) => sum + card.slots.reduce((inCard, slot) => inCard + slot.done + slot.superseded + slot.archived, 0), 0);
-  return <Frame question={<Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }} onPress={() => setOpen(!isOpen)}
-    style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-    <Txt size="small" tone="muted" style={{ width: 10 }}>{isOpen ? '▾' : '▸'}</Txt><Txt isBold>History</Txt><Txt tone="muted">{total}</Txt>
-    {!isNarrow && <><Spacer /><Txt size="small" tone="muted">done, superseded and set aside, and what you deleted; nothing leaves on its own</Txt></>}
-  </Pressable>}>
-    {isOpen && board.modules.filter((card) => card.slots.length > 0).map((card) => <ModuleHistory key={card.id} project={board.project.id} card={card} />)}
-  </Frame>;
+  return (
+    <Frame
+      title={
+        <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }} onPress={() => setOpen(!isOpen)}
+          style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Txt size="small" tone="muted" style={{ width: 10 }}>{isOpen ? '▾' : '▸'}</Txt>
+          <Txt isBold>History</Txt>
+          <Txt size="small" tone="muted">{total}</Txt>
+        </Pressable>
+      }
+    >
+      {isOpen
+        ? board.modules.filter((card) => card.slots.length > 0).map((card) => <ModuleHistory key={card.id} project={board.project.id} card={card} />)
+        : <Txt size="small" tone="muted">Completed, superseded, and deleted items.</Txt>}
+    </Frame>
+  );
 }
 
-/** Priority, area or template, changed from the "⋯" menu, with the way back once changed. */
+/** Priority, area or template, changed from the "⋯" menu, with Undo. */
 function Settings({ board, setting, onClose }: { board: Board; setting: Setting; onClose(): void }): ReactElement {
   const { colors } = useBase().theme;
   const { run, isRunning, error } = useOperate();
@@ -198,7 +336,6 @@ function Settings({ board, setting, onClose }: { board: Board; setting: Setting;
     if (applied) setChanged({ text, eventId: applied.event_id! });
     setSwitching(undefined);
   });
-  // Choosing what is already set changes nothing, so it only closes the panel.
   const choice = (label: string, isCurrent: boolean, onPress: () => void): ReactNode =>
     <Button key={label} size="small" kind={isCurrent ? 'primary' : 'line'} label={label} isDisabled={isRunning} onPress={isCurrent ? onClose : onPress} />;
   const remark = project.template_remark;
@@ -216,21 +353,21 @@ function Settings({ board, setting, onClose }: { board: Board; setting: Setting;
   } else {
     const to = TEMPLATES[switching].label;
     body = <View style={{ flexBasis: '100%', gap: 8 }}>
-      <Txt>Switch to {to}? The page then shows {to}’s cards; the model carries what the current ones hold into them, and keeps the old items.</Txt>
+      <Txt>Switch to {to}? The page will show {to}’s modules while preserving existing items.</Txt>
       <View style={{ flexDirection: 'row', gap: 8 }}>
         <Button size="small" kind="primary" label={`Switch to ${to}`} isDisabled={isRunning} onPress={() => apply({ op: 'set_template', args: { project: project.id, template: switching } }, `Switched to ${to}.`)} />
         <Button size="small" kind="line" label={project.template ? `Keep ${TEMPLATES[project.template].label}` : 'Cancel'} onPress={() => setSwitching(undefined)} />
       </View>
     </View>;
   }
-  return <View style={{ gap: 8, padding: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 9, backgroundColor: colors.surface1 }}>
+  return <View style={{ gap: 8, padding: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 10, backgroundColor: colors.surface1 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
       <Txt isBold>{{ priority: 'Priority', area: 'Area', template: 'Template' }[setting]}</Txt>
-      {setting === 'priority' && project.priority_locked && <><LockMark /><Txt size="small" tone="muted">set by you; the model leaves it</Txt></>}
-      {setting === 'area' && project.area_locked && <><LockMark /><Txt size="small" tone="muted">set by you; the model leaves it</Txt></>}
+      {setting === 'priority' && project.priority_locked && <><LockMark /><Txt size="small" tone="muted">locked</Txt></>}
+      {setting === 'area' && project.area_locked && <><LockMark /><Txt size="small" tone="muted">locked</Txt></>}
       <Spacer /><LinkButton label="Close" onPress={onClose} />
     </View>
-    {setting === 'template' && remark && <Txt size="row" tone="muted">The model thinks this now looks like {TEMPLATES[remark.template].label}: {remark.reason}</Txt>}
+    {setting === 'template' && remark && <Txt size="row" tone="muted">Suggested: {TEMPLATES[remark.template].label} — {remark.reason}</Txt>}
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>{body}</View>
     {changed && <UndoNotice text={changed.text} isDisabled={isRunning}
       onUndo={() => void run({ op: 'revert_event', args: { event_id: changed.eventId } }).then((applied) => { if (applied) setChanged(undefined); })} />}
@@ -245,10 +382,10 @@ function Bar({ board, onSetting }: { board: Board | null | undefined; onSetting(
   const project = board?.project;
   const back = <Button kind="line" label="‹ Projects" onPress={() => openScreen({ screenId: SCREENS.home })} />;
   const title = <Txt size="title" isBold lines={isNarrow ? 2 : 1} style={{ flexShrink: 1 }}>{project?.title ?? (board === null ? 'No such project' : '…')}</Txt>;
-  const meta = project && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+  const meta = project && <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 }}>
+    {project.priority && <PriorityTag priority={project.priority} />}
     {project.template && <TemplateLabel template={project.template} />}
     {project.area !== null && <Txt size="small" tone="muted">{project.area}</Txt>}
-    {project.priority && <PriorityTag priority={project.priority} />}
   </View>;
   const actions = project && <>
     <Button kind="primary" label="Ask Steward" onPress={() => openSteward({ projectId: project.id, projectTitle: project.title })} />
@@ -264,30 +401,66 @@ function Bar({ board, onSetting }: { board: Board | null | undefined; onSetting(
 
 function ProjectPage({ id }: { id: string }): ReactElement {
   const board = useBaseQuery(baseProject, { id, language: LANGUAGE });
+  const isDesktop = useLayout() === 'desktop';
   const [setting, setSetting] = useState<Setting>();
+
   return <Screen bar={<Bar board={board.data && 'value' in board.data ? board.data.value : undefined} onSetting={setSetting} />}>
-    <Column>
-      <Loaded query={board}>{(value) => value === null ? <Txt tone="muted">This project no longer exists.</Txt> : <>
-        {setting && <Settings key={setting} board={value} setting={setting} onClose={() => setSetting(undefined)} />}
-        {value.modules.map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
-        <History board={value} />
-      </>}</Loaded>
-    </Column>
+    <PageContainer>
+      <Loaded query={board}>{(value) => {
+        if (value === null) return <Txt tone="muted">This project no longer exists.</Txt>;
+        const statusCard = value.modules.find((card) => card.id === 'status');
+        const mainCards = value.modules.filter((card) => card.id !== 'status' && !RAIL_MODULE_IDS.has(card.id));
+        const railOrder = ['sessions', 'goal', 'decisions'];
+        const railCards = value.modules
+          .filter((card) => RAIL_MODULE_IDS.has(card.id))
+          .sort((a, b) => railOrder.indexOf(a.id) - railOrder.indexOf(b.id));
+
+        return <>
+          {setting && <Settings key={setting} board={value} setting={setting} onClose={() => setSetting(undefined)} />}
+          {statusCard && <ModuleCard board={value} card={statusCard} />}
+          {isDesktop ? (
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 14 }}>
+              <View style={{ flex: 1.4, minWidth: 0, gap: 14 }}>
+                {mainCards.map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
+              </View>
+              <View style={{ flex: 1, minWidth: 330, gap: 14 }}>
+                {railCards.map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
+                <History board={value} />
+              </View>
+            </View>
+          ) : (
+            <View style={{ gap: 12 }}>
+              {railCards.filter((card) => card.id === 'sessions').map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
+              {mainCards.map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
+              {railCards.filter((card) => card.id !== 'sessions').map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
+              <History board={value} />
+            </View>
+          )}
+        </>;
+      }}</Loaded>
+    </PageContainer>
   </Screen>;
 }
 
-/** The sessions linked to no project: the Sessions card alone. */
+/** The sessions linked to no project: filterable by host, with direct Map + Chat buttons. */
 function NoProject(): ReactElement {
   const { openScreen } = useBase();
   return <Screen bar={<>
     <Button kind="line" label="‹ Projects" onPress={() => openScreen({ screenId: SCREENS.home })} />
-    <View style={{ flexShrink: 1 }}><Txt size="title" isBold>No project</Txt><Txt size="small" tone="muted">Sessions linked to no project</Txt></View>
+    <View style={{ flexShrink: 1 }}>
+      <Txt size="title" isBold>Unassigned sessions</Txt>
+      <Txt size="small" tone="muted">Sessions not yet linked to a project</Txt>
+    </View>
   </>}>
-    <Column><Frame question={MODULES.sessions.question} label={MODULES.sessions.label}><Sessions project={undefined} /></Frame></Column>
+    <PageContainer>
+      <Frame title="Sessions" subtitle="Click Map to inspect any session’s roadmap">
+        <Sessions project={undefined} showHostFilter />
+      </Frame>
+    </PageContainer>
   </Screen>;
 }
 
-/** A project's page: its template's cards in the server's order, each titled by its question, History last. No `id`: no project. */
+/** A project's page: Status hero on top, Execution + Progress in main column, Sessions + Reference in side rail. */
 export function Project({ params }: Pick<PluginScreenProps, 'params'>): ReactElement {
   return params.id === undefined ? <NoProject /> : <ProjectPage id={params.id} />;
 }

@@ -2,6 +2,7 @@ import type { PluginButton, PluginClientContext } from '@getpaseo/plugin/client'
 import { expect, test } from 'vitest';
 
 import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
+import { collectHostCounts, hostColor, matchesHostFilter, toggleHostSelection } from '../client/base/host-model.ts';
 import { buildDirectAnchors, buildTurnAnchors, effectiveAnchorWeight, normalizeForMatch } from '../client/base/session-chat-jump.ts';
 import {
   chapterSummary, createWorkspaceAgentTracker, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, railTitleOpacity, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
@@ -311,4 +312,32 @@ test('createWorkspaceAgentTracker follows active sessions per workspace and isol
 
   stop();
   expect(events.length).toBeGreaterThan(0);
+});
+
+test('host color assignment is stable and multi-select host filtering works cleanly', () => {
+  expect(hostColor('mac-mini')).toBe(hostColor('MAC-MINI'));
+  expect(new Set(['mac-mini', 'gx10-090e', 'gx10-c757', 'mbp', 'laptop'].map(hostColor)).size).toBe(5);
+
+  const items = [
+    { id: '1', hosts: ['mac-mini', 'gx10-090e'] },
+    { id: '2', hosts: ['gx10-090e'] },
+    { id: '3', hosts: ['mbp'] },
+    { id: '4', hosts: [] },
+  ];
+  expect(collectHostCounts(items).map(({ host, count }) => [host, count])).toEqual([
+    ['gx10-090e', 2],
+    ['mac-mini', 1],
+    ['mbp', 1],
+  ]);
+
+  let selected: string[] = [];
+  selected = toggleHostSelection(selected, 'mac-mini');
+  expect(selected).toEqual(['mac-mini']);
+  selected = toggleHostSelection(selected, 'mbp');
+  expect(selected).toEqual(['mac-mini', 'mbp']);
+  expect(items.filter((i) => matchesHostFilter(i.hosts, selected)).map((i) => i.id)).toEqual(['1', '3']);
+
+  selected = toggleHostSelection(selected, 'mac-mini');
+  expect(selected).toEqual(['mbp']);
+  expect(items.filter((i) => matchesHostFilter(i.hosts, [])).map((i) => i.id)).toEqual(['1', '2', '3', '4']);
 });

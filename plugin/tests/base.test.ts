@@ -105,8 +105,8 @@ test('The home page lists the closed projects, the latest to end first, with how
   center.advance(60_000);
   user('add_module_item', { project: shipped, module: 'now_next', slot: 'now', content: { text: 'Written after it ended' } });
   expect((await call('home', { language: 'en' })).value.closed).toEqual([
-    { project_id: dropped, title: 'Sheet exporter', template: 'research', area: null, stage: 'abandoned', ended_at: new Date(center.now.getTime() - 60_000).toISOString() },
-    { project_id: shipped, title: 'Old importer', template: null, area: null, stage: 'done', ended_at: new Date(center.now.getTime() - 120_000).toISOString() },
+    { project_id: dropped, title: 'Sheet exporter', template: 'research', area: null, stage: 'abandoned', ended_at: new Date(center.now.getTime() - 60_000).toISOString(), hosts: [] },
+    { project_id: shipped, title: 'Old importer', template: null, area: null, stage: 'done', ended_at: new Date(center.now.getTime() - 120_000).toISOString(), hosts: [] },
   ]);
 });
 
@@ -122,13 +122,20 @@ test('The project page returns the board: shown items with their locks and sourc
   expect((await call('project', { id: 'p_missing', language: 'en' })).value).toBeNull();
 });
 
-test('The Sessions card lists the sessions a project counts, with the agent Paseo opens.', async () => {
+test('The Sessions card lists the sessions a project counts, with host metadata, recent ended sessions on request, and the agent Paseo opens.', async () => {
   expect((await call('sessions', { project })).value).toEqual([
-    { address, title: 'Importer work', bucket: 'running', reason: null, since: center.now.toISOString(), agent: { agentId: 'agent-remote', serverId: remote } },
+    { address, title: 'Importer work', bucket: 'running', reason: null, since: center.now.toISOString(), host: 'gx10-090e', agent: { agentId: 'agent-remote', serverId: remote } },
   ]);
   expect((await call('sessions')).value).toEqual([]);
   user('unlink_session', { project, session: KEY });
-  expect((await call('sessions')).value).toMatchObject([{ address }]);
+  expect((await call('sessions')).value).toMatchObject([{ address, host: 'gx10-090e' }]);
+  // Ended sessions appear only when include_recent is requested, so project pages can still open their Maps.
+  center.db.prepare("INSERT INTO sessions(key, machine, title, lifecycle, live_status, last_seen) VALUES ('codex:ended0001', 'mbp', 'Finished work', 'ended', 'idle', ?)").run(center.now.toISOString());
+  expect((await call('sessions')).value.map((s: { title: string }) => s.title)).toEqual(['Importer work']);
+  expect((await call('sessions', { include_recent: true })).value).toMatchObject([
+    { title: 'Importer work', host: 'gx10-090e' },
+    { title: 'Finished work', host: 'mbp', ended: true },
+  ]);
 });
 
 test('A module read returns every list with what is below the line, done and deleted.', async () => {

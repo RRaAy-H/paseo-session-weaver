@@ -36,7 +36,7 @@ function read<I extends z.ZodType, V extends z.ZodType>(name: string, input: I, 
 
 const homeLine = z.object({
   project_id: id, title: text, tier: z.enum(['focus', 'later']), priority, stage: z.enum(STAGES), template: template.nullable(), area: optionalText,
-  health, position: optionalText, sentence: optionalText, next_step: optionalText, sessions: sessionCounts, updated_at: text, last_activity_at: text,
+  health, position: optionalText, sentence: optionalText, next_step: optionalText, sessions: sessionCounts, hosts: texts.optional(), updated_at: text, last_activity_at: text,
 });
 /**
  * The home page: one line per open project, Focus before Later; `area` limits it to one of the user's areas. `closed`
@@ -45,8 +45,8 @@ const homeLine = z.object({
  */
 export const baseHome = read('home', scope, z.object({
   lines: homeLine.array(),
-  no_project: z.object({ health, sessions: sessionCounts, last_activity_at: optionalText }).nullable(),
-  closed: z.object({ project_id: id, title: text, template: template.nullable(), area: optionalText, stage: z.enum(['done', 'abandoned', 'merged']), ended_at: text }).array(),
+  no_project: z.object({ health, sessions: sessionCounts, last_activity_at: optionalText, hosts: texts.optional() }).nullable(),
+  closed: z.object({ project_id: id, title: text, template: template.nullable(), area: optionalText, stage: z.enum(['done', 'abandoned', 'merged']), ended_at: text, hosts: texts.optional() }).array(),
   sources: z.object({ total: count, not_ok: count, worst: z.enum(['never_reported', 'offline', 'daemon_down', 'ok']).nullable() }),
 }));
 
@@ -73,7 +73,7 @@ export const baseProject = read('project', z.strictObject({ id, language }), z.o
     id, title: text, stage: z.enum(STAGES), stage_before_park: z.enum(STAGES).nullable(), priority, priority_locked: z.boolean(), template: template.nullable(),
     template_remark: z.object({ template, reason: text, at: text }).nullable(), area: optionalText, area_locked: z.boolean(),
   }),
-  health, position: optionalText, updated_at: text, last_activity_at: text, sessions: sessionCounts,
+  health, position: optionalText, updated_at: text, last_activity_at: text, sessions: sessionCounts, hosts: texts.optional(),
   modules: z.object({
     id: moduleId, label: text, question: text,
     slots: z.object({ id, label: text, cap: z.int(), shown: boardItem.array(), below_line: count, done: count, superseded: count, archived: count }).array(),
@@ -82,10 +82,10 @@ export const baseProject = read('project', z.strictObject({ id, language }), z.o
 
 /**
  * The Sessions card: the sessions a project's counts add up, those that need the user first; without `project`, the
- * sessions of no project. `agent` is where Paseo opens the session.
+ * sessions of no project. When `include_recent` is true, appends recent ended sessions so their Maps can be opened too.
  */
-export const baseSessions = read('sessions', z.strictObject({ project: id.optional() }), z.object({
-  address: text, title: text, bucket, reason: optionalText, since: text, agent: agent.nullable(),
+export const baseSessions = read('sessions', z.strictObject({ project: id.optional(), include_recent: z.boolean().optional() }), z.object({
+  address: text, title: text, bucket, reason: optionalText, since: text, host: optionalText.optional(), ended: z.boolean().optional(), agent: agent.nullable(),
 }).array());
 
 const moduleItem = z.object({

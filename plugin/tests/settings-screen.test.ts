@@ -293,6 +293,10 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       'client/settings-controls.tsx',
       'client/source-settings.tsx',
       'client/base/settings.tsx',
+      'client/base/home.tsx',
+      'client/base/project.tsx',
+      'client/base/hosts.tsx',
+      'client/base/modules.tsx',
       'OVERVIEW.md',
     ];
     for (const file of files) {
