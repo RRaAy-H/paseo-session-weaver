@@ -75,11 +75,12 @@ export type MapQueueProgressData = NonNullable<MapQueueData['progress']>;
 export type MapQueueSummary = {
   badge: { label: string; tone: SettingsTone };
   percent: number | null;
-  progressLabel: string | null;
-  lastMappedLabel: string | null;
+  /** Compact right-aligned counter line, e.g. "128 / 160 · 32 queued" */
+  countsLabel: string;
+  /** Single high-level status line explaining current worker state without internal pipeline jargon */
   statusLine: string;
   statusTone: SettingsTone;
-  tip?: string;
+  /** Optional warning text (only when paused or an error occurred) */
   warning?: string;
   shouldPoll: boolean;
 };
@@ -90,36 +91,26 @@ function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-function formatAhead(items: Array<[number, string, string]>): string {
-  const parts = items.filter(([n]) => n > 0).map(([n, one, many]) => plural(n, one, many));
-  if (parts.length === 0) return '';
-  if (parts.length === 1) return parts[0]!;
-  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
-  return `${parts.slice(0, -1).join(', ')}, and ${parts.at(-1)}`;
-}
-
-function activeTaskLabel(kind: MapQueueProgressData['activeKind'], label: string | null): string | null {
-  if (!kind) return null;
-  const trimmed = label?.trim() ?? '';
-  const target = trimmed ? ` “${trimmed.length > 36 ? trimmed.slice(0, 35) + '…' : trimmed}”` : '';
-  switch (kind) {
-    case 'map': return `Mapping${target} now…`;
-    case 'digest': return `Digesting${target} now…`;
-    case 'module': return `Updating project modules${target} now…`;
-    case 'curate': return 'Curating recent digests now…';
-    case 'review': return `Reviewing project${target} now…`;
-    case 'turn_headers': return `Summarising turns${target} now…`;
-    case 'restage': return 'Reviewing project stages now…';
-  }
+function buildCountsLabel(counts: MapQueueData): string {
+  const p = counts.progress;
+  const parts: string[] = [];
+  if (p && p.total > 0) parts.push(`${p.mapped} / ${p.total}`);
+  if (counts.due > 0) parts.push(`${counts.due} queued`);
+  if (counts.unmapped > 0) parts.push(`${counts.unmapped} unmapped`);
+  if (counts.stopped > 0) parts.push(`${counts.stopped} stopped`);
+  if (parts.length === 0) return 'No sessions yet';
+  return parts.join(' · ');
 }
 
 /**
- * Turns a `base.map-queue` response into the progress bar percentage, live worker status sentence,
- * queue-order explanation, and polling decision shown in Settings → Projects.
+ * Turns a `base.map-queue` response into a high-level progress summary (percentage, compact counters,
+ * one plain-language status line, and polling flag) for Settings → Projects.
  */
 export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQueueSummary {
   const allCaughtUp = counts.due === 0 && counts.stopped === 0 && counts.unmapped === 0;
+  const countsLabel = buildCountsLabel(counts);
   const p = counts.progress;
+
   if (!p) {
     const badge: MapQueueSummary['badge'] = allCaughtUp
       ? { label: 'All mapped', tone: 'success' }
@@ -129,27 +120,23 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
     return {
       badge,
       percent: null,
-      progressLabel: null,
-      lastMappedLabel: null,
-      statusLine: allCaughtUp ? 'All sessions mapped.' : 'Updated live as the map writer processes sessions.',
+      countsLabel,
+      statusLine: allCaughtUp ? 'All sessions mapped.' : 'Updated automatically in the background.',
       statusTone: allCaughtUp ? 'success' : counts.due > 0 ? 'accent' : 'muted',
       shouldPoll: counts.due > 0,
     };
   }
 
   const percent = p.total > 0 ? Math.min(100, Math.floor((100 * p.mapped) / p.total)) : null;
-  const progressLabel = percent !== null ? `${p.mapped} / ${p.total} sessions mapped (${percent}%)` : null;
-  const lastMappedLabel = p.lastMappedAt ? `Last map ${localTime(p.lastMappedAt, now)}` : null;
   const runnableDue = p.dueLive + p.dueBackfill;
   const warning = !p.pausedUntil && p.lastError ? p.lastError : undefined;
 
   if (!p.enabled) {
     return {
-      badge: counts.due > 0 ? { label: `${counts.due} waiting`, tone: 'warning' } : { label: 'Writer off', tone: 'muted' },
+      badge: counts.due > 0 ? { label: `${counts.due} queued`, tone: 'warning' } : { label: 'Writer off', tone: 'muted' },
       percent,
-      progressLabel,
-      lastMappedLabel,
-      statusLine: 'Background writer is off — enable an analysis model in Models to generate maps.',
+      countsLabel,
+      statusLine: 'Enable an analysis model in Models to generate maps.',
       statusTone: 'warning',
       warning,
       shouldPoll: false,
@@ -160,11 +147,9 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
     return {
       badge: { label: 'Paused', tone: 'warning' },
       percent,
-      progressLabel,
-      lastMappedLabel,
-      statusLine: p.pauseReason ? `Paused: ${p.pauseReason}` : `Paused until ${localTime(p.pausedUntil, now)}.`,
+      countsLabel,
+      statusLine: `Paused until ${localTime(p.pausedUntil, now)} — resumes automatically.`,
       statusTone: 'warning',
-      tip: p.dueBackfill > 0 ? 'Mapping resumes automatically once the pause window ends.' : undefined,
       shouldPoll: true,
     };
   }
@@ -173,27 +158,23 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
     return {
       badge: { label: percent !== null ? `Mapping · ${percent}%` : 'Mapping', tone: 'accent' },
       percent,
-      progressLabel,
-      lastMappedLabel,
-      statusLine: activeTaskLabel('map', p.activeLabel)!,
+      countsLabel,
+      statusLine: 'Mapping sessions now…',
       statusTone: 'accent',
-      tip: p.dueBackfill > 0 ? 'Opening any session’s Map moves it to the front of the queue immediately.' : undefined,
       warning,
       shouldPoll: true,
     };
   }
 
   if (allCaughtUp) {
-    const active = activeTaskLabel(p.activeKind, p.activeLabel);
     return {
       badge: { label: 'All mapped', tone: 'success' },
       percent,
-      progressLabel,
-      lastMappedLabel,
-      statusLine: active ?? (p.total > 0 ? `All ${p.mapped} sessions mapped.` : 'No sessions with turns yet.'),
-      statusTone: active ? 'accent' : 'success',
+      countsLabel,
+      statusLine: p.total > 0 ? `All ${p.mapped} sessions mapped.` : 'No sessions with turns yet.',
+      statusTone: 'success',
       warning,
-      shouldPoll: active !== null,
+      shouldPoll: false,
     };
   }
 
@@ -201,9 +182,8 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
     return {
       badge: { label: `${counts.stopped} stopped`, tone: 'warning' },
       percent,
-      progressLabel,
-      lastMappedLabel,
-      statusLine: `${plural(counts.stopped, 'map', 'maps')} stopped after repeated failures. Click Retry below to run again.`,
+      countsLabel,
+      statusLine: `${plural(counts.stopped, 'map', 'maps')} stopped after repeated failures. Click Retry below.`,
       statusTone: 'warning',
       warning,
       shouldPoll: false,
@@ -211,74 +191,36 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
   }
 
   if (counts.due === 0 && counts.unmapped > 0) {
-    const active = activeTaskLabel(p.activeKind, p.activeLabel);
     return {
-      badge: { label: `${counts.unmapped} unmapped`, tone: 'muted' },
+      badge: { label: percent !== null ? `${percent}% mapped` : `${counts.unmapped} unmapped`, tone: 'muted' },
       percent,
-      progressLabel,
-      lastMappedLabel,
-      statusLine: active ?? `${plural(counts.unmapped, 'older session has', 'older sessions have')} not been queued yet.`,
-      statusTone: active ? 'accent' : 'muted',
+      countsLabel,
+      statusLine: `${plural(counts.unmapped, 'older session', 'older sessions')} not queued yet.`,
+      statusTone: 'muted',
       warning,
-      shouldPoll: active !== null,
+      shouldPoll: false,
     };
   }
 
-  const active = activeTaskLabel(p.activeKind, p.activeLabel);
+  const aheadTotal = p.dueLive > 0
+    ? p.aheadReviews + p.aheadCurates + p.aheadRealtimeDigests
+    : p.aheadReviews + p.aheadCurates + p.aheadRealtimeDigests + p.aheadModules + p.aheadBackfillDigests;
   const badge: MapQueueSummary['badge'] = counts.stopped > 0
     ? { label: `${counts.stopped} stopped`, tone: 'warning' }
-    : percent !== null
-      ? { label: `${percent}% · ${counts.due} queued`, tone: 'accent' }
-      : { label: `${counts.due} queued`, tone: 'accent' };
-
-  if (p.dueLive > 0) {
-    const ahead = formatAhead([
-      [p.aheadReviews, 'project review', 'project reviews'],
-      [p.aheadCurates, 'digest curate', 'digest curates'],
-      [p.aheadRealtimeDigests, 'live digest', 'live digests'],
-    ]);
-    const statusLine = active
-      ? `${active}${ahead ? ` ${ahead} ahead of ${plural(p.dueLive, 'live map', 'live maps')}.` : ''}`
-      : ahead
-        ? `Waiting behind ${ahead} before ${plural(p.dueLive, 'live map', 'live maps')}.`
-        : `${plural(p.dueLive, 'live map', 'live maps')} next in queue (worker ticks every 30s).`;
-    return {
-      badge,
-      percent,
-      progressLabel,
-      lastMappedLabel,
-      statusLine,
-      statusTone: 'accent',
-      tip: p.dueBackfill > 0 ? 'Opening any session’s Map moves it to the front of the queue immediately.' : undefined,
-      warning,
-      shouldPoll: true,
-    };
-  }
-
-  const ahead = formatAhead([
-    [p.aheadReviews, 'project review', 'project reviews'],
-    [p.aheadCurates, 'digest curate', 'digest curates'],
-    [p.aheadRealtimeDigests, 'live digest', 'live digests'],
-    [p.aheadModules, 'project update', 'project updates'],
-    [p.aheadBackfillDigests, 'history digest', 'history digests'],
-  ]);
-  const historyMaps = plural(p.dueBackfill, 'queued history map', 'queued history maps');
-  const statusLine = active && ahead
-    ? `${active} Ahead of ${historyMaps}: ${ahead}.`
-    : active
-      ? `${active} ${historyMaps} queued next.`
-      : ahead
-        ? `Not stuck — ahead of ${historyMaps}: ${ahead} (1 task every 30s).`
-        : `${historyMaps} next in queue (worker ticks every 30s).`;
+    : { label: percent !== null ? `${percent}% mapped` : `${counts.due} queued`, tone: 'accent' };
+  const prioritize = 'Open any chat’s Map to prioritize it.';
+  const statusLine = aheadTotal > 0
+    ? `Processing ${plural(aheadTotal, 'earlier background task', 'earlier background tasks')} first · ${prioritize}`
+    : p.activeKind !== null
+      ? `Finishing another background task first · ${prioritize}`
+      : `Queued in the background · ${prioritize}`;
 
   return {
     badge,
     percent,
-    progressLabel,
-    lastMappedLabel,
+    countsLabel,
     statusLine,
     statusTone: 'accent',
-    tip: 'Opening any session’s Map moves it to the front of the queue immediately.',
     warning,
     shouldPoll: true,
   };
@@ -320,7 +262,6 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
   });
   const counts = queue.data && 'value' in queue.data ? queue.data.value : undefined;
   const summary = counts ? summarizeMapQueue(counts) : undefined;
-  const progress = counts?.progress;
   const dotColor = summary
     ? {
         muted: colors.foregroundMuted,
@@ -331,63 +272,47 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
       }[summary.statusTone]
     : colors.foregroundMuted;
   const trailing = summary ? <SettingsBadge dot tone={summary.badge.tone} label={summary.badge.label} /> : undefined;
+  const errorText = queue.isError ? queue.error.message : run.isError ? run.error.message : undefined;
 
   return <SettingsSection title="Session maps" trailing={trailing}>
-    <SettingsRow label="Map queue"
-      hint={done !== '' ? done : queue.data && 'reason' in queue.data ? queue.data.reason : 'Updated live as the background worker processes sessions.'}
-      error={queue.isError ? queue.error.message : run.isError ? run.error.message : undefined}>
-      {counts && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-        {progress && progress.total > 0 && (
-          <SettingsBadge dot tone={progress.mapped > 0 ? 'success' : 'muted'} label={`${progress.mapped} mapped`} />
+    {queue.data && 'reason' in queue.data ? (
+      <SettingsRow label="Map queue" hint={queue.data.reason} error={errorText} />
+    ) : (
+      <View style={{
+        paddingHorizontal: 16,
+        paddingVertical: compact ? 11 : 14,
+        borderBottomWidth: 1,
+        borderColor: colors.border,
+        gap: 8,
+      }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <Text style={{ ...font(), fontWeight: compact ? '400' : '500', color: colors.foreground }}>Progress</Text>
+          {summary && <Text style={{ ...font(-1), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>{summary.countsLabel}</Text>}
+        </View>
+        {summary && summary.percent !== null && (
+          <View
+            accessibilityRole="progressbar"
+            accessibilityLabel="Session map progress"
+            accessibilityValue={{ min: 0, max: 100, now: summary.percent }}
+            style={{ width: '100%', height: 6, borderRadius: 3, overflow: 'hidden', backgroundColor: colors.surface2 }}
+          >
+            <View style={{
+              width: `${summary.percent}%`,
+              height: 6,
+              borderRadius: 3,
+              backgroundColor: summary.percent === 100 ? colors.statusSuccess : colors.accent,
+            }} />
+          </View>
         )}
-        {progress ? <>
-          {progress.dueLive > 0 && <SettingsBadge dot tone="accent" label={`${progress.dueLive} live`} />}
-          {progress.dueBackfill > 0 && <SettingsBadge dot tone="accent" label={`${progress.dueBackfill} history`} />}
-          {counts.due > 0 && progress.dueLive === 0 && progress.dueBackfill === 0 && counts.stopped === 0 && (
-            <SettingsBadge dot tone="accent" label={`${counts.due} waiting`} />
-          )}
-        </> : (
-          <SettingsBadge dot tone={counts.due > 0 ? 'accent' : 'muted'} label={`${counts.due} waiting`} />
+        {summary && <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 7 }}>
+          <View style={{ width: 6, height: 6, borderRadius: 3, marginTop: 6, flexShrink: 0, backgroundColor: dotColor }} />
+          <Text style={{ flexShrink: 1, ...font(-1), color: colors.foregroundMuted }}>{done !== '' ? done : summary.statusLine}</Text>
+        </View>}
+        {(errorText || summary?.warning) && (
+          <Text style={{ ...font(-1), color: colors.statusWarning }}>{errorText ?? summary?.warning}</Text>
         )}
-        <SettingsBadge dot tone={counts.unmapped > 0 ? 'muted' : 'success'} label={`${counts.unmapped} unmapped`} />
-        {counts.stopped > 0 && <SettingsBadge dot tone="warning" label={`${counts.stopped} stopped`} />}
-      </View>}
-    </SettingsRow>
-    {summary && progress && <View style={{
-      paddingHorizontal: 16,
-      paddingVertical: compact ? 10 : 12,
-      borderBottomWidth: 1,
-      borderColor: colors.border,
-      gap: 8,
-    }}>
-      {summary.progressLabel && summary.percent !== null && <View style={{ gap: 6 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-          <Text style={{ ...font(-1), fontWeight: '500', color: colors.foreground, fontVariant: ['tabular-nums'] }}>{summary.progressLabel}</Text>
-          {summary.lastMappedLabel && <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>{summary.lastMappedLabel}</Text>}
-        </View>
-        <View
-          accessibilityRole="progressbar"
-          accessibilityLabel="Session map progress"
-          accessibilityValue={{ min: 0, max: 100, now: summary.percent }}
-          style={{ width: '100%', height: 6, borderRadius: 3, overflow: 'hidden', backgroundColor: colors.surface2 }}
-        >
-          <View style={{
-            width: `${summary.percent}%`,
-            height: 6,
-            borderRadius: 3,
-            backgroundColor: summary.percent === 100 ? colors.statusSuccess : colors.accent,
-          }} />
-        </View>
-      </View>}
-      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
-        <View style={{ width: 7, height: 7, borderRadius: 4, marginTop: 6, flexShrink: 0, backgroundColor: dotColor }} />
-        <View style={{ flexShrink: 1, gap: 2 }}>
-          <Text style={{ ...font(-1), color: colors.foreground }}>{summary.statusLine}</Text>
-          {summary.tip && <Text style={{ ...font(-2), color: colors.foregroundMuted }}>{summary.tip}</Text>}
-          {summary.warning && <Text style={{ ...font(-2), color: colors.statusWarning }}>{summary.warning}</Text>}
-        </View>
       </View>
-    </View>}
+    )}
     <SettingsAction label="Summarise existing sessions" actionLabel={run.isPending && run.variables === 'backfill' ? 'Queueing…' : `Queue ${BACKFILL_LIMIT}`}
       disabled={run.isPending || counts?.unmapped === 0}
       hint={`${counts ? plural(counts.unmapped, 'session has', 'sessions have') + ' turns and no map. ' : ''}Queues the next ${BACKFILL_LIMIT}, Focus projects first. Runs in the background on the digest model (at least one call per session).`}

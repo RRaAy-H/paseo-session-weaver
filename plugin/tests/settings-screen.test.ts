@@ -306,7 +306,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
     expect(releaseNotesSource).toContain('<ScrollView nestedScrollEnabled');
   });
 
-  it('summarizes Map queue progress and explains why history maps wait behind higher-priority work', async () => {
+  it('summarizes Map queue progress into a compact high-level bar and status line', async () => {
     const baseSettingsPath = ['..', 'client', 'base', 'settings.tsx'].join('/');
     const { summarizeMapQueue } = await import(/* @vite-ignore */ baseSettingsPath) as {
       summarizeMapQueue(counts: {
@@ -334,11 +334,9 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       }, now?: Date): {
         badge: { label: string; tone: SettingsTone };
         percent: number | null;
-        progressLabel: string | null;
-        lastMappedLabel: string | null;
+        countsLabel: string;
         statusLine: string;
         statusTone: SettingsTone;
-        tip?: string;
         warning?: string;
         shouldPoll: boolean;
       };
@@ -369,11 +367,9 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       },
     }, now);
     expect(queuedBehind.percent).toBe(80);
-    expect(queuedBehind.badge).toEqual({ label: '80% · 32 queued', tone: 'accent' });
-    expect(queuedBehind.progressLabel).toBe('128 / 160 sessions mapped (80%)');
-    expect(queuedBehind.statusLine).toContain('Updating project modules “Session Weaver” now…');
-    expect(queuedBehind.statusLine).toContain('10 project updates and 25 history digests');
-    expect(queuedBehind.tip).toContain('Opening any session’s Map');
+    expect(queuedBehind.badge).toEqual({ label: '80% mapped', tone: 'accent' });
+    expect(queuedBehind.countsLabel).toBe('128 / 160 · 32 queued');
+    expect(queuedBehind.statusLine).toBe('Processing 35 earlier background tasks first · Open any chat’s Map to prioritize it.');
     expect(queuedBehind.shouldPoll).toBe(true);
 
     const activelyMapping = summarizeMapQueue({
@@ -400,7 +396,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       },
     }, now);
     expect(activelyMapping.badge).toEqual({ label: 'Mapping · 95%', tone: 'accent' });
-    expect(activelyMapping.statusLine).toBe('Mapping “Fix auth token” now…');
+    expect(activelyMapping.statusLine).toBe('Mapping sessions now…');
     expect(activelyMapping.shouldPoll).toBe(true);
 
     const paused = summarizeMapQueue({
@@ -427,7 +423,8 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       },
     }, now);
     expect(paused.badge).toEqual({ label: 'Paused', tone: 'warning' });
-    expect(paused.statusLine).toContain('限流（429）');
+    expect(paused.statusLine).toContain('Paused until ');
+    expect(paused.statusLine).toContain('resumes automatically.');
     expect(paused.shouldPoll).toBe(true);
 
     const allDone = summarizeMapQueue({
@@ -454,6 +451,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       },
     }, now);
     expect(allDone.percent).toBe(100);
+    expect(allDone.countsLabel).toBe('160 / 160');
     expect(allDone.badge).toEqual({ label: 'All mapped', tone: 'success' });
     expect(allDone.statusLine).toBe('All 160 sessions mapped.');
     expect(allDone.shouldPoll).toBe(false);
