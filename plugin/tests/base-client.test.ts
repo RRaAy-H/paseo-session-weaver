@@ -143,6 +143,10 @@ test('sessionMapRoute opens bare session addresses while recordRoute leaves them
   expect(recordRoute('s:abcd1234')).toBeUndefined();
   expect(sessionMapRoute('s:abcd1234')).toEqual({ screenId: 'base-record', params: { address: 's:abcd1234' } });
   expect(sessionMapRoute('s:abcd1234@mac-mini')).toEqual({ screenId: 'base-record', params: { address: 's:abcd1234@mac-mini' } });
+  expect(sessionMapRoute('s:plugin:{"version":1,"data":{"sessionId":"e7')).toEqual({
+    screenId: 'base-record',
+    params: { address: 's:plugin:{"version":1,"data":{"sessionId":"e7' },
+  });
   expect(sessionMapRoute('s:abcd1234#12')).toBeUndefined();
   expect(sessionMapRoute('chunk:1')).toBeUndefined();
 });

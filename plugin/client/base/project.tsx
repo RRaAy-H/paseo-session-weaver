@@ -398,45 +398,54 @@ function Bar({ board, onSetting }: { board: Board | null | undefined; onSetting(
   return <>{back}{title}{meta}<Spacer />{actions}</>;
 }
 
+function ProjectBody({ value, setting, onCloseSetting }: {
+  value: Board;
+  setting: Setting | undefined;
+  onCloseSetting(): void;
+}): ReactElement {
+  const isDesktop = useLayout() === 'desktop';
+  const statusCard = value.modules.find((card) => card.id === 'status');
+  const mainCards = value.modules.filter((card) => card.id !== 'status' && !RAIL_MODULE_IDS.has(card.id));
+  const railOrder = ['sessions', 'goal', 'decisions'];
+  const railCards = value.modules
+    .filter((card) => RAIL_MODULE_IDS.has(card.id))
+    .sort((a, b) => railOrder.indexOf(a.id) - railOrder.indexOf(b.id));
+
+  return <>
+    {setting && <Settings key={setting} board={value} setting={setting} onClose={onCloseSetting} />}
+    {statusCard && <ModuleCard board={value} card={statusCard} />}
+    {isDesktop ? (
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 14 }}>
+        <View style={{ flex: 1.4, minWidth: 0, gap: 14 }}>
+          {mainCards.map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
+        </View>
+        <View style={{ flex: 1, minWidth: 330, gap: 14 }}>
+          {railCards.map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
+          <History board={value} />
+        </View>
+      </View>
+    ) : (
+      <View style={{ gap: 12 }}>
+        {railCards.filter((card) => card.id === 'sessions').map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
+        {mainCards.map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
+        {railCards.filter((card) => card.id !== 'sessions').map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
+        <History board={value} />
+      </View>
+    )}
+  </>;
+}
+
 function ProjectPage({ id }: { id: string }): ReactElement {
   const board = useBaseQuery(baseProject, { id, language: LANGUAGE });
-  const isDesktop = useLayout() === 'desktop';
   const [setting, setSetting] = useState<Setting>();
 
   return <Screen bar={<Bar board={board.data && 'value' in board.data ? board.data.value : undefined} onSetting={setSetting} />}>
     <PageContainer>
-      <Loaded query={board}>{(value) => {
-        if (value === null) return <Txt tone="muted">This project no longer exists.</Txt>;
-        const statusCard = value.modules.find((card) => card.id === 'status');
-        const mainCards = value.modules.filter((card) => card.id !== 'status' && !RAIL_MODULE_IDS.has(card.id));
-        const railOrder = ['sessions', 'goal', 'decisions'];
-        const railCards = value.modules
-          .filter((card) => RAIL_MODULE_IDS.has(card.id))
-          .sort((a, b) => railOrder.indexOf(a.id) - railOrder.indexOf(b.id));
-
-        return <>
-          {setting && <Settings key={setting} board={value} setting={setting} onClose={() => setSetting(undefined)} />}
-          {statusCard && <ModuleCard board={value} card={statusCard} />}
-          {isDesktop ? (
-            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 14 }}>
-              <View style={{ flex: 1.4, minWidth: 0, gap: 14 }}>
-                {mainCards.map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
-              </View>
-              <View style={{ flex: 1, minWidth: 330, gap: 14 }}>
-                {railCards.map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
-                <History board={value} />
-              </View>
-            </View>
-          ) : (
-            <View style={{ gap: 12 }}>
-              {railCards.filter((card) => card.id === 'sessions').map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
-              {mainCards.map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
-              {railCards.filter((card) => card.id !== 'sessions').map((card) => <ModuleCard key={card.id} board={value} card={card} />)}
-              <History board={value} />
-            </View>
-          )}
-        </>;
-      }}</Loaded>
+      <Loaded query={board}>{(value) => (
+        value === null
+          ? <Txt tone="muted">This project no longer exists.</Txt>
+          : <ProjectBody value={value} setting={setting} onCloseSetting={() => setSetting(undefined)} />
+      )}</Loaded>
     </PageContainer>
   </Screen>;
 }

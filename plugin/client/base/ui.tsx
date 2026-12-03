@@ -27,7 +27,8 @@ export function useUiFont(): { base: number; fontFamily?: string } {
   const theme = useBase().theme as ThemeWithTypography;
   const ui = theme.typography?.fontSize?.ui;
   const base = typeof ui === 'number' && Number.isFinite(ui) && ui > 0 ? ui : 14;
-  const family = theme.typography?.fontFamily?.ui;
+  const rawFamily = theme.typography?.fontFamily?.ui;
+  const family = typeof rawFamily === 'string' && rawFamily.trim() !== '' ? rawFamily : undefined;
   const fontFamily = Platform.OS === 'web'
     ? family || 'System'
     : family && family !== 'system-ui' && !family.includes(',') ? family : undefined;
@@ -78,7 +79,13 @@ export function Screen({ bar, children }: { bar: ReactNode; children: ReactNode 
   const [width, setWidth] = useState<number>();
   const layout = width === undefined ? undefined : layoutFor(width, host.compact);
   const isNarrow = layout !== 'desktop';
-  return <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
+  return <View
+    onLayout={(event) => {
+      const next = Math.round(event.nativeEvent.layout.width);
+      setWidth((prev) => (prev === next ? prev : next));
+    }}
+    style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}
+  >
     {layout && width !== undefined && <LayoutContext.Provider value={layout}><WidthContext.Provider value={width}>
       <View style={{
         flexDirection: 'row', alignItems: 'center', flexWrap: isNarrow ? 'wrap' : 'nowrap', gap: isNarrow ? 8 : 10, paddingVertical: 11,
