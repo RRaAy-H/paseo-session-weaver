@@ -25,7 +25,7 @@ On the plugin page, Paseo's **Details** card lists the package version, source r
 
 In **Local primary** mode, the collector reads sessions on the local daemon and hosts registered with that daemon, storing session metadata, conversations, and bounded tool details in the local center (bound to `127.0.0.1` by default unless you opt into **Accept remote hosts** in **System**). All center HTTP read and write routes require administrator authentication (browser session cookie or the generated bearer `userToken`). Each source resumes from the last position acknowledged by the center, and configured model providers summarize conversations into Session Maps and modular project updates.
 
-In **Remote center** mode, no local SQLite database, collector, or model runner starts on that host; the plugin forwards board and Session Map requests and live SSE updates to the configured primary center URL using its bearer token stored with `0600` permissions.
+In **Remote center** mode, no local SQLite database or model runner starts on that host; the plugin connects with a one-click `sw-pair://` pairing code (or URL and bearer token stored with `0600` permissions), forwards board and Session Map requests and live SSE updates to the primary center, and automatically pushes that host's own Paseo sessions to the primary center over Bearer-authenticated HTTP unless the primary host is already collecting it directly.
 
 By default, closed and archived sessions contribute metadata only. You can opt into importing their past conversation history and watch progress in **Sources**; Paseo loads saved sessions without sending prompts or incurring model charges, and archived sessions retain their archive status.
 

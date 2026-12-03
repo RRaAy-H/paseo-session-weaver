@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { hostname, networkInterfaces } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { Hono, MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -6,6 +7,11 @@ import type { PluginRpcContract, PluginSubscriptionContract } from '@getpaseo/pl
 import type { PluginServerContext, PluginSubscriptionContext } from '@getpaseo/plugin/server';
 import { z } from 'zod';
 
+import { IngestError } from '../../src/server/ingest-repo.ts';
+import {
+  BatchAck, CheckpointResponse, LeaseReleaseResponse, LeaseResponse, SnapshotV2Response, V2Error,
+} from '../../src/shared/ingest-v2.ts';
+import { FatalError, RefusedError, RetryableError, type CenterClient } from './collector/client.ts';
 import { writeFileAtomic } from './collector/state-store.ts';
 
 export type RemoteCenterSettings = {
@@ -28,9 +34,39 @@ const InvokeRequestSchema = z.object({
 });
 
 const MAX_INVOKE_BYTES = 256 * 1024;
+const MAX_COLLECTOR_BYTES = 8 * 1024 * 1024;
 const PING_TIMEOUT_MS = 5_000;
 const INVOKE_TIMEOUT_MS = 20_000;
+const COLLECTOR_TIMEOUT_MS = 30_000;
 const SSE_HEARTBEAT_MS = 20_000;
+const PAIRING_PREFIX = 'sw-pair://';
+
+export type RemoteCollectorOp = 'lease' | 'release' | 'snapshot' | 'batch' | 'checkpoint';
+
+export type RemoteCollectorEnrollResponse =
+  | { mode: 'collected_by_primary' }
+  | { mode: 'push'; sourceId: string; serverId: string; machine: string };
+
+export type RemoteCollectorHandlers = {
+  enroll(input: { serverId: string; label: string }): RemoteCollectorEnrollResponse;
+  ingest(op: RemoteCollectorOp, input: { serverId: string; label: string; payload: unknown }): Promise<unknown> | unknown;
+};
+
+const EnrollRequestSchema = z.object({
+  serverId: z.string().min(1).max(120),
+  label: z.string().max(120).default(''),
+});
+
+const CollectorIngestSchema = z.object({
+  serverId: z.string().min(1).max(120),
+  label: z.string().max(120).default(''),
+  payload: z.unknown(),
+});
+
+const PairingPayloadSchema = z.object({
+  u: z.string().min(1),
+  t: z.string().min(1),
+});
 
 /** Base and board read RPCs that return `{ value } | { reason }` instead of throwing when the center is unreachable. */
 const REASON_RESULT_RPCS = new Set([
@@ -97,6 +133,165 @@ export function tokenLast4(token: string | null | undefined): string | null {
   if (!token) return null;
   const trimmed = token.trim();
   return trimmed.length >= 4 ? trimmed.slice(-4) : null;
+}
+
+function isTailscaleIpv4(address: string): boolean {
+  const parts = address.split('.').map(Number);
+  return parts.length === 4 && parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127;
+}
+
+function isPrivateLanIpv4(address: string): boolean {
+  const parts = address.split('.').map(Number);
+  if (parts.length !== 4) return false;
+  if (parts[0] === 10) return true;
+  if (parts[0] === 192 && parts[1] === 168) return true;
+  if (parts[0] === 172 && parts[1]! >= 16 && parts[1]! <= 31) return true;
+  return false;
+}
+
+/** Picks the best reachable URL for pairing (Tailscale IPv4 > LAN IPv4 > any non-loopback IPv4 > hostname). */
+export function detectPrimaryUrl(port: number, listen: string | null | undefined): string {
+  const loopback = listen === '127.0.0.1' || listen === '::1' || listen === 'localhost';
+  const ipv4s: string[] = [];
+  if (!loopback) {
+    for (const entries of Object.values(networkInterfaces())) {
+      for (const entry of entries ?? []) {
+        if (entry.family === 'IPv4' && !entry.internal && entry.address) {
+          ipv4s.push(entry.address);
+        }
+      }
+    }
+  }
+  const chosen =
+    ipv4s.find(isTailscaleIpv4) ??
+    ipv4s.find(isPrivateLanIpv4) ??
+    ipv4s[0] ??
+    (loopback ? '127.0.0.1' : hostname() || '127.0.0.1');
+  return `http://${chosen}:${port}`;
+}
+
+export function encodePairingCode(url: string, token: string): string {
+  const normalizedUrl = normalizeRemoteUrl(url);
+  const trimmedToken = token.trim();
+  if (!trimmedToken) throw new Error('Primary center token is not ready yet.');
+  const payload = Buffer.from(JSON.stringify({ u: normalizedUrl, t: trimmedToken }), 'utf8').toString('base64url');
+  return PAIRING_PREFIX + payload;
+}
+
+export function parsePairingCode(raw: string): RemoteCenterSettings {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith(PAIRING_PREFIX)) {
+    throw new Error('Pairing code must start with sw-pair://.');
+  }
+  const encoded = trimmed.slice(PAIRING_PREFIX.length);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('Invalid pairing code. Copy the full sw-pair:// code from the primary host.');
+  }
+  const checked = PairingPayloadSchema.safeParse(parsed);
+  if (!checked.success) {
+    throw new Error('Invalid pairing code. Copy the full sw-pair:// code from the primary host.');
+  }
+  const token = checked.data.t.trim();
+  if (!token) throw new Error('Pairing code is missing the bearer token.');
+  return { url: normalizeRemoteUrl(checked.data.u), token };
+}
+
+export function resolveRemoteInput(input: {
+  pairingCode?: string;
+  url?: string;
+  token?: string;
+  fallbackUrl?: string;
+  fallbackToken?: string;
+}): RemoteCenterSettings {
+  const code = input.pairingCode?.trim();
+  if (code) return parsePairingCode(code);
+  const url = normalizeRemoteUrl(input.url ?? input.fallbackUrl ?? '');
+  const token = (input.token?.trim() || input.fallbackToken || '').trim();
+  if (!token) throw new Error('Enter the user token or paste a sw-pair:// pairing code from the primary center.');
+  return { url, token };
+}
+
+export async function enrollRemoteCollector(
+  remote: RemoteCenterSettings,
+  identity: { serverId: string; label: string },
+  fetcher: typeof fetch = fetch,
+): Promise<RemoteCollectorEnrollResponse> {
+  const response = await fetcher(`${remote.url}/plugin-rpc/collector/enroll`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${remote.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(identity),
+    signal: AbortSignal.timeout(INVOKE_TIMEOUT_MS),
+  });
+  const body = await response.json().catch(() => null) as (
+    | { ok: true; mode: 'collected_by_primary' }
+    | { ok: true; mode: 'push'; sourceId: string; serverId: string; machine: string }
+    | { ok: false; error?: string }
+  ) | null;
+  if (!response.ok || !body || !body.ok) {
+    throw new Error((body && 'error' in body && body.error) || `Collector enroll failed (HTTP ${response.status}).`);
+  }
+  if (body.mode === 'collected_by_primary') return { mode: 'collected_by_primary' };
+  return { mode: 'push', sourceId: body.sourceId, serverId: body.serverId, machine: body.machine };
+}
+
+/** CenterClient that pushes a secondary host's own Paseo sessions to the primary center over Bearer-authenticated HTTP. */
+export function createRemoteCollectorClient(
+  remote: RemoteCenterSettings,
+  identity: { serverId: string; label: string },
+  fetcher: typeof fetch = fetch,
+): CenterClient {
+  async function call<T>(op: RemoteCollectorOp, schema: z.ZodType<T>, payload: unknown): Promise<T> {
+    const what = `POST /plugin-rpc/collector/${op}`;
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetcher(`${remote.url}/plugin-rpc/collector/${op}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${remote.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ serverId: identity.serverId, label: identity.label, payload }),
+        signal: AbortSignal.timeout(COLLECTOR_TIMEOUT_MS),
+      });
+      text = await res.text();
+    } catch (err) {
+      throw new RetryableError(`${what} failed: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    }
+    if (res.status >= 500 || res.status === 408 || res.status === 429) throw new RetryableError(`${what} -> HTTP ${res.status}`);
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new RetryableError(`${what} -> HTTP ${res.status} with a non-JSON body`);
+    }
+    if (!res.ok) {
+      const refusal = V2Error.safeParse(json);
+      if (res.status === 409 && refusal.success && refusal.data.error !== 'identity_mismatch') {
+        throw new RefusedError(res.status, refusal.data);
+      }
+      const code = refusal.success ? refusal.data.error : (json as { error?: unknown })?.error;
+      throw new FatalError(`${what} -> HTTP ${res.status} ${typeof code === 'string' ? code : ''}`.trim());
+    }
+    const envelope = json as { ok?: boolean; result?: unknown };
+    const parsed = schema.safeParse(envelope?.ok ? envelope.result : json);
+    if (!parsed.success) throw new FatalError(`${what} returned an unexpected body`);
+    return parsed.data;
+  }
+
+  return {
+    lease: req => call('lease', LeaseResponse, req),
+    releaseLease: writer => call('release', LeaseReleaseResponse, writer),
+    snapshot: body => call('snapshot', SnapshotV2Response, body),
+    checkpoint: agentId => call('checkpoint', CheckpointResponse, { agentId }),
+    batch: body => call('batch', BatchAck, body),
+  };
 }
 
 export async function pingRemoteCenter(
@@ -227,8 +422,13 @@ type LocalSubHandler = (input: unknown, context: PluginSubscriptionContext) => v
 export type PluginRpcBridge = {
   /** Proxy `server.handle` passed to registerBase / registerBoard / registerBoardWrites so calls work locally or remotely. */
   server: Pick<PluginServerContext, 'handle'>;
-  /** Mounts `/plugin-rpc/ping`, `/plugin-rpc/invoke`, and `/plugin-rpc/events` onto the local center HTTP app. */
-  mountHttp(app: Hono, requireUser: MiddlewareHandler, info: { serverId: string; version: string }): void;
+  /** Mounts `/plugin-rpc/ping`, `/plugin-rpc/invoke`, `/plugin-rpc/events`, and `/plugin-rpc/collector/*` onto the local center HTTP app. */
+  mountHttp(
+    app: Hono,
+    requireUser: MiddlewareHandler,
+    info: { serverId: string; version: string },
+    collector?: RemoteCollectorHandlers,
+  ): void;
   /** Rebinds active `base.changes` / `board.changes` subscriptions when switching between local and remote center mode. */
   notifyModeChanged(): void;
 };
@@ -306,8 +506,53 @@ export function createPluginRpcBridge(
     notifyModeChanged() {
       for (const listener of [...modeListeners]) listener();
     },
-    mountHttp(app, requireUser, info) {
+    mountHttp(app, requireUser, info, collector) {
       app.get('/plugin-rpc/ping', requireUser, (c) => c.json({ ok: true, serverId: info.serverId, version: info.version }));
+
+      if (collector) {
+        app.post(
+          '/plugin-rpc/collector/enroll',
+          requireUser,
+          bodyLimit({ maxSize: MAX_INVOKE_BYTES, onError: (c) => c.json({ ok: false, error: 'request body too large' }, 413) }),
+          async (c) => {
+            const parsed = EnrollRequestSchema.safeParse(await c.req.json().catch(() => null));
+            if (!parsed.success) return c.json({ ok: false, error: 'invalid collector enrollment request' }, 400);
+            try {
+              const res = collector.enroll(parsed.data);
+              return c.json({ ok: true, ...res });
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              return c.json({ ok: false, error: message }, 503);
+            }
+          },
+        );
+
+        const OPS = new Set<RemoteCollectorOp>(['lease', 'release', 'snapshot', 'batch', 'checkpoint']);
+        app.post(
+          '/plugin-rpc/collector/:op',
+          requireUser,
+          bodyLimit({ maxSize: MAX_COLLECTOR_BYTES, onError: (c) => c.json({ ok: false, error: 'request body too large' }, 413) }),
+          async (c) => {
+            const op = c.req.param('op') as RemoteCollectorOp;
+            if (!OPS.has(op)) return c.json({ ok: false, error: `unknown collector op: ${op}` }, 404);
+            const parsed = CollectorIngestSchema.safeParse(await c.req.json().catch(() => null));
+            if (!parsed.success) return c.json({ ok: false, error: 'invalid collector ingest request' }, 400);
+            try {
+              const result = await collector.ingest(op, parsed.data);
+              return c.json({ ok: true, result });
+            } catch (err) {
+              if (err instanceof IngestError) {
+                return c.json(
+                  { error: err.code, message: err.message, ...(err.checkpoint ? { checkpoint: err.checkpoint } : {}) },
+                  err.status as 400 | 401 | 403 | 404 | 409 | 500,
+                );
+              }
+              const message = err instanceof Error ? err.message : String(err);
+              return c.json({ error: 'internal_error', message }, 500);
+            }
+          },
+        );
+      }
 
       app.post(
         '/plugin-rpc/invoke',

@@ -66,8 +66,11 @@ export function RemoteCenterSettings() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
+  const [revealedPairing, setRevealedPairing] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [manualFields, setManualFields] = useState(false);
   const [formRevision, bumpForm] = useState(0);
+  const [draftPairing, setDraftPairing] = useState('');
   const [draftUrl, setDraftUrl] = useState('');
   const [draftToken, setDraftToken] = useState('');
   const [confirmLocal, setConfirmLocal] = useState(false);
@@ -97,8 +100,10 @@ export function RemoteCenterSettings() {
     setNotice('');
     setConfirmLocal(false);
     if (!showForm) {
+      setDraftPairing('');
       setDraftUrl(state?.remoteUrl ?? '');
       setDraftToken('');
+      setManualFields(false);
       bumpForm(value => value + 1);
     }
     setShowForm(open => !open);
@@ -108,6 +113,7 @@ export function RemoteCenterSettings() {
     setBusy(true);
     setError('');
     setNotice('');
+    setRevealedPairing(null);
     try {
       const next = await remoteRpc({ action: 'set_network', allowNetwork });
       setState(next);
@@ -117,6 +123,24 @@ export function RemoteCenterSettings() {
       invalidateAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update network listening.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleRevealPairing() {
+    if (revealedPairing) {
+      setRevealedPairing(null);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const next = await remoteRpc({ action: 'reveal_pairing' });
+      setState(next);
+      setRevealedPairing(next.pairingCode ?? null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not build pairing code.');
     } finally {
       setBusy(false);
     }
@@ -140,6 +164,17 @@ export function RemoteCenterSettings() {
     }
   }
 
+  function draftPayload() {
+    if (!manualFields && draftPairing.trim()) {
+      return { pairingCode: draftPairing.trim() };
+    }
+    return { url: draftUrl, token: draftToken || undefined };
+  }
+
+  const canSubmitDraft = manualFields
+    ? Boolean(draftUrl.trim() && (state?.mode === 'remote' || draftToken.trim()))
+    : Boolean(draftPairing.trim());
+
   async function testConnection(useDraft: boolean) {
     setBusy(true);
     setError('');
@@ -147,7 +182,7 @@ export function RemoteCenterSettings() {
     try {
       const next = await remoteRpc({
         action: 'test',
-        ...(useDraft ? { url: draftUrl, token: draftToken || undefined } : {}),
+        ...(useDraft ? draftPayload() : {}),
       });
       setState(next);
       if (next.remoteConnected) {
@@ -167,12 +202,14 @@ export function RemoteCenterSettings() {
     setError('');
     setNotice('');
     try {
-      const next = await remoteRpc({ action: 'save', url: draftUrl, token: draftToken || undefined });
+      const next = await remoteRpc({ action: 'save', ...draftPayload() });
       setState(next);
       setShowForm(false);
+      setDraftPairing('');
       setDraftToken('');
       setRevealedToken(null);
-      setNotice(`Switched to remote center at ${next.remoteUrl}. Local database and collectors stopped.`);
+      setRevealedPairing(null);
+      setNotice(`Connected to remote center at ${next.remoteUrl}. Local database stopped; this host’s sessions will sync automatically.`);
       invalidateAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not switch to remote center.');
@@ -213,34 +250,59 @@ export function RemoteCenterSettings() {
         : <SettingsBadge dot tone="warning" label="Remote offline" />)
       : <SettingsBadge dot tone="accent" label="Local primary" />;
 
+  const collectionHint = state?.remoteCollectionMode === 'push'
+    ? 'Auto-pushing this host’s sessions to the primary center (no daemon pairing needed).'
+    : state?.remoteCollectionMode === 'collected_by_primary'
+      ? 'Sessions on this host are already collected directly by the primary center.'
+      : 'Negotiating automatic session sync with the primary center…';
+
+  const pairingForm = <View key={formRevision}>
+    {!manualFields ? (
+      <SettingsInput
+        label="Pairing code"
+        hint="Paste the sw-pair:// code from the primary host’s Settings → System."
+        initialValue={draftPairing}
+        secureTextEntry
+        onChangeText={setDraftPairing}
+        disabled={busy}
+      />
+    ) : <>
+      <SettingsInput label="Primary center URL" hint="Example: http://100.x.y.z:7718 or http://mac-mini:7718"
+        initialValue={draftUrl} onChangeText={setDraftUrl} disabled={busy} />
+      <SettingsInput label="Primary center token"
+        hint={isRemote && state?.remoteTokenLast4 ? `Leave blank to keep the saved token (••••${state.remoteTokenLast4}).` : 'Reveal the bearer token on the primary host under Settings → System.'}
+        initialValue="" secureTextEntry onChangeText={setDraftToken} disabled={busy} />
+    </>}
+    <SettingsAction
+      label={manualFields ? 'Have a one-click pairing code?' : 'Prefer typing URL and token separately?'}
+      actionLabel={manualFields ? 'Use pairing code' : 'Manual URL & token'}
+      disabled={busy}
+      onPress={() => { setManualFields(m => !m); setError(''); }}
+    />
+    <SettingsRow label={isRemote ? 'Save remote connection' : 'Connect to primary center'}>
+      <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
+        <SettingsButton label="Test" disabled={busy || !canSubmitDraft} onPress={() => void testConnection(true)} />
+        <SettingsButton label={isRemote ? 'Save' : 'Connect'} variant="accent" disabled={busy || !canSubmitDraft} onPress={() => void saveRemote()} />
+      </View>
+    </SettingsRow>
+  </View>;
+
   return <SettingsSection
     title="Center mode & remote pairing"
-    description="Run one primary center on your always-on host, and point secondary hosts here to get native Session Maps and Project Briefs without a duplicate database."
+    description="Run one primary center on your always-on host, and pair secondary hosts with a single pairing code to get native Session Maps and automatic session sync."
     trailing={badge}>
     {!state ? <SettingsRow label="Checking center mode…" error={error || undefined} /> : isRemote ? <>
       <SettingsRow
         label={state.remoteConnected ? `Connected to ${state.remoteServerId || 'primary center'}` : 'Remote center unreachable'}
-        hint={`${state.remoteUrl}${state.remoteTokenLast4 ? ` · token ••••${state.remoteTokenLast4}` : ''}`}
+        hint={`${state.remoteUrl}${state.remoteTokenLast4 ? ` · token ••••${state.remoteTokenLast4}` : ''}\n${collectionHint}`}
         error={error || state.remoteError || undefined}
       />
       {!!notice && <SettingsRow label={notice} />}
       <SettingsAction label="Verify primary center" hint="Test authenticated RPC reachability."
         actionLabel={busy ? 'Testing…' : 'Test connection'} disabled={busy} onPress={() => void testConnection(false)} />
-      <SettingsAction label="Remote connection" hint="Update the primary center URL or bearer token."
+      <SettingsAction label="Remote connection" hint="Update the pairing code, URL, or bearer token."
         actionLabel={showForm ? 'Close' : 'Edit'} disabled={busy} onPress={toggleForm} />
-      {showForm && <View key={formRevision}>
-        <SettingsInput label="Primary center URL" hint="Example: http://mac-mini:7718 or http://100.x.y.z:7718"
-          initialValue={draftUrl} onChangeText={setDraftUrl} disabled={busy} />
-        <SettingsInput label="Primary center token"
-          hint={state.remoteTokenLast4 ? `Leave blank to keep the saved token (••••${state.remoteTokenLast4}).` : 'Paste the bearer token from the primary host.'}
-          initialValue="" secureTextEntry onChangeText={setDraftToken} disabled={busy} />
-        <SettingsRow label="Save remote connection">
-          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-            <SettingsButton label="Test" disabled={busy || !draftUrl.trim()} onPress={() => void testConnection(true)} />
-            <SettingsButton label="Save" variant="accent" disabled={busy || !draftUrl.trim()} onPress={() => void saveRemote()} />
-          </View>
-        </SettingsRow>
-      </View>}
+      {showForm && pairingForm}
       <SettingsAction
         label={confirmLocal ? 'Start this host’s own local database and collectors?' : 'Return to local center'}
         hint="Stops remote forwarding and resumes running Session Weaver locally on this host."
@@ -251,20 +313,34 @@ export function RemoteCenterSettings() {
     </> : <>
       <SettingsRow
         label="Local center (primary host)"
-        hint={state.localPort ? `Listening on ${state.localListen ?? '0.0.0.0'}:${state.localPort}` : 'Starting local center…'}
+        hint={state.localPort
+          ? `Listening on ${state.localListen ?? '0.0.0.0'}:${state.localPort}${state.suggestedLocalUrl ? ` · ${state.suggestedLocalUrl}` : ''}`
+          : 'Starting local center…'}
         error={error || undefined}
       />
       {!!notice && <SettingsRow label={notice} />}
       <SettingsSwitch
         label="Accept remote hosts"
-        hint="Bind on 0.0.0.0 so paired machines can connect with the bearer token below. Keep off for loopback-only access."
+        hint="Bind on 0.0.0.0 so secondary hosts can connect and auto-sync their sessions. Keep off for loopback-only access."
         disabled={busy || !state.localPort}
         value={networkEnabled}
         onValueChange={value => void toggleNetwork(value)}
       />
       <SettingsAction
+        label="One-click pairing code"
+        hint={networkEnabled
+          ? `Bundles ${state.suggestedLocalUrl ?? 'this center URL'} and bearer token into one sw-pair:// code for secondary hosts.`
+          : 'Turn on Accept remote hosts above so secondary hosts can reach this address.'}
+        actionLabel={revealedPairing ? 'Hide code' : 'Reveal pairing code'}
+        disabled={busy || !state.localTokenLast4}
+        onPress={() => void toggleRevealPairing()}
+      />
+      {revealedPairing && <SettingsRow label="Pairing code (select to copy)" hint="Paste this single code on mbp or gx10 under Settings → System → Connect.">
+        <Text selectable style={{ ...font(-1), color: colors.foreground, maxWidth: '100%' }}>{revealedPairing}</Text>
+      </SettingsRow>}
+      <SettingsAction
         label="Primary center token"
-        hint={state.localTokenLast4 ? `Bearer token ending in ••••${state.localTokenLast4}. Paste this on secondary hosts.` : 'Generated when the local center starts.'}
+        hint={state.localTokenLast4 ? `Bearer token ending in ••••${state.localTokenLast4} (for manual setup or API access).` : 'Generated when the local center starts.'}
         actionLabel={revealedToken ? 'Hide token' : 'Reveal token'}
         disabled={busy || !state.localTokenLast4}
         onPress={() => void toggleRevealToken()}
@@ -279,18 +355,7 @@ export function RemoteCenterSettings() {
         disabled={busy}
         onPress={toggleForm}
       />
-      {showForm && <View key={formRevision}>
-        <SettingsInput label="Primary center URL" hint="Example: http://mac-mini:7718 or http://100.x.y.z:7718"
-          initialValue={draftUrl} onChangeText={setDraftUrl} disabled={busy} />
-        <SettingsInput label="Primary center token" hint="Reveal the bearer token on the primary host under Settings → System."
-          initialValue="" secureTextEntry onChangeText={setDraftToken} disabled={busy} />
-        <SettingsRow label="Switch to remote center">
-          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-            <SettingsButton label="Test" disabled={busy || !draftUrl.trim() || !draftToken.trim()} onPress={() => void testConnection(true)} />
-            <SettingsButton label="Use remote center" variant="accent" disabled={busy || !draftUrl.trim() || !draftToken.trim()} onPress={() => void saveRemote()} />
-          </View>
-        </SettingsRow>
-      </View>}
+      {showForm && pairingForm}
     </>}
   </SettingsSection>;
 }

@@ -1,14 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { createPaseoClient } from '@getpaseo/client';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
+import { z } from 'zod';
 
 import pkg from '../package.json' with { type: 'json' };
 import { startCenter, type RunningCenter } from '../../src/server/center.ts';
-import type { PaseoSource } from '../../src/server/ingest-repo.ts';
+import {
+  acquireLease, applyPaseoSnapshot, bodyHash, commitBatch, getCheckpoint, IngestError, releaseLease,
+  type PaseoSource,
+} from '../../src/server/ingest-repo.ts';
+import { BatchV2, LeaseRelease, LeaseRequest, SnapshotV2 } from '../../src/shared/ingest-v2.ts';
 import { ToolStorage } from '../../src/server/tool-storage.ts';
 import { askSteward, modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
 import { listCatalog, manageModels, probeModel, type Probe } from './models.ts';
@@ -33,46 +38,28 @@ import { createSteward, openSteward } from './steward.ts';
 import { latestRelease } from '../shared/releases.ts';
 import { readLatestRelease } from './releases.ts';
 import {
-  clearRemoteCenter, createPluginRpcBridge, normalizeRemoteUrl, pingRemoteCenter, readRemoteCenter,
-  tokenLast4, writeRemoteCenter, type RemoteCenterSettings,
+  clearRemoteCenter, createPluginRpcBridge, createRemoteCollectorClient, detectPrimaryUrl, encodePairingCode,
+  enrollRemoteCollector, pingRemoteCenter, readRemoteCenter, resolveRemoteInput, tokenLast4, writeRemoteCenter,
+  type RemoteCollectorHandlers, type RemoteCenterSettings,
 } from './remote-center.ts';
+import { findPluginInstallDir, setPluginInstallDir } from './runtime-paths.ts';
 import { openSource, optionalFileCounter } from './route.ts';
 import { selectSource } from './sources.ts';
 import { upstreamReader } from './upstream.ts';
 import { RemoteWorkspaces, type UnknownFileCount } from './workspaces.ts';
 
-declare const PLUGIN_BUILD_DIRECTORY: string | undefined;
 declare const CHECKOUT_WEB_DIR: string | undefined;
 
-function pluginBuildDirectory(): string {
-  if (typeof PLUGIN_BUILD_DIRECTORY === 'string') return PLUGIN_BUILD_DIRECTORY;
-  const starts: string[] = [];
-  if (typeof import.meta?.url === 'string' && import.meta.url.startsWith('file:')) {
-    starts.push(dirname(fileURLToPath(import.meta.url)));
-  }
-  if (typeof __dirname === 'string' && __dirname !== '') starts.push(__dirname);
-  starts.push(process.cwd());
-  for (const start of starts) {
-    let dir = resolve(start);
-    for (let i = 0; i < 6; i++) {
-      if (existsSync(join(dir, 'paseo-plugin.json'))) return dir;
-      const parent = dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
-  }
-  return resolve(process.cwd());
-}
-
-const checkoutWebDir = (): string =>
+const checkoutWebDir = (daemonHome: string): string =>
   typeof CHECKOUT_WEB_DIR === 'string'
     ? CHECKOUT_WEB_DIR
-    : resolve(pluginBuildDirectory(), '..', 'dist', 'web');
+    : resolve(findPluginInstallDir(daemonHome), '..', 'dist', 'web');
 
 export default function contribute(server: Pick<PluginServerContext, 'registerSettings' | 'handle' | 'addHook'>) {
   const stored = server.registerSettings(settings);
   server.handle(latestRelease, () => readLatestRelease());
   const cfg = pluginPaths();
+  setPluginInstallDir(findPluginInstallDir(cfg.daemonHome));
   const local = createPaseoClient({ url: cfg.daemonUrl, clientId: 'paseo-task-manager-' + randomUUID(), connectTimeoutMs: 5000 });
   // Paseo supplies the Overview for registry installations. Local installations
   // only get the host's Details section, so they need the bundled overview.
@@ -82,7 +69,8 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       connectTimeoutMs: 3000, reconnect: { enabled: false } });
     try {
       await client.connect();
-      const entry = (await client.listPlugins()).find(p => p.path === pluginBuildDirectory());
+      const installDir = findPluginInstallDir(cfg.daemonHome);
+      const entry = (await client.listPlugins()).find(p => p.path === installDir);
       const identity = entry?.installation?.identity;
       return !!identity && identity.kind !== 'directory' && !!identity.registry?.id;
     } finally { await client.close(); }
@@ -92,7 +80,9 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   const claudeModels = async (): Promise<CatalogModel[]> => {
     await local.connect();
     const listed = await local.providers.listModels('claude');
-    if (!listed.models) throw new Error(listed.error ?? 'Paseo listed no Claude models');
+    if (!listed.models || listed.models.length === 0) {
+      throw new Error(listed.error ?? 'Paseo’s Claude provider is unavailable on this host. Configure Claude in Paseo, or enable an API key provider.');
+    }
     return listed.models.filter((model) => model.isSelectable !== false).map(({ id, label }) => ({ id, label }));
   };
   const writers = new Map<string, string>();
@@ -125,6 +115,9 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   let remoteConnected = false;
   let remoteServerId: string | null = null;
   let remoteError = '';
+  let remoteCollectionMode: 'push' | 'collected_by_primary' | 'pending' = 'pending';
+  let remotePushSource: PaseoSource | null = null;
+  let remotePushTargetUrl = '';
   const bridge = createPluginRpcBridge(server, () => remoteCenter);
 
   let center: RunningCenter | undefined;
@@ -132,16 +125,58 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   let reason = '';
   let canStartFresh = false;
   let starting: Promise<void> | undefined;
+
+  const collectorHandlers: RemoteCollectorHandlers = {
+    enroll({ serverId, label }) {
+      if (!center || !config || stopped) throw new Error('Primary center is not ready yet.');
+      if (selected(serverId) || workers.has(serverId)) {
+        return { mode: 'collected_by_primary' };
+      }
+      const source = selectSource(center.db, serverId, label || serverId, Object.keys(config.paseoCollectors ?? {}));
+      return { mode: 'push', ...source };
+    },
+    ingest(op, { serverId, label, payload }) {
+      if (!center || !config || stopped) throw new Error('Primary center is not ready yet.');
+      const source = selectSource(center.db, serverId, label || serverId, Object.keys(config.paseoCollectors ?? {}));
+      const now = new Date();
+      if (op === 'lease') {
+        const req = LeaseRequest.parse(payload);
+        if (req.source_id !== source.sourceId) throw new IngestError(409, 'identity_mismatch', 'source identity mismatch');
+        return acquireLease(center.db, source, req, now);
+      }
+      if (op === 'release') {
+        const writer = LeaseRelease.parse(payload);
+        if (writer.source_id !== source.sourceId) throw new IngestError(409, 'identity_mismatch', 'source identity mismatch');
+        return releaseLease(center.db, source, writer, now);
+      }
+      if (op === 'snapshot') {
+        const body = SnapshotV2.parse(payload);
+        if (body.source_id !== source.sourceId) throw new IngestError(409, 'identity_mismatch', 'source identity mismatch');
+        if (body.daemon.server_id && body.daemon.server_id !== source.serverId) throw new IngestError(409, 'identity_mismatch', 'daemon identity mismatch');
+        return applyPaseoSnapshot(center.db, source, body, now);
+      }
+      if (op === 'batch') {
+        const body = BatchV2.parse(payload);
+        if (body.source_id !== source.sourceId) throw new IngestError(409, 'identity_mismatch', 'source identity mismatch');
+        const ack = commitBatch(center.db, source, body, bodyHash(body), now);
+        enforceLimit();
+        return ack;
+      }
+      const { agentId } = z.object({ agentId: z.string().min(1) }).parse(payload);
+      return getCheckpoint(center.db, source, agentId);
+    },
+  };
+
   function boot(fresh = false) {
     if (center || stopped || remoteCenter) return;
     starting ??= (async () => {
       config = pluginConfig(cfg);
       center = await startCenter({
-        config, configDir: dirname(cfg.configPath), webDir: checkoutWebDir(), log, upstream,
+        config, configDir: dirname(cfg.configPath), webDir: checkoutWebDir(cfg.daemonHome), log, upstream,
         plugin: { paseoHostSelection }, paseoRunner: analysis.run, claudeModels,
         afterBatch: enforceLimit, toolUsage: () => storage?.status(),
         openDatabase: path => openPluginDatabase(cfg, path, fresh),
-        mountExtra: (app, requireUser) => bridge.mountHttp(app, requireUser, { serverId: cfg.daemonServerId, version: pkg.version }),
+        mountExtra: (app, requireUser) => bridge.mountHttp(app, requireUser, { serverId: cfg.daemonServerId, version: pkg.version }, collectorHandlers),
       });
       storage = new ToolStorage(center.db);
       for (const notify of centerReady) notify();
@@ -281,7 +316,13 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     };
   });
 
-  function remoteSnapshot(revealLocalToken = false) {
+  function remoteSnapshot(reveal: 'none' | 'token' | 'pairing' = 'none') {
+    const localPort = center?.port ?? config?.port ?? null;
+    const localListen = config ? (config.listen ?? '0.0.0.0') : null;
+    const suggestedLocalUrl = !remoteCenter && localPort ? detectPrimaryUrl(localPort, localListen) : null;
+    const pairingCode = reveal === 'pairing' && suggestedLocalUrl && config?.userToken
+      ? encodePairingCode(suggestedLocalUrl, config.userToken)
+      : undefined;
     return {
       mode: remoteCenter ? ('remote' as const) : ('local' as const),
       remoteUrl: remoteCenter?.url ?? '',
@@ -290,22 +331,29 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       remoteConnected,
       remoteServerId,
       remoteError,
-      localListen: config ? (config.listen ?? '0.0.0.0') : null,
-      localPort: center?.port ?? config?.port ?? null,
+      remoteCollectionMode: remoteCenter ? remoteCollectionMode : undefined,
+      localListen,
+      localPort,
       localTokenLast4: tokenLast4(config?.userToken),
-      ...(revealLocalToken ? { localToken: config?.userToken ?? null } : {}),
+      suggestedLocalUrl,
+      ...(reveal === 'token' ? { localToken: config?.userToken ?? null } : {}),
+      ...(reveal === 'pairing' ? { pairingCode: pairingCode ?? null } : {}),
     };
   }
 
-  server.handle(remoteCenterConfig, async ({ action, url, token, allowNetwork }) => {
+  server.handle(remoteCenterConfig, async ({ action, pairingCode, url, token, allowNetwork }) => {
     if (action === 'get') {
       if (remoteCenter) await checkRemote(remoteCenter);
       else await starting;
-      return remoteSnapshot(false);
+      return remoteSnapshot('none');
     }
     if (action === 'reveal_local_token') {
       if (!remoteCenter) await starting;
-      return remoteSnapshot(true);
+      return remoteSnapshot('token');
+    }
+    if (action === 'reveal_pairing') {
+      if (!remoteCenter) await starting;
+      return remoteSnapshot('pairing');
     }
     if (action === 'set_network') {
       if (remoteCenter) throw new Error('Switch back to local center before changing network listening.');
@@ -319,43 +367,55 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       await boot();
       refresh();
       bridge.notifyModeChanged();
-      return remoteSnapshot(false);
+      return remoteSnapshot('none');
     }
     if (action === 'test') {
-      const candidateUrl = normalizeRemoteUrl(url ?? remoteCenter?.url ?? '');
-      const candidateToken = (token?.trim() || remoteCenter?.token || '').trim();
-      if (!candidateToken) throw new Error('Enter the user token from the primary center.');
-      const res = await pingRemoteCenter({ url: candidateUrl, token: candidateToken });
-      if (remoteCenter && remoteCenter.url === candidateUrl) {
+      const candidate = resolveRemoteInput({
+        pairingCode,
+        url,
+        token,
+        fallbackUrl: remoteCenter?.url,
+        fallbackToken: remoteCenter?.token,
+      });
+      const res = await pingRemoteCenter(candidate);
+      if (remoteCenter && remoteCenter.url === candidate.url) {
         remoteConnected = res.ok;
         remoteServerId = res.ok ? res.serverId : null;
         remoteError = res.ok ? '' : res.error;
       }
       return {
-        ...remoteSnapshot(false),
+        ...remoteSnapshot('none'),
         remoteConnected: res.ok,
         remoteServerId: res.ok ? res.serverId : null,
         remoteError: res.ok ? '' : res.error,
       };
     }
     if (action === 'save') {
-      const candidateUrl = normalizeRemoteUrl(url ?? remoteCenter?.url ?? '');
-      const candidateToken = (token?.trim() || remoteCenter?.token || '').trim();
-      if (!candidateToken) throw new Error('Enter the user token from the primary center.');
-      const res = await pingRemoteCenter({ url: candidateUrl, token: candidateToken });
+      const candidate = resolveRemoteInput({
+        pairingCode,
+        url,
+        token,
+        fallbackUrl: remoteCenter?.url,
+        fallbackToken: remoteCenter?.token,
+      });
+      const res = await pingRemoteCenter(candidate);
       if (!res.ok) {
         remoteError = res.error;
         throw new Error(res.error);
       }
-      const saved = writeRemoteCenter(cfg.configPath, { url: candidateUrl, token: candidateToken });
+      const saved = writeRemoteCenter(cfg.configPath, candidate);
       remoteCenter = saved;
       remoteConnected = true;
       remoteServerId = res.serverId;
       remoteError = '';
+      remoteCollectionMode = 'pending';
+      remotePushSource = null;
+      remotePushTargetUrl = '';
       await stopLocalServices();
       log(`switched to remote Session Weaver center at ${saved.url}`);
       bridge.notifyModeChanged();
-      return remoteSnapshot(false);
+      refresh();
+      return remoteSnapshot('none');
     }
     if (action === 'clear') {
       clearRemoteCenter(cfg.configPath);
@@ -363,14 +423,62 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       remoteConnected = false;
       remoteServerId = null;
       remoteError = '';
+      remoteCollectionMode = 'pending';
+      remotePushSource = null;
+      remotePushTargetUrl = '';
+      await stopLocalServices();
       await boot();
       refresh();
       log('switched back to local Session Weaver center');
       bridge.notifyModeChanged();
-      return remoteSnapshot(false);
+      return remoteSnapshot('none');
     }
-    return remoteSnapshot(false);
+    return remoteSnapshot('none');
   });
+
+  const isRemotePushActive = () => !stopped && Boolean(remoteCenter) && remoteCollectionMode === 'push';
+
+  async function startRemotePush(source: PaseoSource, remote: RemoteCenterSettings, label: string) {
+    const { serverId, sourceId } = source;
+    if (!writers.has(serverId)) writers.set(serverId, 'paseo-push-' + randomUUID());
+    const count = optionalFileCounter(cfg.daemonUrl, cfg.daemonServerId, serverId);
+    const { sdk } = await openSource(local, serverId, isRemotePushActive, () => prefs.readClosed, count);
+    let state: StateDir | undefined;
+    let worker: PaseoCollector | undefined;
+    try {
+      const collectorCfg = PaseoCollectorConfig.parse({
+        ...source,
+        paseo: { url: cfg.daemonUrl, serverId },
+        stateDir: join(cfg.stateRoot, 'remote-push', sourceId),
+        readArchivedTracked: true,
+        includeArchivedHistory: true,
+      });
+      state = StateDir.open(collectorCfg.stateDir, { sourceId, serverId, server: remote.url }, writers.get(serverId));
+      const ledger = new HistoryImport(join(collectorCfg.stateDir, 'history.sqlite'));
+      ledgers.set(serverId, ledger);
+      worker = new PaseoCollector(collectorCfg, {
+        state,
+        sdk,
+        client: createRemoteCollectorClient(remote, { serverId, label }),
+        outbox: new Outbox(collectorCfg.stateDir),
+        now: () => new Date(),
+        log,
+        history: { ledger, enabled: () => isRemotePushActive() && prefs.readClosed },
+        readContent: agent => isRemotePushActive() && (prefs.readClosed || isLoaded(agent)),
+      });
+      await worker.start();
+      workers.set(serverId, worker);
+      remotePushSource = source;
+      remotePushTargetUrl = remote.url;
+      log(`auto-pushing ${sourceId} sessions to remote center ${remote.url}`);
+    } catch (err) {
+      if (worker) await worker.stop();
+      else { await sdk.close(); state?.release(); }
+      ledgers.get(serverId)?.close();
+      ledgers.delete(serverId);
+      throw err;
+    }
+  }
 
   async function start(source: PaseoSource, center: RunningCenter) {
     const { serverId, sourceId } = source;
@@ -436,8 +544,37 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
 
   async function reconcile() {
     if (remoteCenter) {
-      for (const [id, worker] of workers) await stop(id, worker);
-      await checkRemote(remoteCenter);
+      const target = remoteCenter;
+      for (const [id, worker] of workers) {
+        if (id !== cfg.daemonServerId) await stop(id, worker);
+      }
+      await checkRemote(target);
+      if (!remoteConnected || stopped) return;
+      let label = hostname() || cfg.daemonServerId;
+      try {
+        await local.connect();
+        const hosts = await local.hosts.list();
+        if (hosts.self.label) label = hosts.self.label;
+      } catch { /* fall back to OS hostname */ }
+      try {
+        const enrolled = await enrollRemoteCollector(target, { serverId: cfg.daemonServerId, label });
+        if (enrolled.mode === 'collected_by_primary') {
+          remoteCollectionMode = 'collected_by_primary';
+          remotePushSource = null;
+          const existing = workers.get(cfg.daemonServerId);
+          if (existing) await stop(cfg.daemonServerId, existing);
+        } else {
+          remoteCollectionMode = 'push';
+          const existing = workers.get(cfg.daemonServerId);
+          const sameSource = remotePushSource?.sourceId === enrolled.sourceId && remotePushTargetUrl === target.url;
+          if (existing && !sameSource) await stop(cfg.daemonServerId, existing);
+          if (!workers.has(cfg.daemonServerId) && !stopped) {
+            await startRemotePush({ sourceId: enrolled.sourceId, serverId: enrolled.serverId, machine: enrolled.machine }, target, label);
+          }
+        }
+      } catch (err) {
+        console.error('remote collector enroll', String(err));
+      }
       return;
     }
     await starting;

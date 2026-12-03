@@ -25,7 +25,7 @@ Session Weaver 还会在每个工作区内提供 **Project Brief** 面板，展�
 
 在 **Local primary** 模式下，采集器读取本机 daemon 及该 daemon 已配对主机上的会话，将会话元数据、对话文本与有上限限制的工具详情写入本地中心。首次生成的配置默认仅监听 `127.0.0.1`，除非你在 **System** 中主动开启 **Accept remote hosts** 允许局域网/私网配对主机接入；中心所有 HTTP 读写接口均要求管理员认证（浏览器会话 Cookie 或中心生成的 Bearer `userToken`）。每个采集来源都会从中心最后确认的位置断点续传，并由你配置的模型 provider 提炼为 Session Map 与模块化项目更新。
 
-在 **Remote center** 模式下，当前主机不会启动本地 SQLite 数据库、采集器或模型分析任务；插件仅通过以 `0600` 权限保存的主中心 Bearer Token，将看板、Session Map 请求与 SSE 实时事件透明转发至已配置的主中心。
+在 **Remote center** 模式下，当前主机不会启动本地 SQLite 数据库或模型分析任务；只需粘贴主中心生成的 `sw-pair://` 一键配对码（或手填 URL 与以 `0600` 权限保存的 Bearer Token），插件即会将看板、Session Map 请求与 SSE 实时事件转发至主中心，并在主中心尚未直接采集本机时自动通过同一 Bearer 通道将本机 Paseo 会话推送到主中心（无需单独执行 daemon 配对）。
 
 默认情况下，已关闭与已归档会话仅同步元数据。你可在 **Sources** 中按需开启历史对话导入并观察进度；Paseo 读取已保存会话时不会发送提示词或产生模型费用，且归档会话会保留原有归档标记。
 

@@ -43,7 +43,8 @@ export const centerStatus = defineRpc({
 export const remoteCenterConfig = defineRpc({
   name: 'center.remote',
   input: z.object({
-    action: z.enum(['get', 'save', 'test', 'clear', 'reveal_local_token', 'set_network']).default('get'),
+    action: z.enum(['get', 'save', 'test', 'clear', 'reveal_local_token', 'reveal_pairing', 'set_network']).default('get'),
+    pairingCode: z.string().optional(),
     url: z.string().optional(),
     token: z.string().optional(),
     allowNetwork: z.boolean().optional(),
@@ -56,10 +57,13 @@ export const remoteCenterConfig = defineRpc({
     remoteConnected: z.boolean(),
     remoteServerId: z.string().nullable(),
     remoteError: z.string(),
+    remoteCollectionMode: z.enum(['push', 'collected_by_primary', 'pending']).optional(),
     localListen: z.string().nullable(),
     localPort: z.number().nullable(),
     localTokenLast4: z.string().nullable(),
     localToken: z.string().nullable().optional(),
+    suggestedLocalUrl: z.string().nullable().optional(),
+    pairingCode: z.string().nullable().optional(),
   }),
 });
 

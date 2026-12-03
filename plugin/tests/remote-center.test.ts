@@ -11,13 +11,20 @@ import type { ServerConfig } from '../../src/server/config.ts';
 import {
   clearRemoteCenter,
   createPluginRpcBridge,
+  createRemoteCollectorClient,
+  detectPrimaryUrl,
+  encodePairingCode,
+  enrollRemoteCollector,
   normalizeRemoteUrl,
+  parsePairingCode,
   pingRemoteCenter,
   readRemoteCenter,
   remoteConfigPath,
+  resolveRemoteInput,
   tokenLast4,
   writeRemoteCenter,
   type RemoteCenterSettings,
+  type RemoteCollectorHandlers,
 } from '../server/remote-center.ts';
 
 function fakeServer() {
@@ -68,6 +75,17 @@ describe('remote-center config helpers', () => {
     clearRemoteCenter(configPath);
     expect(readRemoteCenter(configPath)).toBeNull();
   });
+
+  it('encodes and parses one-click sw-pair:// codes and detects primary URLs', () => {
+    const code = encodePairingCode('http://100.111.225.68:7718/', 'secret-token-1234');
+    expect(code.startsWith('sw-pair://')).toBe(true);
+    expect(parsePairingCode(`  ${code}  `)).toEqual({ url: 'http://100.111.225.68:7718', token: 'secret-token-1234' });
+    expect(resolveRemoteInput({ pairingCode: code })).toEqual({ url: 'http://100.111.225.68:7718', token: 'secret-token-1234' });
+    expect(() => parsePairingCode('http://100.111.225.68:7718')).toThrow(/sw-pair:\/\//);
+    expect(() => parsePairingCode('sw-pair://not-json')).toThrow(/Invalid pairing code/);
+    expect(detectPrimaryUrl(7718, '127.0.0.1')).toBe('http://127.0.0.1:7718');
+    expect(detectPrimaryUrl(7718, '0.0.0.0')).toMatch(/^http:\/\/.+:7718$/);
+  });
 });
 
 describe('remote-center HTTP & SSE bridge end-to-end', () => {
@@ -79,7 +97,11 @@ describe('remote-center HTTP & SSE bridge end-to-end', () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
-  async function bootPrimaryCenter(primaryBridge: ReturnType<typeof createPluginRpcBridge>, token = 'primary-user-token-1234') {
+  async function bootPrimaryCenter(
+    primaryBridge: ReturnType<typeof createPluginRpcBridge>,
+    token = 'primary-user-token-1234',
+    collector?: RemoteCollectorHandlers,
+  ) {
     const dir = mkdtempSync(join(tmpdir(), 'sw-primary-'));
     dirs.push(dir);
     const config: ServerConfig & { dbPath: string } = {
@@ -95,7 +117,7 @@ describe('remote-center HTTP & SSE bridge end-to-end', () => {
       configDir: dir,
       webDir: join(dir, 'no-web'),
       log: () => {},
-      mountExtra: (app, requireUser) => primaryBridge.mountHttp(app, requireUser, { serverId: 'srv_primary', version: '0.2.0' }),
+      mountExtra: (app, requireUser) => primaryBridge.mountHttp(app, requireUser, { serverId: 'srv_primary', version: '0.2.1' }, collector),
     });
     centers.push(center);
     return { center, url: `http://127.0.0.1:${center.port}`, token };
@@ -145,7 +167,7 @@ describe('remote-center HTTP & SSE bridge end-to-end', () => {
 
     // 2. Authenticated ping succeeds
     const goodPing = await pingRemoteCenter({ url, token });
-    expect(goodPing).toEqual({ ok: true, serverId: 'srv_primary', version: '0.2.0' });
+    expect(goodPing).toEqual({ ok: true, serverId: 'srv_primary', version: '0.2.1' });
 
     // 3. Secondary host (starts in remote mode, later switches to local mode)
     let secondaryRemote: RemoteCenterSettings | null = { url, token };
@@ -223,6 +245,42 @@ describe('remote-center HTTP & SSE bridge end-to-end', () => {
     const readResult = await host.rpc.get('base.home')!({}, {});
     expect(readResult).toEqual({ reason: 'Remote center (http://127.0.0.1:1): ECONNREFUSED' });
     await expect(host.rpc.get('board.sync')!({}, {})).rejects.toThrow(/ECONNREFUSED/);
+  });
+
+  it('enrolls secondary hosts for auto-push or primary collection and forwards collector ops with Bearer auth', async () => {
+    const primaryHost = fakeServer();
+    const primaryBridge = createPluginRpcBridge(primaryHost.server, () => null);
+    const collector: RemoteCollectorHandlers = {
+      enroll({ serverId, label }) {
+        if (serverId === 'srv_gx10') return { mode: 'collected_by_primary' };
+        return { mode: 'push', sourceId: `paseo-${label}`, serverId, machine: label };
+      },
+      ingest(op, { payload }) {
+        if (op === 'lease') return { lease_epoch: 1, expires_at: '2026-12-03T19:00:00.000Z', snapshot_rev: 0 };
+        if (op === 'checkpoint') {
+          const id = (payload as { agentId: string }).agentId;
+          return { agent_id: id, session_key: null, checkpoint: null, state: null, last_batch_id: null };
+        }
+        return { released: true };
+      },
+    };
+    const { url, token } = await bootPrimaryCenter(primaryBridge, 'primary-tok-9999', collector);
+
+    expect((await fetch(`${url}/plugin-rpc/collector/enroll`, { method: 'POST', body: '{}' })).status).toBe(401);
+
+    expect(await enrollRemoteCollector({ url, token }, { serverId: 'srv_gx10', label: 'gx10' }))
+      .toEqual({ mode: 'collected_by_primary' });
+
+    expect(await enrollRemoteCollector({ url, token }, { serverId: 'srv_mbp', label: 'mbp' }))
+      .toEqual({ mode: 'push', sourceId: 'paseo-mbp', serverId: 'srv_mbp', machine: 'mbp' });
+
+    const client = createRemoteCollectorClient({ url, token }, { serverId: 'srv_mbp', label: 'mbp' });
+    expect(await client.lease({ source_id: 'paseo-mbp', instance_id: 'writer-mbp-01', server_id: 'srv_mbp', collector_version: '0.2.1' }))
+      .toEqual({ lease_epoch: 1, expires_at: '2026-12-03T19:00:00.000Z', snapshot_rev: 0 });
+    expect(await client.checkpoint('ag_mbp_1'))
+      .toEqual({ agent_id: 'ag_mbp_1', session_key: null, checkpoint: null, state: null, last_batch_id: null });
+    expect(await client.releaseLease({ source_id: 'paseo-mbp', instance_id: 'writer-mbp-01', lease_epoch: 1 }))
+      .toEqual({ released: true });
   });
 });
 

@@ -1,3 +1,9 @@
+**December 3, 2026 · v0.2.1 — Claude Login & Paseo Provider Fixes + One-Click Remote Pairing**
+
+- **Fixed Claude Code Login & Setup Token Under Paseo Runtime**: Resolved `@anthropic-ai/claude-agent-sdk` and the plugin installation directory dynamically from Paseo's configured/managed plugin paths (`PASEO_HOME/config.json` and `PASEO_HOME/plugins`) with lazy loading, fixing `Cannot find module '@anthropic-ai/claude-agent-sdk'` errors when Paseo evaluates the compiled CJS server bundle in memory (`globalThis.eval`).
+- **Fixed Paseo Provider Tool-Only Analysis & Symlinked State Paths**: Tool-only analysis runs without an `outputSchema` (such as Session Maps, Turn Headers, Curator, and Module Fills) no longer inject or require an extra `submit_analysis` call on the Paseo provider, and worker `cwd` verification now compares canonical `realpath` paths.
+- **One-Click Pairing Code & Auto-Push Remote Collection**: Primary hosts now generate a single `sw-pair://` pairing code (auto-detecting Tailscale/LAN URL + bearer token) under **Settings → System**. Pasting that single code on a secondary host (`mbp`, `gx10`) and clicking **Connect** switches to Remote Center mode and automatically pushes that host's local Paseo sessions to the primary center over Bearer-authenticated HTTP whenever the primary host isn't already collecting it directly — no `paseo daemon pair` or `paseo host add` required.
+
 **December 2, 2026 · v0.2.0 — Remote Center & Security Hardening**
 
 - **Remote Center (Thin-Client) Mode**: Secondary Paseo hosts (such as laptops or GPU workstations) can now connect to a primary Session Weaver center over Bearer-authenticated HTTP/SSE (`/plugin-rpc/*`) via **Settings → System**. Secondary hosts get native composer **Map** buttons, auto-following Explorer **Session Maps**, **Project Briefs**, and **Home**/**Project** screens without starting a local SQLite database, duplicate collectors, or duplicate model runs.
