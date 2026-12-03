@@ -1,9 +1,9 @@
-import type { ReactElement } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { useRef, useState, type ReactElement } from 'react';
+import { Modal, Pressable, Text, View } from 'react-native';
 
 import { hostColor } from './host-model.ts';
 import { useBase } from './data.ts';
-import { LinkButton, Txt, useUiFont } from './ui.tsx';
+import { LinkButton, Spacer, Txt, useLayout, useScreenWidth, useUiFont } from './ui.tsx';
 
 export { collectHostCounts, HOST_PALETTE, hostColor, matchesHostFilter, toggleHostSelection } from './host-model.ts';
 
@@ -87,7 +87,228 @@ export function HostBadges({ hosts, selected = [], onToggle, max = 2 }: {
   );
 }
 
-/** Multi-select host filter bar for the Home dashboard. */
+const DROPDOWN_WIDTH = 252;
+
+function HostOptionRow({ host, count, color, checked, onPress }: {
+  host: string;
+  count: number;
+  color: string;
+  checked: boolean;
+  onPress(): void;
+}): ReactElement {
+  const { colors } = useBase().theme;
+  const [hovered, setHovered] = useState(false);
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityLabel={`Filter by host ${host}`}
+      accessibilityState={{ checked }}
+      onPress={onPress}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 9,
+        paddingVertical: 7,
+        paddingHorizontal: 9,
+        borderRadius: 6,
+        backgroundColor: hovered ? colors.surface2 : checked ? `${color}14` : 'transparent',
+        opacity: pressed ? 0.78 : 1,
+      })}
+    >
+      <View style={{
+        width: 15,
+        height: 15,
+        borderRadius: 4,
+        borderWidth: 1.5,
+        borderColor: checked ? color : colors.border,
+        backgroundColor: checked ? color : 'transparent',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+      }}>
+        {checked && <Text style={{ color: '#ffffff', fontSize: 10, lineHeight: 11, fontWeight: '700' }}>✓</Text>}
+      </View>
+      <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: color, flexShrink: 0 }} />
+      <Txt size="small" isBold={checked} lines={1} style={{ flex: 1, minWidth: 0 }}>{host}</Txt>
+      <Txt size="small" tone="muted">{count}</Txt>
+    </Pressable>
+  );
+}
+
+/**
+ * Compact multi-select Host dropdown designed to sit inline on the Home filter row between Areas and Templates.
+ * Keeps color-coded host dots on the trigger and lets the user toggle multiple hosts without closing the menu.
+ */
+export function HostFilterDropdown({ hosts, selected, onToggle, onClear }: {
+  hosts: ReadonlyArray<{ host: string; count: number; color: string }>;
+  selected: readonly string[];
+  onToggle(host: string): void;
+  onClear(): void;
+}): ReactElement | null {
+  const { colors } = useBase().theme;
+  const isSheet = useLayout() === 'phone';
+  const screenWidth = useScreenWidth();
+  const triggerRef = useRef<View>(null);
+  const [anchor, setAnchor] = useState<{ x: number; y: number; width: number; height: number }>();
+  const [hovered, setHovered] = useState(false);
+
+  if (hosts.length === 0) return null;
+
+  const isAll = selected.length === 0;
+  const isOpen = anchor !== undefined;
+  const singleColor = selected.length === 1 ? hostColor(selected[0]!) : undefined;
+  const previewColors = isAll
+    ? hosts.slice(0, 4).map((h) => h.color)
+    : selected.slice(0, 3).map((name) => hostColor(name));
+  const triggerText = isAll
+    ? 'All'
+    : selected.length === 1
+      ? selected[0]!
+      : `${selected.length} selected`;
+
+  const openMenu = (): void => {
+    triggerRef.current?.measureInWindow((x, y, width, height) => {
+      setAnchor({ x, y, width, height });
+    });
+  };
+  const closeMenu = (): void => setAnchor(undefined);
+
+  const dropdownLeft = anchor
+    ? Math.max(8, Math.min(anchor.x + anchor.width / 2 - DROPDOWN_WIDTH / 2, Math.max(8, screenWidth - DROPDOWN_WIDTH - 8)))
+    : 8;
+
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+      <View ref={triggerRef} collapsable={false}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={isAll ? 'Hosts filter: All hosts' : `Hosts filter: ${selected.join(', ')}`}
+          accessibilityState={{ expanded: isOpen }}
+          onPress={() => (isOpen ? closeMenu() : openMenu())}
+          onHoverIn={() => setHovered(true)}
+          onHoverOut={() => setHovered(false)}
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 7,
+            paddingVertical: 4,
+            paddingHorizontal: 10,
+            borderRadius: 7,
+            borderWidth: 1,
+            borderColor: singleColor
+              ? singleColor
+              : !isAll || isOpen || hovered
+                ? colors.foregroundMuted
+                : colors.border,
+            backgroundColor: singleColor
+              ? `${singleColor}18`
+              : !isAll || isOpen || hovered
+                ? colors.surface2
+                : colors.surface1,
+            opacity: pressed ? 0.78 : 1,
+          })}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+            {previewColors.map((color, index) => (
+              <View key={index} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: color }} />
+            ))}
+          </View>
+          <Txt size="small" tone="muted">Hosts</Txt>
+          <Txt size="small" tone={isAll ? 'normal' : 'normal'} isBold={!isAll} lines={1}>{triggerText}</Txt>
+          <Txt size="tiny" tone="muted">{isOpen ? '▴' : '▾'}</Txt>
+        </Pressable>
+      </View>
+
+      {!isAll && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Clear host filter"
+          hitSlop={6}
+          onPress={onClear}
+          style={({ pressed }) => ({
+            paddingHorizontal: 5,
+            paddingVertical: 2,
+            borderRadius: 5,
+            opacity: pressed ? 0.65 : 1,
+          })}
+        >
+          <Txt size="small" tone="muted">×</Txt>
+        </Pressable>
+      )}
+
+      <Modal transparent visible={isOpen} animationType={isSheet ? 'slide' : 'none'} onRequestClose={closeMenu}>
+        <Pressable accessibilityLabel="Close host filter menu" onPress={closeMenu} style={{ flex: 1 }}>
+          {isSheet && <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.surface0, opacity: 0.6 }} />}
+          {anchor && (
+            <Pressable
+              onPress={() => {}}
+              style={[
+                {
+                  position: 'absolute',
+                  padding: 8,
+                  gap: 2,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: colors.surface1,
+                },
+                isSheet
+                  ? { left: 0, right: 0, bottom: 0, borderTopLeftRadius: 12, borderTopRightRadius: 12, paddingBottom: 24 }
+                  : { top: anchor.y + anchor.height + 6, left: dropdownLeft, width: DROPDOWN_WIDTH, borderRadius: 10 },
+              ]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingTop: 2, paddingBottom: 6 }}>
+                <Txt size="label" tone="muted" isBold>Filter by host</Txt>
+                <Spacer />
+                {!isAll && <LinkButton label="Clear" onPress={onClear} />}
+              </View>
+
+              <Pressable
+                accessibilityRole="checkbox"
+                accessibilityLabel="All hosts"
+                accessibilityState={{ checked: isAll }}
+                onPress={onClear}
+                style={({ pressed }) => ({
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 9,
+                  paddingVertical: 7,
+                  paddingHorizontal: 9,
+                  borderRadius: 6,
+                  backgroundColor: isAll ? colors.surface2 : 'transparent',
+                  opacity: pressed ? 0.78 : 1,
+                })}
+              >
+                <Txt size="small" isBold={isAll} style={{ flex: 1 }}>All hosts</Txt>
+                {isAll && <Txt size="small" tone="accent" isBold>✓</Txt>}
+              </Pressable>
+
+              <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 4 }} />
+
+              {hosts.map(({ host, count, color }) => (
+                <HostOptionRow
+                  key={host}
+                  host={host}
+                  count={count}
+                  color={color}
+                  checked={selected.includes(host)}
+                  onPress={() => onToggle(host)}
+                />
+              ))}
+
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', paddingTop: 6, paddingHorizontal: 6, marginTop: 2, borderTopWidth: 1, borderColor: colors.border }}>
+                <LinkButton label="Done" isUnderlined={false} onPress={closeMenu} />
+              </View>
+            </Pressable>
+          )}
+        </Pressable>
+      </Modal>
+    </View>
+  );
+}
+
+/** Inline multi-select host filter bar (used inside Unassigned sessions card). */
 export function HostFilterBar({ hosts, selected, onToggle, onClear }: {
   hosts: ReadonlyArray<{ host: string; count: number; color: string }>;
   selected: readonly string[];

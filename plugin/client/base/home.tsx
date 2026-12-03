@@ -15,7 +15,7 @@ import { useOpenSteward } from '../steward.tsx';
 
 import { projectRoute, recordRoute, SCREENS } from './address.ts';
 import { useBase, useBaseQuery, useNow, useOperate } from './data.ts';
-import { collectHostCounts, HostBadges, HostFilterBar, matchesHostFilter, toggleHostSelection } from './hosts.tsx';
+import { collectHostCounts, HostBadges, HostFilterDropdown, matchesHostFilter, toggleHostSelection } from './hosts.tsx';
 import { ago } from './layout.ts';
 import {
   AlignedRow, Box, BoxRow, Button, CountChip, HeaderBar, HeaderDivider, HEALTH_LABELS, HealthBar, LinkButton, Loaded, PriorityTag, Screen, SectionHeader, Segments, SESSION_STATES,
@@ -485,6 +485,7 @@ function HomeBody({ home, area, setArea, areaNames, template, toggleTemplate, se
   onOpenSettings(): void;
 }): ReactElement {
   const { theme: { colors } } = useBase();
+  const isDesktop = useLayout() === 'desktop';
   const screenWidth = useScreenWidth();
   const columns = screenWidth >= 1480 ? 3 : screenWidth >= 820 ? 2 : 1;
 
@@ -519,26 +520,47 @@ function HomeBody({ home, area, setArea, areaNames, template, toggleTemplate, se
     && matchesHostFilter(home.no_project.hosts, selectedHosts);
   const needsOnboarding = searched === '' && (home.sources.total === 0 || (home.lines.length === 0 && !home.no_project));
 
+  const hasAreas = areaNames.length > 0;
+  const hasHosts = searched === '' && hostOptions.length > 0;
+  const hasTemplates = searched === '' && activeTemplates.length > 0;
+  const hasFilterRow = hasAreas || hasHosts || hasTemplates;
+
   return <>
     {needsOnboarding && <HomeOnboardingCard colors={colors} otherHosts={otherHosts} onOpenSettings={onOpenSettings} />}
 
-    <View style={{ gap: 10, marginBottom: 20 }}>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 8 }}>
-        {areaNames.length > 0 && <Segments value={area} onChange={setArea} options={[
-          { value: ALL_AREAS, label: 'All', count: home.lines.length },
-          ...areaNames.map((name) => ({ value: name, label: name, count: home.lines.filter((line) => line.area === name).length })),
-        ]} />}
-        <View style={{ flexGrow: 1 }} />
-        {searched === '' && activeTemplates.length > 0 && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, flexShrink: 1 }}>
-          {activeTemplates.map(({ id, count }) => (
-            <CountChip key={id} label={TEMPLATES[id].label} count={count} isSelected={template === id} onPress={() => toggleTemplate(id)} />
-          ))}
-        </View>}
+    {hasFilterRow && (
+      <View style={{
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: hasAreas || hasHosts ? 'space-between' : 'flex-start',
+        columnGap: 14,
+        rowGap: 8,
+        marginBottom: 18,
+      }}>
+        {hasAreas && (
+          <Segments value={area} onChange={setArea} options={[
+            { value: ALL_AREAS, label: 'All', count: home.lines.length },
+            ...areaNames.map((name) => ({ value: name, label: name, count: home.lines.filter((line) => line.area === name).length })),
+          ]} />
+        )}
+        {hasHosts && (
+          <View style={isDesktop && hasAreas && hasTemplates
+            ? { flex: 1, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', minWidth: 140 }
+            : { flexDirection: 'row', alignItems: 'center' }}
+          >
+            <HostFilterDropdown hosts={hostOptions} selected={selectedHosts} onToggle={toggleHost} onClear={clearHosts} />
+          </View>
+        )}
+        {hasTemplates && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, flexShrink: 1 }}>
+            {activeTemplates.map(({ id, count }) => (
+              <CountChip key={id} label={TEMPLATES[id].label} count={count} isSelected={template === id} onPress={() => toggleTemplate(id)} />
+            ))}
+          </View>
+        )}
       </View>
-      {searched === '' && hostOptions.length > 0 && (
-        <HostFilterBar hosts={hostOptions} selected={selectedHosts} onToggle={toggleHost} onClear={clearHosts} />
-      )}
-    </View>
+    )}
 
     {searched !== '' ? <SearchResults query={searched} area={area === ALL_AREAS ? undefined : area} onClear={clearSearch} /> : <>
       {attentionLines.length > 0 && (
