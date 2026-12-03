@@ -368,7 +368,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
     }, now);
     expect(queuedBehind.percent).toBe(80);
     expect(queuedBehind.badge).toEqual({ label: '80% mapped', tone: 'accent' });
-    expect(queuedBehind.countsLabel).toBe('128 / 160 · 32 queued');
+    expect(queuedBehind.countsLabel).toBe('128 / 160');
     expect(queuedBehind.statusLine).toBe('Processing 35 earlier background tasks first · Open any chat’s Map to prioritize it.');
     expect(queuedBehind.shouldPoll).toBe(true);
 

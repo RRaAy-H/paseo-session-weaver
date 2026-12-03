@@ -9,11 +9,8 @@ import { baseAreas, baseAreasWrite, baseChanges, baseMapQueue } from '../../shar
 import { boardSessionMaps } from '../../shared/board-writes.ts';
 import { SettingsAction, SettingsBadge, SettingsButton, SettingsField, SettingsRow, SettingsSection, type SettingsTone, useSettingsLook } from '../settings-look.tsx';
 
-// The base's part of the settings screen: the user's areas, and the maps of the sessions that came before maps did.
+// The base's part of the settings screen: the user's areas and automatic Session Map progress.
 // Drawn in the settings screen's own look, beside its other sections.
-
-// How many existing sessions one press queues: enough to cover the active projects, few enough to watch what it costs.
-const BACKFILL_LIMIT = 50;
 
 /** The areas Home switches between. The server keeps the list whole, so a rename writes it with the old name replaced. */
 export function AreaSettings({ hostId }: { hostId: string }): ReactElement {
@@ -75,12 +72,12 @@ export type MapQueueProgressData = NonNullable<MapQueueData['progress']>;
 export type MapQueueSummary = {
   badge: { label: string; tone: SettingsTone };
   percent: number | null;
-  /** Compact right-aligned counter line, e.g. "128 / 160 · 32 queued" */
+  /** Compact right-aligned counter line, e.g. "128 / 160" */
   countsLabel: string;
   /** Single high-level status line explaining current worker state without internal pipeline jargon */
   statusLine: string;
   statusTone: SettingsTone;
-  /** Optional warning text (only when paused or an error occurred) */
+  /** Optional warning text (only when an error occurred) */
   warning?: string;
   shouldPoll: boolean;
 };
@@ -93,8 +90,10 @@ function plural(count: number, one: string, many: string): string {
 
 function buildCountsLabel(counts: MapQueueData): string {
   const p = counts.progress;
+  if (p && p.total > 0) {
+    return counts.stopped > 0 ? `${p.mapped} / ${p.total} · ${counts.stopped} stopped` : `${p.mapped} / ${p.total}`;
+  }
   const parts: string[] = [];
-  if (p && p.total > 0) parts.push(`${p.mapped} / ${p.total}`);
   if (counts.due > 0) parts.push(`${counts.due} queued`);
   if (counts.unmapped > 0) parts.push(`${counts.unmapped} unmapped`);
   if (counts.stopped > 0) parts.push(`${counts.stopped} stopped`);
@@ -133,7 +132,7 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
 
   if (!p.enabled) {
     return {
-      badge: counts.due > 0 ? { label: `${counts.due} queued`, tone: 'warning' } : { label: 'Writer off', tone: 'muted' },
+      badge: counts.due > 0 ? { label: percent !== null ? `${percent}% mapped` : 'Writer off', tone: 'warning' } : { label: 'Writer off', tone: 'muted' },
       percent,
       countsLabel,
       statusLine: 'Enable an analysis model in Models to generate maps.',
@@ -195,10 +194,10 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
       badge: { label: percent !== null ? `${percent}% mapped` : `${counts.unmapped} unmapped`, tone: 'muted' },
       percent,
       countsLabel,
-      statusLine: `${plural(counts.unmapped, 'older session', 'older sessions')} not queued yet.`,
+      statusLine: 'Maps generate automatically as sessions are processed · Open any chat’s Map to generate it now.',
       statusTone: 'muted',
       warning,
-      shouldPoll: false,
+      shouldPoll: p.activeKind !== null,
     };
   }
 
@@ -226,7 +225,7 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
   };
 }
 
-/** Maps for the sessions that came before maps did, another round for maps that stopped failing, and the queue now. */
+/** Automatic Session Map progress, plus retry if any maps stopped after repeated failures. */
 export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement {
   const { colors, compact, font } = useSettingsLook();
   const readQueue = useRpc(baseMapQueue);
@@ -249,15 +248,15 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
     if (change === 'ready' || change.sessions.length > 0) void queue.refetch();
   });
   const [done, setDone] = useState('');
-  const run = useMutation({
-    mutationFn: (action: 'backfill' | 'retry') => sessionMaps(action === 'backfill' ? { action, limit: BACKFILL_LIMIT } : { action }),
-    onSuccess({ changed, ...counts }, action) {
+  const retry = useMutation({
+    mutationFn: () => sessionMaps({ action: 'retry' }),
+    onSuccess({ changed, ...counts }) {
       cache.setQueryData(key, (prev: RpcOutput<typeof baseMapQueue> | undefined) => {
         const prevProgress = prev && 'value' in prev ? prev.value.progress : undefined;
         return { value: prevProgress ? { ...counts, progress: prevProgress } : counts };
       });
       void queue.refetch();
-      setDone(action === 'backfill' ? `Queued ${changed} ${changed === 1 ? 'session' : 'sessions'}.` : `${changed} stopped ${changed === 1 ? 'map gets' : 'maps get'} another round.`);
+      setDone(`${changed} stopped ${changed === 1 ? 'map gets' : 'maps get'} another round.`);
     },
   });
   const counts = queue.data && 'value' in queue.data ? queue.data.value : undefined;
@@ -272,11 +271,11 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
       }[summary.statusTone]
     : colors.foregroundMuted;
   const trailing = summary ? <SettingsBadge dot tone={summary.badge.tone} label={summary.badge.label} /> : undefined;
-  const errorText = queue.isError ? queue.error.message : run.isError ? run.error.message : undefined;
+  const errorText = queue.isError ? queue.error.message : retry.isError ? retry.error.message : undefined;
 
   return <SettingsSection title="Session maps" trailing={trailing}>
     {queue.data && 'reason' in queue.data ? (
-      <SettingsRow label="Map queue" hint={queue.data.reason} error={errorText} />
+      <SettingsRow label="Progress" hint={queue.data.reason} error={errorText} />
     ) : (
       <View style={{
         paddingHorizontal: 16,
@@ -313,12 +312,10 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
         )}
       </View>
     )}
-    <SettingsAction label="Summarise existing sessions" actionLabel={run.isPending && run.variables === 'backfill' ? 'Queueing…' : `Queue ${BACKFILL_LIMIT}`}
-      disabled={run.isPending || counts?.unmapped === 0}
-      hint={`${counts ? plural(counts.unmapped, 'session has', 'sessions have') + ' turns and no map. ' : ''}Queues the next ${BACKFILL_LIMIT}, Focus projects first. Runs in the background on the digest model (at least one call per session).`}
-      onPress={() => run.mutate('backfill')} />
-    <SettingsAction label="Retry stopped maps" actionLabel={run.isPending && run.variables === 'retry' ? 'Retrying…' : 'Retry'} disabled={run.isPending || counts?.stopped === 0}
-      hint="Maps that repeatedly fail pause until the session's next digest. Retry gives every stopped map another round now."
-      onPress={() => run.mutate('retry')} />
+    {counts !== undefined && counts.stopped > 0 && (
+      <SettingsAction label="Retry stopped maps" actionLabel={retry.isPending ? 'Retrying…' : 'Retry'} disabled={retry.isPending}
+        hint="Maps that repeatedly fail pause until the session's next digest. Retry gives every stopped map another round now."
+        onPress={() => retry.mutate()} />
+    )}
   </SettingsSection>;
 }
