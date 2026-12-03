@@ -27,3 +27,14 @@ export function recordRoute(address: string): Route<'record'> | undefined {
     throw error;
   }
 }
+
+/** Where a bare session address (`s:<short>`) opens: its standalone Session Map screen. */
+export function sessionMapRoute(address: string): Route<'record'> | undefined {
+  if (!address.startsWith('s:')) return undefined;
+  try {
+    return parseAddress(address).kind === 'session' ? { screenId: SCREENS.record, params: { address } } : undefined;
+  } catch (error) {
+    if (error instanceof ContextAddressError) return undefined;
+    throw error;
+  }
+}

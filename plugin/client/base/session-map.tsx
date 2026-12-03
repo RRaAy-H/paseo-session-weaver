@@ -10,7 +10,7 @@ import { Platform, Pressable, View } from 'react-native';
 
 import { baseRecord, baseSessionMap } from '../../shared/base.ts';
 
-import { projectRoute, recordRoute } from './address.ts';
+import { projectRoute, recordRoute, SCREENS } from './address.ts';
 import { BaseSurface, useBase, useBaseQuery } from './data.ts';
 import { addressLabel } from './record-model.ts';
 import { Frame, ScrollTarget, type Chapter, type SessionMap } from './record.tsx';
@@ -437,11 +437,16 @@ function Top({ map, inAgentPanel, onOpen }: {
   }
 
   return <View style={{ paddingVertical: 12, gap: 9 }}>
-    {hasStandaloneHeader && <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+    {hasStandaloneHeader && <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+      <Button
+        size="small"
+        kind="line"
+        label={map && map.projects.length > 0 ? `‹ ${map.projects[0]!.title}` : '‹ Projects'}
+        onPress={() => openScreen(map && map.projects.length > 0 ? projectRoute(map.projects[0]!.id) : { screenId: SCREENS.home })}
+      />
       <Txt isBold lines={1} style={{ flexShrink: 1 }}>{map?.title ?? 'Session map'}</Txt>
-      {map && map.projects.length > 0 && <LinkButton label={map.projects[0]!.title} onPress={() => openScreen(projectRoute(map.projects[0]!.id))} />}
       <Spacer />
-      {onOpen && <LinkButton label="Open in Paseo" onPress={onOpen} />}
+      {onOpen && <Button size="small" kind="plain" label="Open in Paseo ›" onPress={onOpen} />}
     </View>}
     {map?.header && <OverviewBlock statement={map.header.goal} />}
     {activeGoal && <View style={{

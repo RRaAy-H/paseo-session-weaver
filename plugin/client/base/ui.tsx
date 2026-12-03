@@ -1,6 +1,7 @@
+import type { PluginTheme } from '@getpaseo/plugin';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { Children, createContext, useContext, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { Modal, Pressable, ScrollView, Text, View, type TextStyle, type ViewStyle } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, Text, View, type TextStyle, type ViewStyle } from 'react-native';
 
 import { TEMPLATES, type TemplateId } from '../../../src/domain/modules/templates.ts';
 import type { Priority } from '../../../src/shared/vocab.ts';
@@ -9,12 +10,29 @@ import { recordRoute } from './address.ts';
 import { useBase } from './data.ts';
 import { layoutFor, type Layout } from './layout.ts';
 
-// What the approved mockups repeat, drawn once. Colours come only from the host's theme; shapes are plain views, since
-// a plugin surface has no SVG.
+// What the approved mockups repeat, drawn once. Colours and typography scale come from the host's theme.
 
 const LayoutContext = createContext<Layout>('desktop');
+const WidthContext = createContext<number>(1200);
 export const useLayout = (): Layout => useContext(LayoutContext);
+export const useScreenWidth = (): number => useContext(WidthContext);
 export const LayoutProvider = LayoutContext.Provider;
+
+type ThemeWithTypography = PluginTheme & {
+  typography?: { fontFamily?: { ui?: string }; fontSize?: { ui?: number } };
+};
+
+/** Reads Paseo's configured UI font size and family so every screen scales with the user's Paseo font setting. */
+export function useUiFont(): { base: number; fontFamily?: string } {
+  const theme = useBase().theme as ThemeWithTypography;
+  const ui = theme.typography?.fontSize?.ui;
+  const base = typeof ui === 'number' && Number.isFinite(ui) && ui > 0 ? ui : 14;
+  const family = theme.typography?.fontFamily?.ui;
+  const fontFamily = Platform.OS === 'web'
+    ? family || 'System'
+    : family && family !== 'system-ui' && !family.includes(',') ? family : undefined;
+  return { base, fontFamily };
+}
 
 type Tone = 'normal' | 'muted' | 'warning' | 'danger' | 'success' | 'accent' | 'onAccent';
 function useToneColor(tone: Tone): string {
@@ -25,24 +43,35 @@ function useToneColor(tone: Tone): string {
   }[tone];
 }
 
-// Font size and line height, as the mockups set them.
-const TEXT_SIZES = { title: [17, 22], lead: [15, 20], body: [13, 18], row: [12.5, 17], small: [11.5, 16], label: [11, 15], tiny: [10.5, 15] } as const;
-type TextSize = keyof typeof TEXT_SIZES;
+// Relative offsets from Paseo's configured UI font size (default 14px).
+const TEXT_SCALES = {
+  title: { offset: 5, ratio: 1.32 },
+  lead: { offset: 2.5, ratio: 1.38 },
+  body: { offset: 1, ratio: 1.44 },
+  row: { offset: 0, ratio: 1.46 },
+  small: { offset: -1.5, ratio: 1.42 },
+  label: { offset: -2, ratio: 1.4 },
+  tiny: { offset: -2.5, ratio: 1.38 },
+} as const;
+type TextSize = keyof typeof TEXT_SCALES;
 
-/** All text of the base screens. `lines` truncates with an ellipsis; numbers are tabular so columns of them align. */
+/** All text of the base screens. Scales with Paseo's UI font setting; numbers are tabular so columns align. */
 export function Txt({ children, size = 'body', tone = 'normal', isBold = false, isStruck = false, lines, style }: {
   children: ReactNode; size?: TextSize; tone?: Tone; isBold?: boolean; isStruck?: boolean; lines?: number; style?: TextStyle;
 }): ReactElement {
-  const [fontSize, lineHeight] = TEXT_SIZES[size];
+  const { base, fontFamily } = useUiFont();
+  const scale = TEXT_SCALES[size];
+  const fontSize = Math.max(10.5, base + scale.offset);
+  const lineHeight = Math.round(fontSize * scale.ratio);
   return <Text numberOfLines={lines} style={[{
-    color: useToneColor(tone), fontSize, lineHeight, fontWeight: isBold ? '600' : '400', fontVariant: ['tabular-nums'],
+    color: useToneColor(tone), fontSize, lineHeight, fontFamily, fontWeight: isBold ? '600' : '400', fontVariant: ['tabular-nums'],
     textDecorationLine: isStruck ? 'line-through' : 'none',
   }, style]}>{children}</Text>;
 }
 
 /**
- * The frame of a screen: the bar on top, the scrolling body under it. It measures itself and gives its layout to
- * everything inside (`useLayout`); nothing is drawn before the first measurement, so no screen flashes the wrong one.
+ * The frame of a screen: the bar on top, the scrolling body under it. It measures itself and gives its layout and width
+ * to everything inside (`useLayout`, `useScreenWidth`); nothing is drawn before the first measurement.
  */
 export function Screen({ bar, children }: { bar: ReactNode; children: ReactNode }): ReactElement {
   const { theme: { colors }, layout: host } = useBase();
@@ -50,15 +79,15 @@ export function Screen({ bar, children }: { bar: ReactNode; children: ReactNode 
   const layout = width === undefined ? undefined : layoutFor(width, host.compact);
   const isNarrow = layout !== 'desktop';
   return <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
-    {layout && <LayoutContext.Provider value={layout}>
+    {layout && width !== undefined && <LayoutContext.Provider value={layout}><WidthContext.Provider value={width}>
       <View style={{
-        flexDirection: 'row', alignItems: 'center', flexWrap: isNarrow ? 'wrap' : 'nowrap', gap: isNarrow ? 8 : 10, paddingVertical: 10,
-        paddingHorizontal: isNarrow ? 12 : 20, backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border,
+        flexDirection: 'row', alignItems: 'center', flexWrap: isNarrow ? 'wrap' : 'nowrap', gap: isNarrow ? 8 : 10, paddingVertical: 11,
+        paddingHorizontal: isNarrow ? 14 : 22, backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border,
       }}>{bar}</View>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isNarrow ? 12 : 16, paddingHorizontal: isNarrow ? 12 : 20, paddingBottom: isNarrow ? 20 : 24 }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isNarrow ? 14 : 18, paddingHorizontal: isNarrow ? 14 : 22, paddingBottom: isNarrow ? 24 : 32 }}>
         {children}
       </ScrollView>
-    </LayoutContext.Provider>}
+    </WidthContext.Provider></LayoutContext.Provider>}
   </View>;
 }
 
@@ -220,11 +249,11 @@ export function ToneChip({ label, tone = 'muted' }: { label: string; tone?: 'mut
 export function CountChip({ label, count, isSelected, onPress }: { label: string; count: number; isSelected: boolean; onPress(): void }): ReactElement {
   const { colors } = useBase().theme;
   return <Pressable accessibilityRole="button" accessibilityState={{ selected: isSelected }} onPress={onPress} style={{
-    flexDirection: 'row', gap: 5, paddingVertical: 3, paddingHorizontal: 9, borderRadius: 6, borderWidth: 1,
+    flexDirection: 'row', gap: 5, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 6, borderWidth: 1,
     borderColor: isSelected ? colors.foregroundMuted : colors.border, backgroundColor: isSelected ? colors.surface2 : 'transparent',
   }}>
-    <Txt size="row" tone={isSelected ? 'normal' : 'muted'} style={{ fontSize: 12, lineHeight: 16 }}>{label}</Txt>
-    <Txt size="row" tone={isSelected ? 'normal' : 'muted'} style={{ fontSize: 12, lineHeight: 16 }}>{count}</Txt>
+    <Txt size="small" tone={isSelected ? 'normal' : 'muted'} isBold={isSelected}>{label}</Txt>
+    <Txt size="small" tone={isSelected ? 'normal' : 'muted'}>{count}</Txt>
   </Pressable>;
 }
 
@@ -233,13 +262,13 @@ export function Segments<Value extends string>({ options, value, onChange }: {
   options: ReadonlyArray<{ value: Value; label: string; count: number }>; value: Value; onChange(value: Value): void;
 }): ReactElement {
   const { colors } = useBase().theme;
-  return <View accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 2, padding: 2, borderRadius: 7, backgroundColor: colors.surface2, maxWidth: '100%' }}>
+  return <View accessibilityRole="tablist" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 2, padding: 3, borderRadius: 8, backgroundColor: colors.surface2, maxWidth: '100%' }}>
     {options.map((option) => {
       const isSelected = option.value === value;
       return <Pressable key={option.value} accessibilityRole="tab" accessibilityState={{ selected: isSelected }} onPress={() => onChange(option.value)}
-        style={{ flexDirection: 'row', gap: 5, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 5, backgroundColor: isSelected ? colors.surface0 : 'transparent' }}>
-        <Txt size="row" tone={isSelected ? 'normal' : 'muted'} isBold={isSelected} lines={1} style={{ lineHeight: 16 }}>{option.label}</Txt>
-        <Txt size="row" tone="muted" style={{ lineHeight: 16 }}>{option.count}</Txt>
+        style={{ flexDirection: 'row', gap: 5, paddingVertical: 4, paddingHorizontal: 11, borderRadius: 6, backgroundColor: isSelected ? colors.surface0 : 'transparent' }}>
+        <Txt size="small" tone={isSelected ? 'normal' : 'muted'} isBold={isSelected} lines={1}>{option.label}</Txt>
+        <Txt size="small" tone="muted">{option.count}</Txt>
       </Pressable>;
     })}
   </View>;

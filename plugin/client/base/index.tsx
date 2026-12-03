@@ -15,7 +15,7 @@ import { Review } from './review.tsx';
 import { registerSessionMap, SessionMapByAddress } from './session-map.tsx';
 
 function RecordOrSession({ params }: Pick<PluginScreenProps, 'params'>) {
-  return params.address.startsWith('s:') && !params.address.includes('#')
+  return typeof params.address === 'string' && params.address.startsWith('s:') && !params.address.includes('#')
     ? <SessionMapByAddress address={params.address} />
     : <RecordScreen params={params} />;
 }

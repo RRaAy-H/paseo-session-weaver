@@ -3,7 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 
 import { hostColor } from './host-model.ts';
 import { useBase } from './data.ts';
-import { LinkButton, Txt } from './ui.tsx';
+import { LinkButton, Txt, useUiFont } from './ui.tsx';
 
 export { collectHostCounts, HOST_PALETTE, hostColor, matchesHostFilter, toggleHostSelection } from './host-model.ts';
 
@@ -16,32 +16,37 @@ export function HostChip({ host, count, isSelected = false, onPress, compact = f
   compact?: boolean;
 }): ReactElement {
   const { colors } = useBase().theme;
+  const { base, fontFamily } = useUiFont();
   const color = hostColor(host);
+  const textSize = Math.max(10.5, compact ? base - 2.5 : base - 1.5);
+  const textLineHeight = Math.round(textSize * 1.38);
   const content = (
     <View style={{
       flexDirection: 'row',
       alignItems: 'center',
       gap: compact ? 4 : 5,
       flexShrink: 0,
-      paddingVertical: compact ? 1 : 3,
-      paddingHorizontal: compact ? 6 : 8,
+      paddingVertical: compact ? 2 : 3.5,
+      paddingHorizontal: compact ? 7 : 9,
       borderRadius: 999,
       borderWidth: 1,
       borderColor: isSelected ? color : `${color}48`,
       backgroundColor: isSelected ? `${color}26` : `${color}12`,
     }}>
-      <View style={{ width: compact ? 5 : 6, height: compact ? 5 : 6, borderRadius: 3, backgroundColor: color }} />
+      <View style={{ width: compact ? 5.5 : 6.5, height: compact ? 5.5 : 6.5, borderRadius: 4, backgroundColor: color }} />
       <Text numberOfLines={1} style={{
-        fontSize: compact ? 10.5 : 12,
-        lineHeight: compact ? 14 : 16,
+        fontSize: textSize,
+        lineHeight: textLineHeight,
+        fontFamily,
         fontWeight: isSelected ? '600' : '500',
-        color: isSelected ? colors.foreground : colors.foreground,
+        color: colors.foreground,
         fontVariant: ['tabular-nums'],
       }}>{host}</Text>
       {count !== undefined && (
         <Text numberOfLines={1} style={{
-          fontSize: compact ? 10 : 11.5,
-          lineHeight: compact ? 14 : 16,
+          fontSize: Math.max(10, textSize - 0.5),
+          lineHeight: textLineHeight,
+          fontFamily,
           color: colors.foregroundMuted,
           fontVariant: ['tabular-nums'],
         }}>{count}</Text>

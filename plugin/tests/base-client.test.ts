@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 
 import { healthOf } from '../../src/domain/modules/read.ts';
 import { TEMPLATE_IDS } from '../../src/domain/modules/templates.ts';
-import { projectRoute, recordRoute } from '../client/base/address.ts';
+import { projectRoute, recordRoute, sessionMapRoute } from '../client/base/address.ts';
 import { isStale } from '../client/base/data.ts';
 import { ago, layoutFor } from '../client/base/layout.ts';
 import { checkFixtures, createFakeBase } from '../preview/fake-base.ts';
@@ -137,4 +137,12 @@ test('the fake base undoes a cleared module and brings it back, as the screens\'
   expect(await below()).toEqual([2, 1]);
   await operate({ op: 'revert_event', args: { event_id: undone.status === 'applied' ? undone.event_id : 0 } });
   expect(await below()).toEqual([0, 0]);
+});
+
+test('sessionMapRoute opens bare session addresses while recordRoute leaves them to SessionMap', () => {
+  expect(recordRoute('s:abcd1234')).toBeUndefined();
+  expect(sessionMapRoute('s:abcd1234')).toEqual({ screenId: 'base-record', params: { address: 's:abcd1234' } });
+  expect(sessionMapRoute('s:abcd1234@mac-mini')).toEqual({ screenId: 'base-record', params: { address: 's:abcd1234@mac-mini' } });
+  expect(sessionMapRoute('s:abcd1234#12')).toBeUndefined();
+  expect(sessionMapRoute('chunk:1')).toBeUndefined();
 });

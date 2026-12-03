@@ -19,7 +19,7 @@ import { collectHostCounts, HostBadges, HostFilterBar, matchesHostFilter, toggle
 import { ago } from './layout.ts';
 import {
   AlignedRow, Box, BoxRow, Button, CountChip, HEALTH_LABELS, HealthBar, LinkButton, Loaded, PriorityTag, Screen, SectionHeader, Segments, SESSION_STATES,
-  SessionMarks, Spacer, TemplateLabel, ToneChip, Txt, useLayout, type Column, type SessionState,
+  SessionMarks, Spacer, TemplateLabel, ToneChip, Txt, useLayout, useScreenWidth, useUiFont, type Column, type SessionState,
 } from './ui.tsx';
 
 type Home = Extract<RpcOutput<typeof baseHome>, { value: unknown }>['value'];
@@ -28,8 +28,7 @@ type Hit = Extract<RpcOutput<typeof baseSearch>, { value: unknown }>['value'][nu
 
 // Positions are interface text, so they follow the interface; what they quote stays in the project's own language.
 const LANGUAGE = 'en';
-const LATER_PREVIEW_COUNT = 8;
-const CLOSED_COLUMNS: Column[] = [4, { flex: 1.2 }, 96, 150, 120, 52];
+const CLOSED_COLUMNS: Column[] = [4, { flex: 1.2 }, 96, 150, 120, 56];
 const ALL_AREAS = '';
 const ENDINGS: Record<Home['closed'][number]['stage'], string> = { done: 'Done', abandoned: 'Abandoned', merged: 'Merged' };
 const SOURCE_STATES: Record<NonNullable<Home['sources']['worst']>, string> = { never_reported: 'never reported', offline: 'offline', daemon_down: 'daemon down', ok: 'ok' };
@@ -43,6 +42,35 @@ function compactPositionTag(position: string | null, sentence: string | null): s
   const head = position.split(/[,，]/)[0]?.trim() ?? '';
   if (!head || head === sentence.trim() || head.length > 34) return null;
   return head;
+}
+
+/** Balanced equal-width, equal-height card grid across the full viewport width. */
+function CardGrid<Item>({ items, columns, gap = 14, keyOf, render }: {
+  items: readonly Item[];
+  columns: number;
+  gap?: number;
+  keyOf(item: Item): string;
+  render(item: Item): ReactElement;
+}): ReactElement {
+  const rows: Array<Array<Item | null>> = [];
+  for (let i = 0; i < items.length; i += columns) {
+    const slice: Array<Item | null> = items.slice(i, i + columns);
+    while (slice.length < columns) slice.push(null);
+    rows.push(slice);
+  }
+  return (
+    <View style={{ gap }}>
+      {rows.map((row, rowIndex) => (
+        <View key={rowIndex} style={{ flexDirection: 'row', gap, alignItems: 'stretch' }}>
+          {row.map((item, colIndex) => (
+            <View key={item ? keyOf(item) : `empty-${rowIndex}-${colIndex}`} style={{ flex: 1, minWidth: 0 }}>
+              {item ? render(item) : null}
+            </View>
+          ))}
+        </View>
+      ))}
+    </View>
+  );
 }
 
 /** The sidebar's row: how many sessions of Focus projects need the user. Auto-hides on Remote Center hosts when the primary host is already in the app. */
@@ -86,29 +114,30 @@ function Bar({ home, query, onQuery, onCreate, guideOpen, onToggleGuide }: {
   onToggleGuide(): void;
 }): ReactElement {
   const { openScreen, openSettings, theme: { colors } } = useBase();
+  const { base, fontFamily } = useUiFont();
   const openSteward = useOpenSteward();
   const t = useGuideT();
   const isNarrow = useLayout() !== 'desktop';
   const groups = home ? [...home.lines, ...(home.no_project ? [home.no_project] : [])] : [];
   const totals = Object.fromEntries(SESSION_STATES.map((state) => [state, groups.reduce((sum, group) => sum + group.sessions[state], 0)])) as Record<SessionState, number>;
   const issue = home ? sourceIssue(home.sources) : null;
-  const status = home && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+  const status = home && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
     <SessionMarks counts={totals} showLabels hideEmpty />
-    <Txt size="small" tone="muted">{home.lines.length} open</Txt>
+    <Txt size="small" tone="muted">{home.lines.length} open projects</Txt>
     {issue && <Txt size="small" tone="warning">· {issue}</Txt>}
   </View>;
   const search = <TextInput accessibilityLabel="Search projects and records" placeholder={isNarrow ? 'Search' : 'Search projects & sessions'} placeholderTextColor={colors.foregroundMuted}
     value={query} onChangeText={onQuery} style={{
-      width: isNarrow ? undefined : 220, flex: isNarrow ? 1 : undefined, minWidth: 0, paddingVertical: 5, paddingHorizontal: 10, borderWidth: 1, borderRadius: 6,
-      borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: 13,
+      width: isNarrow ? undefined : 240, flex: isNarrow ? 1 : undefined, minWidth: 0, paddingVertical: 6, paddingHorizontal: 11, borderWidth: 1, borderRadius: 7,
+      borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: base, fontFamily,
     }} />;
   const review = <Button label="Review" accessibilityLabel="Weekly review" kind="line" onPress={() => openScreen({ screenId: SCREENS.review })} />;
   const steward = <Button label="Ask Steward" kind="primary" onPress={() => openSteward()} />;
   const create = <Button label="+ New" accessibilityLabel="New project" onPress={onCreate} />;
   const guide = <Button label={guideOpen ? t('guideClose') : t('guideBtn')} kind="line" onPress={onToggleGuide} />;
   const settingsBtn = <Button label="Settings" kind="line" onPress={() => openSettings('collection')} />;
-  const brand = <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-    <Image accessibilityLabel="Session Weaver" source={{ uri: SESSION_WEAVER_MARK_URI }} style={{ width: 24, height: 24, borderRadius: 6 }} />
+  const brand = <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+    <Image accessibilityLabel="Session Weaver" source={{ uri: SESSION_WEAVER_MARK_URI }} style={{ width: 26, height: 26, borderRadius: 6 }} />
     <Txt size="title" isBold>Session Weaver</Txt>
   </View>;
   if (isNarrow) return <>
@@ -121,6 +150,7 @@ function Bar({ home, query, onQuery, onCreate, guideOpen, onToggleGuide }: {
 
 function NewProject({ onClose }: { onClose(): void }): ReactElement {
   const { openScreen, theme: { colors } } = useBase();
+  const { base, fontFamily } = useUiFont();
   const { run, isRunning, error } = useOperate();
   const [title, setTitle] = useState('');
   const [priority, setPriority] = useState<Priority | null>(null);
@@ -128,12 +158,12 @@ function NewProject({ onClose }: { onClose(): void }): ReactElement {
     const created = await run({ op: 'create_project', args: { title: title.trim(), priority } });
     if (created) openScreen(projectRoute(created.id!));
   }
-  return <View style={{ marginBottom: 14 }}><Box>
-    <View style={{ gap: 8, padding: 12 }}>
-      <Txt isBold>New project</Txt>
+  return <View style={{ marginBottom: 16 }}><Box>
+    <View style={{ gap: 10, padding: 14 }}>
+      <Txt size="lead" isBold>New project</Txt>
       <TextInput autoFocus accessibilityLabel="Project title" placeholder="What is it called?" placeholderTextColor={colors.foregroundMuted} value={title} onChangeText={setTitle}
         onSubmitEditing={() => void create()} style={{
-          paddingVertical: 6, paddingHorizontal: 10, borderWidth: 1, borderRadius: 6, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: 13,
+          paddingVertical: 7, paddingHorizontal: 11, borderWidth: 1, borderRadius: 7, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: base, fontFamily,
         }} />
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
         <Txt size="small" tone="muted">Priority</Txt>
@@ -151,11 +181,89 @@ function NewProject({ onClose }: { onClose(): void }): ReactElement {
 }
 
 /**
- * Focus project row: clean 2-tier scannable card instead of cramped horizontal columns.
- * Line 1 = identity, priority, template/progress tag, color-coded hosts, live session marks, recency.
- * Line 2 = unobstructed status summary + distinct Next line (omitted when quiet).
+ * Rich Focus / Attention card: balanced typographic measure across multi-column full-width grid.
+ * Highlights status & urgency on the left edge, puts clear summary in the middle, and Next step at the bottom.
  */
-function FocusRow({ line, filter, selectedHosts, onFilter, onToggleHost }: {
+function ProjectCard({ line, variant, filter, selectedHosts, onFilter, onToggleHost }: {
+  line: Line;
+  variant: 'attention' | 'focus';
+  filter: TemplateId | undefined;
+  selectedHosts: readonly string[];
+  onFilter(template: TemplateId): void;
+  onToggleHost(host: string): void;
+}): ReactElement {
+  const { openScreen, theme: { colors } } = useBase();
+  const now = useNow();
+  const [hovered, setHovered] = useState(false);
+  const isAttention = variant === 'attention';
+  const isQuiet = line.health === 'quiet';
+  const tone = isQuiet ? 'muted' : 'normal';
+  const summary = line.sentence ?? line.position;
+  const progressTag = compactPositionTag(line.position, line.sentence);
+  const showNext = !isQuiet && line.next_step !== null && line.next_step !== summary;
+  const accentEdge = isAttention ? colors.statusWarning : line.health === 'moving' ? colors.accent : undefined;
+
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={`${line.title}, ${HEALTH_LABELS[line.health]}`}
+      onPress={() => openScreen(projectRoute(line.project_id))}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      style={({ pressed }) => ({
+        flex: 1,
+        borderWidth: 1,
+        borderColor: hovered ? colors.foregroundMuted : colors.border,
+        ...(accentEdge ? { borderLeftWidth: 3.5, borderLeftColor: accentEdge } : {}),
+        borderRadius: 10,
+        backgroundColor: hovered ? colors.surface2 : colors.surface1,
+        paddingHorizontal: 16,
+        paddingVertical: 14,
+        gap: 10,
+        justifyContent: 'space-between',
+        opacity: pressed ? 0.8 : 1,
+      })}
+    >
+      <View style={{ gap: 8 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
+          <Txt size="lead" tone={tone} isBold lines={2} style={{ flex: 1, minWidth: 0 }}>{line.title}</Txt>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, paddingTop: 2 }}>
+            {line.priority && <PriorityTag priority={line.priority} />}
+            <Txt size="small" tone="muted">{ago(line.last_activity_at, now)}</Txt>
+          </View>
+        </View>
+
+        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+          <SessionMarks counts={line.sessions} showLabels hideEmpty />
+          <HostBadges hosts={line.hosts} selected={selectedHosts} onToggle={onToggleHost} max={2} />
+          {line.template && <TemplateLabel template={line.template} isSelected={filter === line.template} onPress={() => onFilter(line.template!)} />}
+          {progressTag && <ToneChip label={progressTag} tone={isAttention ? 'warning' : 'muted'} />}
+        </View>
+
+        {summary && (
+          <Txt size="row" tone={tone} lines={isQuiet ? 2 : 3}>{summary}</Txt>
+        )}
+      </View>
+
+      {showNext && (
+        <View style={{
+          flexDirection: 'row',
+          alignItems: 'flex-start',
+          gap: 7,
+          paddingTop: 9,
+          borderTopWidth: 1,
+          borderColor: colors.border,
+        }}>
+          <Txt size="small" tone="accent" isBold style={{ flexShrink: 0 }}>Next →</Txt>
+          <Txt size="small" tone="muted" lines={2} style={{ flex: 1 }}>{line.next_step}</Txt>
+        </View>
+      )}
+    </Pressable>
+  );
+}
+
+/** Compact card for Later projects: keeps full-width layout balanced without heavy visual weight. */
+function LaterCard({ line, filter, selectedHosts, onFilter, onToggleHost }: {
   line: Line;
   filter: TemplateId | undefined;
   selectedHosts: readonly string[];
@@ -167,68 +275,7 @@ function FocusRow({ line, filter, selectedHosts, onFilter, onToggleHost }: {
   const [hovered, setHovered] = useState(false);
   const isQuiet = line.health === 'quiet';
   const tone = isQuiet ? 'muted' : 'normal';
-  const summary = line.sentence ?? line.position;
-  const progressTag = compactPositionTag(line.position, line.sentence);
-  const showNext = !isQuiet && line.next_step !== null && line.next_step !== summary;
-
-  return (
-    <Pressable
-      accessibilityRole="link"
-      accessibilityLabel={`${line.title}, ${HEALTH_LABELS[line.health]}`}
-      onPress={() => openScreen(projectRoute(line.project_id))}
-      onHoverIn={() => setHovered(true)}
-      onHoverOut={() => setHovered(false)}
-      style={({ pressed }) => ({
-        paddingVertical: 11,
-        paddingHorizontal: 14,
-        gap: 5,
-        backgroundColor: hovered ? colors.surface2 : 'transparent',
-        opacity: pressed ? 0.78 : 1,
-      })}
-    >
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <HealthBar health={line.health} />
-        <Txt size="body" tone={tone} isBold lines={1} style={{ flexShrink: 1 }}>{line.title}</Txt>
-        {line.priority && <PriorityTag priority={line.priority} />}
-        {line.template && <TemplateLabel template={line.template} isSelected={filter === line.template} onPress={() => onFilter(line.template!)} />}
-        {progressTag && <ToneChip label={progressTag} tone={line.health === 'needs_you' ? 'warning' : 'muted'} />}
-        <HostBadges hosts={line.hosts} selected={selectedHosts} onToggle={onToggleHost} max={2} />
-        <Spacer />
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-          <SessionMarks counts={line.sessions} showLabels hideEmpty />
-          <Txt size="small" tone="muted">{ago(line.last_activity_at, now)}</Txt>
-        </View>
-      </View>
-      {(summary || showNext) && (
-        <View style={{ marginLeft: 12, gap: 3 }}>
-          {summary && <Txt size="row" tone={tone} lines={isQuiet ? 1 : 2}>{summary}</Txt>}
-          {showNext && (
-            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
-              <Txt size="small" tone="accent" isBold>Next</Txt>
-              <Txt size="small" tone="muted" lines={1} style={{ flex: 1 }}>{line.next_step}</Txt>
-            </View>
-          )}
-        </View>
-      )}
-    </Pressable>
-  );
-}
-
-/** Later project row: crisp, compact single-line scan with host badges and concise status. */
-function LaterRow({ line, filter, selectedHosts, onFilter, onToggleHost }: {
-  line: Line;
-  filter: TemplateId | undefined;
-  selectedHosts: readonly string[];
-  onFilter(template: TemplateId): void;
-  onToggleHost(host: string): void;
-}): ReactElement {
-  const { openScreen, theme: { colors } } = useBase();
-  const now = useNow();
-  const isNarrow = useLayout() !== 'desktop';
-  const [hovered, setHovered] = useState(false);
-  const tone = line.health === 'quiet' ? 'muted' : 'normal';
   const summary = line.position ?? line.sentence;
-  const updated = <Txt size="small" tone="muted" style={{ textAlign: 'right' }}>{ago(line.last_activity_at, now)}</Txt>;
 
   return (
     <Pressable
@@ -238,43 +285,32 @@ function LaterRow({ line, filter, selectedHosts, onFilter, onToggleHost }: {
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
       style={({ pressed }) => ({
-        paddingVertical: isNarrow ? 9 : 7,
+        flex: 1,
+        borderWidth: 1,
+        borderColor: hovered ? colors.foregroundMuted : colors.border,
+        borderRadius: 9,
+        backgroundColor: hovered ? colors.surface2 : colors.surface1,
         paddingHorizontal: 14,
-        backgroundColor: hovered ? colors.surface2 : 'transparent',
-        opacity: pressed ? 0.78 : 1,
+        paddingVertical: 11,
+        gap: 6,
+        justifyContent: 'space-between',
+        opacity: pressed ? 0.8 : 1,
       })}
     >
-      {isNarrow ? (
-        <View style={{ gap: 4 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-            <HealthBar health={line.health} />
-            <Txt size="row" tone={tone} isBold lines={1} style={{ flexShrink: 1 }}>{line.title}</Txt>
-            <HostBadges hosts={line.hosts} selected={selectedHosts} onToggle={onToggleHost} max={1} />
-            <Spacer />
-            <SessionMarks counts={line.sessions} hideEmpty />
-            {updated}
-          </View>
-          {summary && <Txt size="small" tone="muted" lines={1} style={{ marginLeft: 11 }}>{summary}</Txt>}
-        </View>
-      ) : (
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+      <View style={{ gap: 5 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
           <HealthBar health={line.health} />
-          <View style={{ width: 220, flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Txt size="row" tone={tone} isBold={line.health !== 'quiet'} lines={1} style={{ flexShrink: 1 }}>{line.title}</Txt>
-          </View>
-          <View style={{ width: 78, alignItems: 'flex-start', flexShrink: 0 }}>
-            {line.template && <TemplateLabel template={line.template} isSelected={filter === line.template} onPress={() => onFilter(line.template!)} />}
-          </View>
-          <View style={{ width: 132, flexShrink: 0 }}>
-            <HostBadges hosts={line.hosts} selected={selectedHosts} onToggle={onToggleHost} max={1} />
-          </View>
-          <Txt size="small" tone="muted" lines={1} style={{ flex: 1, minWidth: 0 }}>{summary ?? '—'}</Txt>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-            <SessionMarks counts={line.sessions} hideEmpty />
-            <View style={{ width: 40 }}>{updated}</View>
-          </View>
+          <Txt size="body" tone={tone} isBold={!isQuiet} lines={1} style={{ flex: 1, minWidth: 0 }}>{line.title}</Txt>
+          <Txt size="small" tone="muted" style={{ flexShrink: 0 }}>{ago(line.last_activity_at, now)}</Txt>
         </View>
-      )}
+        {summary && <Txt size="small" tone="muted" lines={2} style={{ marginLeft: 11 }}>{summary}</Txt>}
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginLeft: 11 }}>
+        <HostBadges hosts={line.hosts} selected={selectedHosts} onToggle={onToggleHost} max={2} />
+        {line.template && <TemplateLabel template={line.template} isSelected={filter === line.template} onPress={() => onFilter(line.template!)} />}
+        <Spacer />
+        <SessionMarks counts={line.sessions} hideEmpty />
+      </View>
     </Pressable>
   );
 }
@@ -298,16 +334,16 @@ function NoProjectRow({ sessions, selectedHosts, onToggleHost }: {
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
       style={({ pressed }) => ({
-        paddingVertical: 9,
-        paddingHorizontal: 14,
+        paddingVertical: 11,
+        paddingHorizontal: 15,
         backgroundColor: hovered ? colors.surface2 : 'transparent',
         opacity: pressed ? 0.78 : 1,
       })}
     >
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
         <HealthBar health={sessions.health} />
-        <Txt size="row" isBold>Unassigned sessions</Txt>
-        <Txt size="small" tone="muted">{active} active · view & open Maps</Txt>
+        <Txt size="body" isBold>Unassigned sessions</Txt>
+        <Txt size="small" tone="muted">{active} active · view sessions & open Maps</Txt>
         <HostBadges hosts={sessions.hosts} selected={selectedHosts} onToggle={onToggleHost} max={3} />
         <Spacer />
         <SessionMarks counts={sessions.sessions} showLabels hideEmpty />
@@ -334,7 +370,7 @@ function ClosedRow({ line, selectedHosts, onToggleHost }: {
     style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}>
     {isNarrow
       ? <BoxRow>{title}{template}<Spacer />{ended}{when}</BoxRow>
-      : <AlignedRow columns={CLOSED_COLUMNS} align="center" style={{ paddingVertical: 6, paddingHorizontal: 14 }}>
+      : <AlignedRow columns={CLOSED_COLUMNS} align="center" style={{ paddingVertical: 8, paddingHorizontal: 14 }}>
         <View />{title}<View style={{ alignItems: 'flex-start' }}>{template}</View>
         <HostBadges hosts={line.hosts} selected={selectedHosts} onToggle={onToggleHost} max={1} />
         {ended}{when}
@@ -359,8 +395,8 @@ function SearchRow({ hit }: { hit: Hit }): ReactElement {
     route = recordRoute(hit.address)!;
   }
   return <Pressable accessibilityRole="link" onPress={() => openScreen(route)} style={({ pressed }) => ({ opacity: pressed ? 0.75 : 1 })}>
-    <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingVertical: 8, paddingHorizontal: 14 }}>
-      <View style={{ width: 64, alignItems: 'flex-start', paddingTop: 1 }}><ToneChip label={HIT_KINDS[hit.kind]} /></View>
+    <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingVertical: 9, paddingHorizontal: 14 }}>
+      <View style={{ width: 68, alignItems: 'flex-start', paddingTop: 2 }}><ToneChip label={HIT_KINDS[hit.kind]} /></View>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Txt size="row" isBold={hit.kind === 'project'} lines={2}>{hit.kind === 'project' ? hit.title : hit.snippet}</Txt>
         {where !== '' && <Txt size="small" tone="muted" lines={1}>{where}</Txt>}
@@ -382,7 +418,161 @@ function SearchResults({ query, area, onClear }: { query: string; area: string |
   </>}</Loaded>;
 }
 
-/** The home page: clean Focus cards, compact Later list, multi-select color-coded Host filtering, and Unassigned sessions. */
+/** Balanced responsive Overview body: Attention spotlight, full-width multi-column Focus & Later grids, Host multi-select. */
+function HomeBody({ home, area, setArea, areaNames, template, toggleTemplate, selectedHosts, toggleHost, clearHosts, searched, clearSearch, isLaterExpanded, setLaterExpanded, isClosedOpen, setClosedOpen, otherHosts, onOpenSettings }: {
+  home: Home;
+  area: string;
+  setArea(area: string): void;
+  areaNames: readonly string[];
+  template: TemplateId | undefined;
+  toggleTemplate(template: TemplateId): void;
+  selectedHosts: readonly string[];
+  toggleHost(host: string): void;
+  clearHosts(): void;
+  searched: string;
+  clearSearch(): void;
+  isLaterExpanded: boolean;
+  setLaterExpanded(expanded: boolean): void;
+  isClosedOpen: boolean;
+  setClosedOpen(open: boolean): void;
+  otherHosts: ReadonlyArray<{ serverId: string; label: string }>;
+  onOpenSettings(): void;
+}): ReactElement {
+  const { theme: { colors } } = useBase();
+  const screenWidth = useScreenWidth();
+  const columns = screenWidth >= 1480 ? 3 : screenWidth >= 820 ? 2 : 1;
+
+  const inArea = home.lines.filter((line) => area === ALL_AREAS || line.area === area);
+  const hostOptions = collectHostCounts([
+    ...inArea,
+    ...(home.no_project && area === ALL_AREAS ? [home.no_project] : []),
+  ]);
+  const inHosts = inArea.filter((line) => matchesHostFilter(line.hosts, selectedHosts));
+  const activeTemplates = TEMPLATE_IDS
+    .map((id) => ({ id, count: inHosts.filter((line) => line.template === id).length }))
+    .filter((t) => t.count > 0 || template === t.id);
+  const lines = inHosts.filter((line) => template === undefined || line.template === template);
+
+  // Focal hierarchy: projects that need your action surface right at the top.
+  const attentionLines = lines.filter((line) => line.health === 'needs_you');
+  const attentionIds = new Set(attentionLines.map((line) => line.project_id));
+  const focusLines = lines.filter((line) => line.tier === 'focus' && !attentionIds.has(line.project_id));
+  const laterLines = lines.filter((line) => line.tier === 'later' && !attentionIds.has(line.project_id));
+
+  const hasFilter = selectedHosts.length > 0 || template !== undefined || area !== ALL_AREAS;
+  const laterPreviewCount = Math.max(6, columns * 3);
+  const visibleLater = isLaterExpanded || hasFilter ? laterLines : laterLines.slice(0, laterPreviewCount);
+  const hiddenLater = laterLines.length - visibleLater.length;
+  const closed = home.closed.filter((line) =>
+    (area === ALL_AREAS || line.area === area)
+    && matchesHostFilter(line.hosts, selectedHosts)
+    && (template === undefined || line.template === template));
+  const showNoProject = home.no_project !== null
+    && area === ALL_AREAS
+    && template === undefined
+    && matchesHostFilter(home.no_project.hosts, selectedHosts);
+  const needsOnboarding = searched === '' && (home.sources.total === 0 || (home.lines.length === 0 && !home.no_project));
+
+  return <>
+    {needsOnboarding && <HomeOnboardingCard colors={colors} otherHosts={otherHosts} onOpenSettings={onOpenSettings} />}
+
+    <View style={{ gap: 10, marginBottom: 20 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 8 }}>
+        {areaNames.length > 0 && <Segments value={area} onChange={setArea} options={[
+          { value: ALL_AREAS, label: 'All', count: home.lines.length },
+          ...areaNames.map((name) => ({ value: name, label: name, count: home.lines.filter((line) => line.area === name).length })),
+        ]} />}
+        <View style={{ flexGrow: 1 }} />
+        {searched === '' && activeTemplates.length > 0 && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, flexShrink: 1 }}>
+          {activeTemplates.map(({ id, count }) => (
+            <CountChip key={id} label={TEMPLATES[id].label} count={count} isSelected={template === id} onPress={() => toggleTemplate(id)} />
+          ))}
+        </View>}
+      </View>
+      {searched === '' && hostOptions.length > 0 && (
+        <HostFilterBar hosts={hostOptions} selected={selectedHosts} onToggle={toggleHost} onClear={clearHosts} />
+      )}
+    </View>
+
+    {searched !== '' ? <SearchResults query={searched} area={area === ALL_AREAS ? undefined : area} onClear={clearSearch} /> : <>
+      {attentionLines.length > 0 && (
+        <View style={{ marginBottom: 6 }}>
+          <SectionHeader isFirst title="Needs your attention" count={attentionLines.length} note="Waiting for input, failed, or ready to review" />
+          <CardGrid
+            items={attentionLines}
+            columns={Math.min(columns, Math.max(1, attentionLines.length))}
+            keyOf={(line) => line.project_id}
+            render={(line) => (
+              <ProjectCard line={line} variant="attention" filter={template} selectedHosts={selectedHosts} onFilter={toggleTemplate} onToggleHost={toggleHost} />
+            )}
+          />
+        </View>
+      )}
+
+      <SectionHeader isFirst={attentionLines.length === 0} title="Focus" count={focusLines.length} note="P0 & P1 priorities" />
+      {focusLines.length > 0 ? (
+        <CardGrid
+          items={focusLines}
+          columns={columns}
+          keyOf={(line) => line.project_id}
+          render={(line) => (
+            <ProjectCard line={line} variant="focus" filter={template} selectedHosts={selectedHosts} onFilter={toggleTemplate} onToggleHost={toggleHost} />
+          )}
+        />
+      ) : (
+        <Box><BoxRow><Txt size="row" tone="muted">
+          {attentionLines.length > 0 ? 'All Focus projects that need you are highlighted above.' : hasFilter ? 'No Focus project matches the current filter.' : 'No Focus project yet.'}
+        </Txt></BoxRow></Box>
+      )}
+
+      <SectionHeader title="Later" count={laterLines.length} note="P2, P3 & parked" />
+      {laterLines.length > 0 ? (
+        <View style={{ gap: 10 }}>
+          <CardGrid
+            items={visibleLater}
+            columns={columns}
+            gap={12}
+            keyOf={(line) => line.project_id}
+            render={(line) => (
+              <LaterCard line={line} filter={template} selectedHosts={selectedHosts} onFilter={toggleTemplate} onToggleHost={toggleHost} />
+            )}
+          />
+          {hiddenLater > 0 && (
+            <Pressable accessibilityRole="button" onPress={() => setLaterExpanded(true)} style={{ alignSelf: 'flex-start', paddingVertical: 4 }}>
+              <Txt size="small" tone="muted">▸ Show {hiddenLater} more projects</Txt>
+            </Pressable>
+          )}
+          {isLaterExpanded && !hasFilter && laterLines.length > laterPreviewCount && (
+            <Pressable accessibilityRole="button" onPress={() => setLaterExpanded(false)} style={{ alignSelf: 'flex-start', paddingVertical: 4 }}>
+              <Txt size="small" tone="muted">▾ Show fewer</Txt>
+            </Pressable>
+          )}
+        </View>
+      ) : (
+        <Box><BoxRow><Txt size="row" tone="muted">{hasFilter ? 'No Later project matches the current filter.' : 'No Later project yet.'}</Txt></BoxRow></Box>
+      )}
+
+      {showNoProject && (
+        <>
+          <SectionHeader title="Unassigned" note="Sessions not linked to a project" />
+          <Box><NoProjectRow sessions={home.no_project!} selectedHosts={selectedHosts} onToggleHost={toggleHost} /></Box>
+        </>
+      )}
+
+      {closed.length > 0 && (
+        <>
+          <Pressable accessibilityRole="button" accessibilityState={{ expanded: isClosedOpen }} onPress={() => setClosedOpen(!isClosedOpen)}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 22, marginBottom: 8, alignSelf: 'flex-start' }}>
+            <Txt tone="muted">{isClosedOpen ? '▾' : '▸'}</Txt><Txt isBold>Closed</Txt><Txt tone="muted">{closed.length}</Txt>
+          </Pressable>
+          {isClosedOpen && <Box>{closed.map((line) => <ClosedRow key={line.project_id} line={line} selectedHosts={selectedHosts} onToggleHost={toggleHost} />)}</Box>}
+        </>
+      )}
+    </>}
+  </>;
+}
+
+/** The home page: attention spotlight, balanced full-width multi-column Focus & Later grids, and multi-select Host filtering. */
 export function Home(): ReactElement {
   const { openSettings, host, theme: { colors } } = useBase();
   const isNarrow = useLayout() !== 'desktop';
@@ -409,100 +599,27 @@ export function Home(): ReactElement {
     <View style={{ width: '100%' }}>
       {guideOpen && <HomeQuickGuide colors={colors} narrow={isNarrow} onClose={() => setGuideOpen(false)} onOpenSettings={() => openSettings('collection')} />}
       {isCreating && <NewProject onClose={() => setCreating(false)} />}
-      <Loaded query={everything}>{(home) => {
-        const inArea = home.lines.filter((line) => area === ALL_AREAS || line.area === area);
-        const hostOptions = collectHostCounts([
-          ...inArea,
-          ...(home.no_project && area === ALL_AREAS ? [home.no_project] : []),
-        ]);
-        const inHosts = inArea.filter((line) => matchesHostFilter(line.hosts, selectedHosts));
-        const activeTemplates = TEMPLATE_IDS.map((id) => ({ id, count: inHosts.filter((line) => line.template === id).length })).filter((t) => t.count > 0 || template === t.id);
-        const lines = inHosts.filter((line) => template === undefined || line.template === template);
-        const focusLines = lines.filter((line) => line.tier === 'focus');
-        const laterLines = lines.filter((line) => line.tier === 'later');
-        const hasFilter = selectedHosts.length > 0 || template !== undefined || area !== ALL_AREAS;
-        const visibleLater = isLaterExpanded || hasFilter ? laterLines : laterLines.slice(0, LATER_PREVIEW_COUNT);
-        const hiddenLater = laterLines.length - visibleLater.length;
-        const closed = home.closed.filter((line) =>
-          (area === ALL_AREAS || line.area === area)
-          && matchesHostFilter(line.hosts, selectedHosts)
-          && (template === undefined || line.template === template));
-        const showNoProject = home.no_project !== null
-          && area === ALL_AREAS
-          && template === undefined
-          && matchesHostFilter(home.no_project.hosts, selectedHosts);
-        const needsOnboarding = searched === '' && (home.sources.total === 0 || (home.lines.length === 0 && !home.no_project));
-
-        return <>
-          {needsOnboarding && <HomeOnboardingCard colors={colors} otherHosts={otherHosts} onOpenSettings={() => openSettings('collection')} />}
-          <View style={{ gap: 10, marginBottom: 16 }}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 8 }}>
-              {areaNames.length > 0 && <Segments value={area} onChange={setArea} options={[
-                { value: ALL_AREAS, label: 'All', count: home.lines.length },
-                ...areaNames.map((name) => ({ value: name, label: name, count: home.lines.filter((line) => line.area === name).length })),
-              ]} />}
-              <View style={{ flexGrow: 1 }} />
-              {searched === '' && activeTemplates.length > 0 && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, flexShrink: 1 }}>
-                {activeTemplates.map(({ id, count }) => (
-                  <CountChip key={id} label={TEMPLATES[id].label} count={count} isSelected={template === id} onPress={() => toggleTemplate(id)} />
-                ))}
-              </View>}
-            </View>
-            {searched === '' && hostOptions.length > 0 && (
-              <HostFilterBar hosts={hostOptions} selected={selectedHosts} onToggle={toggleHost} onClear={() => setSelectedHosts([])} />
-            )}
-          </View>
-
-          {searched !== '' ? <SearchResults query={searched} area={area === ALL_AREAS ? undefined : area} onClear={() => setQuery('')} /> : <>
-            <SectionHeader isFirst title="Focus" count={focusLines.length} note="P0 & P1 priorities" />
-            <Box>
-              {focusLines.map((line) => (
-                <FocusRow key={line.project_id} line={line} filter={template} selectedHosts={selectedHosts} onFilter={toggleTemplate} onToggleHost={toggleHost} />
-              ))}
-              {focusLines.length === 0 && (
-                <BoxRow><Txt size="row" tone="muted">{hasFilter ? 'No Focus project matches the current filter.' : 'No Focus project yet.'}</Txt></BoxRow>
-              )}
-            </Box>
-
-            <SectionHeader title="Later" count={laterLines.length} note="P2, P3 & parked" />
-            <Box>
-              {visibleLater.map((line) => (
-                <LaterRow key={line.project_id} line={line} filter={template} selectedHosts={selectedHosts} onFilter={toggleTemplate} onToggleHost={toggleHost} />
-              ))}
-              {laterLines.length === 0 && (
-                <BoxRow><Txt size="row" tone="muted">{hasFilter ? 'No Later project matches the current filter.' : 'No Later project yet.'}</Txt></BoxRow>
-              )}
-              {hiddenLater > 0 && (
-                <Pressable accessibilityRole="button" onPress={() => setLaterExpanded(true)} style={{ paddingVertical: 8, paddingHorizontal: 14 }}>
-                  <Txt size="small" tone="muted">▸ Show {hiddenLater} more projects</Txt>
-                </Pressable>
-              )}
-              {isLaterExpanded && !hasFilter && laterLines.length > LATER_PREVIEW_COUNT && (
-                <Pressable accessibilityRole="button" onPress={() => setLaterExpanded(false)} style={{ paddingVertical: 8, paddingHorizontal: 14 }}>
-                  <Txt size="small" tone="muted">▾ Show fewer</Txt>
-                </Pressable>
-              )}
-            </Box>
-
-            {showNoProject && (
-              <>
-                <SectionHeader title="Unassigned" note="Sessions not linked to a project" />
-                <Box><NoProjectRow sessions={home.no_project!} selectedHosts={selectedHosts} onToggleHost={toggleHost} /></Box>
-              </>
-            )}
-
-            {closed.length > 0 && (
-              <>
-                <Pressable accessibilityRole="button" accessibilityState={{ expanded: isClosedOpen }} onPress={() => setClosedOpen(!isClosedOpen)}
-                  style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 20, marginBottom: 8, alignSelf: 'flex-start' }}>
-                  <Txt tone="muted">{isClosedOpen ? '▾' : '▸'}</Txt><Txt isBold>Closed</Txt><Txt tone="muted">{closed.length}</Txt>
-                </Pressable>
-                {isClosedOpen && <Box>{closed.map((line) => <ClosedRow key={line.project_id} line={line} selectedHosts={selectedHosts} onToggleHost={toggleHost} />)}</Box>}
-              </>
-            )}
-          </>}
-        </>;
-      }}</Loaded>
+      <Loaded query={everything}>{(home) => (
+        <HomeBody
+          home={home}
+          area={area}
+          setArea={setArea}
+          areaNames={areaNames}
+          template={template}
+          toggleTemplate={toggleTemplate}
+          selectedHosts={selectedHosts}
+          toggleHost={toggleHost}
+          clearHosts={() => setSelectedHosts([])}
+          searched={searched}
+          clearSearch={() => setQuery('')}
+          isLaterExpanded={isLaterExpanded}
+          setLaterExpanded={setLaterExpanded}
+          isClosedOpen={isClosedOpen}
+          setClosedOpen={setClosedOpen}
+          otherHosts={otherHosts}
+          onOpenSettings={() => openSettings('collection')}
+        />
+      )}</Loaded>
     </View>
   </Screen>;
 }

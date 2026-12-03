@@ -9,7 +9,7 @@ import { PRIORITIES } from '../../../src/shared/vocab.ts';
 import { baseAreas, baseModule, baseProject, baseSessions } from '../../shared/base.ts';
 import { useOpenSteward } from '../steward.tsx';
 
-import { recordRoute, SCREENS } from './address.ts';
+import { SCREENS, sessionMapRoute } from './address.ts';
 import { useBase, useBaseQuery, useNow, useOperate } from './data.ts';
 import { collectHostCounts, HostBadges, HostChip, HostFilterBar, matchesHostFilter, toggleHostSelection } from './hosts.tsx';
 import { CardProvider, headlineOf, ItemLine, ItemList, ListHeading, type Board, type Card, type CardScope, type Stored } from './items.tsx';
@@ -73,7 +73,7 @@ function SessionRow({ session }: { session: Session }): ReactElement {
   const now = useNow();
   const [hovered, setHovered] = useState(false);
   const agent = navigation && session.agent;
-  const mapRoute = recordRoute(session.address);
+  const mapRoute = sessionMapRoute(session.address);
   const openMap = (): void => {
     if (mapRoute) openScreen(mapRoute);
   };
