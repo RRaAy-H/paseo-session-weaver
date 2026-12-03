@@ -57,9 +57,10 @@ function isLoopbackListen(listen: string | null | undefined): boolean {
   return listen === '127.0.0.1' || listen === '::1' || listen === 'localhost';
 }
 
-export function RemoteCenterSettings() {
+export function RemoteCenterSettings({ autoOpenForm = 0 }: { autoOpenForm?: number }) {
   const { colors, font } = useSettingsLook();
   const remoteRpc = useRpc(remoteCenterConfig);
+  const prefs = useSettings(settings);
   const queryClient = useQueryClient();
   const [state, setState] = useState<RpcOutput<typeof remoteCenterConfig>>();
   const [busy, setBusy] = useState(false);
@@ -94,6 +95,29 @@ export function RemoteCenterSettings() {
     });
     return () => { active = false; };
   }, [remoteRpc]);
+
+  useEffect(() => {
+    if (autoOpenForm > 0) {
+      setError('');
+      setNotice('');
+      setDraftPairing('');
+      setManualFields(false);
+      bumpForm(value => value + 1);
+      setShowForm(true);
+    }
+  }, [autoOpenForm]);
+
+  async function copyText(text: string, label: string) {
+    try {
+      const clip = (globalThis as { navigator?: { clipboard?: { writeText?(value: string): Promise<void> } } }).navigator?.clipboard;
+      if (clip?.writeText) {
+        await clip.writeText(text);
+        setNotice(`${label} copied to clipboard.`);
+        return;
+      }
+    } catch { /* fall through to selectable text */ }
+    setNotice(`${label} revealed below — select and copy it.`);
+  }
 
   function toggleForm() {
     setError('');
@@ -135,10 +159,12 @@ export function RemoteCenterSettings() {
     }
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       const next = await remoteRpc({ action: 'reveal_pairing' });
       setState(next);
       setRevealedPairing(next.pairingCode ?? null);
+      if (next.pairingCode) await copyText(next.pairingCode, 'Pairing code');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not build pairing code.');
     } finally {
@@ -289,7 +315,7 @@ export function RemoteCenterSettings() {
 
   return <SettingsSection
     title="Center mode & remote pairing"
-    description="Run one primary center on your always-on host, and pair secondary hosts with a single pairing code to get native Session Maps and automatic session sync."
+    description="Primary host (e.g. always-on Mac mini) keeps the single database, models, and sidebar dashboard. Secondary hosts paste one sw-pair:// code to hide duplicate sidebar items, auto-push local sessions, and get native Map buttons."
     trailing={badge}>
     {!state ? <SettingsRow label="Checking center mode…" error={error || undefined} /> : isRemote ? <>
       <SettingsRow
@@ -298,6 +324,13 @@ export function RemoteCenterSettings() {
         error={error || state.remoteError || undefined}
       />
       {!!notice && <SettingsRow label={notice} />}
+      {prefs.status === 'ready' && <SettingsSwitch
+        label="Show sidebar entry on this host"
+        hint="Off by default while the primary host is connected in Paseo App so you only see one Session Weaver dashboard on the left."
+        disabled={prefs.saving}
+        value={prefs.values.showSidebarInRemote}
+        onValueChange={value => void prefs.save({ ...prefs.values, showSidebarInRemote: value }, prefs.revision)}
+      />}
       <SettingsAction label="Verify primary center" hint="Test authenticated RPC reachability."
         actionLabel={busy ? 'Testing…' : 'Test connection'} disabled={busy} onPress={() => void testConnection(false)} />
       <SettingsAction label="Remote connection" hint="Update the pairing code, URL, or bearer token."
@@ -331,7 +364,7 @@ export function RemoteCenterSettings() {
         hint={networkEnabled
           ? `Bundles ${state.suggestedLocalUrl ?? 'this center URL'} and bearer token into one sw-pair:// code for secondary hosts.`
           : 'Turn on Accept remote hosts above so secondary hosts can reach this address.'}
-        actionLabel={revealedPairing ? 'Hide code' : 'Reveal pairing code'}
+        actionLabel={revealedPairing ? 'Hide code' : 'Copy pairing code'}
         disabled={busy || !state.localTokenLast4}
         onPress={() => void toggleRevealPairing()}
       />

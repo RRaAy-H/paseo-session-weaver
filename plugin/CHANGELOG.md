@@ -1,3 +1,8 @@
+**December 3, 2026 · Onboarding Guide & Single-Sidebar Multi-Host UX**
+
+- **Single Sidebar Dashboard Across Multiple Hosts**: Secondary hosts in Remote Center mode now automatically hide their duplicate left-sidebar **Session Weaver** row whenever the primary center host is present in Paseo App (with an optional override switch under **Settings → System** and automatic fallback if the primary host isn't connected in the app).
+- **Interactive Quick Start & Bilingual Usage Guides (EN / 简体中文)**: Added a live 4-step **Quick Start** checklist in **Settings** (with multi-host companion detection and auto-collapse once configured), a first-run **Welcome** card and **Guide / 使用指南** quick-reference drawer in **Home**, and one-click clipboard copy for `sw-pair://` pairing codes.
+
 **December 3, 2026 · v0.2.1 — Claude Login & Paseo Provider Fixes + One-Click Remote Pairing**
 
 - **Fixed Claude Code Login & Setup Token Under Paseo Runtime**: Resolved `@anthropic-ai/claude-agent-sdk` and the plugin installation directory dynamically from Paseo's configured/managed plugin paths (`PASEO_HOME/config.json` and `PASEO_HOME/plugins`) with lazy loading, fixing `Cannot find module '@anthropic-ai/claude-agent-sdk'` errors when Paseo evaluates the compiled CJS server bundle in memory (`globalThis.eval`).

@@ -1,13 +1,16 @@
 import type { RpcOutput } from '@getpaseo/plugin';
-import type { PluginSidebarItemProps } from '@getpaseo/plugin/client';
+import { useHosts, useRpc, useSettings, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
 import { SidebarRow } from '@getpaseo/plugin/client/ui';
+import { useQuery } from '@tanstack/react-query';
 import { useDeferredValue, useState, type ReactElement, type ReactNode } from 'react';
 import { Image, Pressable, Text, TextInput, View } from 'react-native';
 
 import { TEMPLATE_IDS, TEMPLATES, type TemplateId } from '../../../src/domain/modules/templates.ts';
 import { PRIORITIES, type Priority } from '../../../src/shared/vocab.ts';
 import { baseAreas, baseHome, baseSearch } from '../../shared/base.ts';
+import { centerStatus, settings } from '../../shared/settings.ts';
 import { SESSION_WEAVER_ICON, SESSION_WEAVER_MARK_URI } from '../brand.ts';
+import { HomeOnboardingCard, HomeQuickGuide, shouldShowSidebarRow, useGuideT } from '../guide.tsx';
 import { useOpenSteward } from '../steward.tsx';
 
 import { projectRoute, recordRoute, SCREENS } from './address.ts';
@@ -37,9 +40,25 @@ const HIT_KINDS: Record<Hit['kind'], string> = { project: 'Project', module_item
 
 const waitingOf = (line: Line): number => line.sessions.needs_input + line.sessions.failed + line.sessions.review;
 
-/** The sidebar's row: how many sessions of Focus projects need the user. */
-export function HomeSidebarRow({ openScreen, currentScreen, theme }: PluginSidebarItemProps): ReactElement {
+/** The sidebar's row: how many sessions of Focus projects need the user. Auto-hides on Remote Center hosts when the primary host is already in the app. */
+export function HomeSidebarRow({ openScreen, currentScreen, theme, host }: PluginSidebarItemProps): ReactElement | null {
+  const appHosts = useHosts();
+  const prefs = useSettings(settings);
+  const readCenter = useRpc(centerStatus);
+  const center = useQuery({
+    queryKey: ['task-manager-center-status', host.id],
+    queryFn: () => readCenter({}),
+    staleTime: 10_000,
+    retry: false,
+  });
   const home = useBaseQuery(baseHome, { language: LANGUAGE });
+  const visible = shouldShowSidebarRow({
+    mode: center.data?.mode,
+    remoteServerId: center.data?.remoteServerId,
+    showSidebarInRemote: prefs.status === 'ready' ? prefs.values.showSidebarInRemote : false,
+    appHosts,
+  });
+  if (!visible) return null;
   const lines = home.data && 'value' in home.data ? home.data.value.lines : [];
   const waiting = lines.filter((line) => line.tier === 'focus').reduce((sum, line) => sum + waitingOf(line), 0);
   return <SidebarRow label="Session Weaver" icon={SESSION_WEAVER_ICON} active={!!currentScreen} onPress={() => openScreen({ screenId: SCREENS.home })}
@@ -52,9 +71,17 @@ function sourcesNote({ total, not_ok, worst }: Home['sources']): string {
   return not_ok === 0 ? 'sources ok' : `${not_ok} of ${total} sources ${SOURCE_STATES[worst!]}`;
 }
 
-function Bar({ home, query, onQuery, onCreate }: { home: Home | undefined; query: string; onQuery(query: string): void; onCreate(): void }): ReactElement {
+function Bar({ home, query, onQuery, onCreate, guideOpen, onToggleGuide }: {
+  home: Home | undefined;
+  query: string;
+  onQuery(query: string): void;
+  onCreate(): void;
+  guideOpen: boolean;
+  onToggleGuide(): void;
+}): ReactElement {
   const { openScreen, openSettings, theme: { colors } } = useBase();
   const openSteward = useOpenSteward();
+  const t = useGuideT();
   const isNarrow = useLayout() !== 'desktop';
   const groups = home ? [...home.lines, ...(home.no_project ? [home.no_project] : [])] : [];
   const totals = Object.fromEntries(SESSION_STATES.map((state) => [state, groups.reduce((sum, group) => sum + group.sessions[state], 0)])) as Record<SessionState, number>;
@@ -72,7 +99,8 @@ function Bar({ home, query, onQuery, onCreate }: { home: Home | undefined; query
   const review = <Button label="Weekly review" kind="line" onPress={() => openScreen({ screenId: SCREENS.review })} />;
   const steward = <Button label="Ask Steward" kind="primary" onPress={() => openSteward()} />;
   const create = <Button label={isNarrow ? '+ New' : '+ New project'} accessibilityLabel="New project" onPress={onCreate} />;
-  const settings = <Button label="Settings" kind="line" onPress={() => openSettings('collection')} />;
+  const guide = <Button label={guideOpen ? t('guideClose') : t('guideBtn')} kind="line" onPress={onToggleGuide} />;
+  const settingsBtn = <Button label="Settings" kind="line" onPress={() => openSettings('collection')} />;
   const brand = <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
     <Image accessibilityLabel="Session Weaver" source={{ uri: SESSION_WEAVER_MARK_URI }} style={{ width: 26, height: 26, borderRadius: 6 }} />
     <Txt size="title" isBold>Session Weaver</Txt>
@@ -80,9 +108,9 @@ function Bar({ home, query, onQuery, onCreate }: { home: Home | undefined; query
   if (isNarrow) return <>
     {brand}<Spacer />{steward}{create}
     <View style={{ flexBasis: '100%' }}>{status}</View>
-    {search}{review}{settings}
+    {search}{review}{guide}{settingsBtn}
   </>;
-  return <><View style={{ gap: 2 }}>{brand}{status}</View><Spacer />{search}{review}{steward}{create}{settings}</>;
+  return <><View style={{ gap: 2 }}>{brand}{status}</View><Spacer />{search}{review}{steward}{create}{guide}{settingsBtn}</>;
 }
 
 function NewProject({ onClose }: { onClose(): void }): ReactElement {
@@ -263,10 +291,15 @@ function Legend(): ReactElement {
 
 /** The home page: every open project on one line, Focus before Later, with what waits for the user counted by session state. */
 export function Home(): ReactElement {
+  const { openSettings, host, theme: { colors } } = useBase();
+  const isNarrow = useLayout() !== 'desktop';
+  const appHosts = useHosts();
+  const otherHosts = appHosts.filter(h => h.serverId !== host.id);
   const [area, setArea] = useState(ALL_AREAS);
   const [template, setTemplate] = useState<TemplateId>();
   const [isCreating, setCreating] = useState(false);
   const [isClosedOpen, setClosedOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [query, setQuery] = useState('');
   // Typing redraws the field at once; the search follows when there is time for it.
   const searched = useDeferredValue(query.trim());
@@ -275,15 +308,19 @@ export function Home(): ReactElement {
   const everything = useBaseQuery(baseHome, { language: LANGUAGE });
   const areaNames = areas.data && 'value' in areas.data ? areas.data.value : [];
   const toggleTemplate = (chosen: TemplateId): void => setTemplate(template === chosen ? undefined : chosen);
-  const bar = <Bar home={everything.data && 'value' in everything.data ? everything.data.value : undefined} query={query} onQuery={setQuery} onCreate={() => setCreating(true)} />;
+  const bar = <Bar home={everything.data && 'value' in everything.data ? everything.data.value : undefined} query={query} onQuery={setQuery}
+    onCreate={() => setCreating(true)} guideOpen={guideOpen} onToggleGuide={() => setGuideOpen(open => !open)} />;
 
   return <Screen bar={bar}>
+    {guideOpen && <HomeQuickGuide colors={colors} narrow={isNarrow} onClose={() => setGuideOpen(false)} onOpenSettings={() => openSettings('collection')} />}
     {isCreating && <NewProject onClose={() => setCreating(false)} />}
     <Loaded query={everything}>{(home) => {
       const inArea = home.lines.filter((line) => area === ALL_AREAS || line.area === area);
       const lines = inArea.filter((line) => template === undefined || line.template === template);
       const closed = home.closed.filter((line) => (area === ALL_AREAS || line.area === area) && (template === undefined || line.template === template));
+      const needsOnboarding = searched === '' && (home.sources.total === 0 || (home.lines.length === 0 && !home.no_project));
       return <>
+        {needsOnboarding && <HomeOnboardingCard colors={colors} otherHosts={otherHosts} onOpenSettings={() => openSettings('collection')} />}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 16, rowGap: 12, marginBottom: 14 }}>
           <Segments value={area} onChange={setArea} options={[
             { value: ALL_AREAS, label: 'All', count: home.lines.length },

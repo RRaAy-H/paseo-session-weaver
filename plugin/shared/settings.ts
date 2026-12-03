@@ -10,6 +10,7 @@ export const settings = defineSettings({
     selectedHosts: z.array(z.string().min(1)).default([]),
     readClosed: z.boolean().default(false),
     toolLimit: z.number().int().positive().default(DEFAULT_TOOL_LIMIT),
+    showSidebarInRemote: z.boolean().default(false),
   }),
 });
 export type Preferences = z.output<typeof settings.schema>;
@@ -37,6 +38,7 @@ export const centerStatus = defineRpc({
     mode: z.enum(['local', 'remote']).optional(),
     remoteUrl: z.string().optional(),
     remoteConnected: z.boolean().optional(),
+    remoteServerId: z.string().nullable().optional(),
   }),
 });
 

@@ -5,7 +5,15 @@ import { findSvgIconProblem } from '@getpaseo/plugin';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native', () => ({ Image: 'Image', Platform: { OS: 'web' }, Pressable: 'Pressable', ScrollView: 'ScrollView', Switch: 'Switch', Text: 'Text', TextInput: 'TextInput', View: 'View' }));
-vi.mock('@getpaseo/plugin/client', () => ({ useHosts: vi.fn(), usePaseo: vi.fn(), useRpc: vi.fn(), useSettings: vi.fn(), useSubscription: vi.fn() }));
+vi.mock('@getpaseo/plugin/client', () => ({
+  defineTranslations: (def: unknown) => def,
+  useHosts: vi.fn(() => []),
+  usePaseo: vi.fn(),
+  useRpc: vi.fn(),
+  useSettings: vi.fn(),
+  useSubscription: vi.fn(),
+  useTranslation: vi.fn(),
+}));
 vi.mock('@getpaseo/plugin/client/ui', () => ({ ExternalLink: 'ExternalLink', Icon: 'Icon', Markdown: 'Markdown', SettingsRow: 'SettingsRow' }));
 vi.mock('../OVERVIEW.md', () => ({ default: '# task-manager\n\nBody text. See [setup guide](README.md).\n![old](assets/x.png)\n' }));
 vi.mock('../CHANGELOG.md', () => ({ default: '# Changelog\n' }));
@@ -31,10 +39,27 @@ type SettingsScreenExports = {
 const settingsScreenPath = ['..', 'client', 'settings-screen.tsx'].join('/');
 const brandPath = ['..', 'client', 'brand.ts'].join('/');
 const releaseNotesPath = ['..', 'client', 'release-notes.tsx'].join('/');
+const guidePath = ['..', 'client', 'guide.tsx'].join('/');
 const { CORE_FEATURES, SECTION_MIN_HEIGHTS, deriveSettingsStatus, formatOverviewBody, resolveSettingsTab, SETTINGS_TABS } =
   (await import(/* @vite-ignore */ settingsScreenPath)) as SettingsScreenExports;
 const { SESSION_WEAVER_ICON } = (await import(/* @vite-ignore */ brandPath)) as { SESSION_WEAVER_ICON: { svg: string } };
 const { RELEASE_NOTES_MAX_HEIGHT } = (await import(/* @vite-ignore */ releaseNotesPath)) as { RELEASE_NOTES_MAX_HEIGHT: { desktop: number; compact: number } };
+const { deriveQuickStartState, guideMessages, shouldShowSidebarRow } = (await import(/* @vite-ignore */ guidePath)) as {
+  shouldShowSidebarRow(input: {
+    mode?: 'local' | 'remote';
+    remoteServerId?: string | null;
+    showSidebarInRemote?: boolean;
+    appHosts?: ReadonlyArray<{ serverId: string }>;
+  }): boolean;
+  deriveQuickStartState(input: {
+    isRemoteMode: boolean;
+    remoteConnected: boolean;
+    selectedHostsCount?: number;
+    hasReadyProvider?: boolean;
+    otherHosts: ReadonlyArray<{ serverId: string; label: string }>;
+  }): { hostsDone: boolean; modelsDone: boolean; doneCount: number; totalCore: number; isComplete: boolean; showCompanionBanner: boolean };
+  guideMessages: { resources: { en: Record<string, string>; 'zh-CN': Record<string, string>; zh: Record<string, string> } };
+};
 
 const PLUGIN_DIR = resolve(import.meta.dirname, '..');
 const readPluginFile = (relativePath: string) => readFileSync(resolve(PLUGIN_DIR, relativePath), 'utf8');
@@ -109,6 +134,54 @@ describe('settings screen metadata & helpers', () => {
       selectedHostsCount: 0,
       stoppedMaps: 2,
     })).toEqual({ pill: { label: 'Remote center · offline', tone: 'warning' }, tabAlerts: { System: 'warning', Projects: 'warning' } });
+  });
+
+  it('auto-hides duplicate sidebar rows on remote companion hosts and drives Quick Start state', () => {
+    expect(shouldShowSidebarRow({ mode: 'local', appHosts: [{ serverId: 'srv_primary' }] })).toBe(true);
+    expect(shouldShowSidebarRow({
+      mode: 'remote',
+      remoteServerId: 'srv_primary',
+      showSidebarInRemote: false,
+      appHosts: [{ serverId: 'srv_primary' }, { serverId: 'srv_mbp' }],
+    })).toBe(false);
+    expect(shouldShowSidebarRow({
+      mode: 'remote',
+      remoteServerId: 'srv_primary',
+      showSidebarInRemote: true,
+      appHosts: [{ serverId: 'srv_primary' }],
+    })).toBe(true);
+    expect(shouldShowSidebarRow({
+      mode: 'remote',
+      remoteServerId: 'srv_primary',
+      showSidebarInRemote: false,
+      appHosts: [{ serverId: 'srv_mbp' }],
+    })).toBe(true);
+
+    expect(deriveQuickStartState({
+      isRemoteMode: false,
+      remoteConnected: false,
+      selectedHostsCount: 0,
+      hasReadyProvider: false,
+      otherHosts: [{ serverId: 'srv_primary', label: 'Mac mini' }],
+    })).toEqual({ hostsDone: false, modelsDone: false, doneCount: 0, totalCore: 2, isComplete: false, showCompanionBanner: true });
+
+    expect(deriveQuickStartState({
+      isRemoteMode: false,
+      remoteConnected: false,
+      selectedHostsCount: 2,
+      hasReadyProvider: true,
+      otherHosts: [{ serverId: 'srv_gx10', label: 'gx10' }],
+    })).toEqual({ hostsDone: true, modelsDone: true, doneCount: 2, totalCore: 2, isComplete: true, showCompanionBanner: false });
+
+    expect(deriveQuickStartState({
+      isRemoteMode: true,
+      remoteConnected: true,
+      selectedHostsCount: 0,
+      hasReadyProvider: false,
+      otherHosts: [{ serverId: 'srv_primary', label: 'Mac mini' }],
+    })).toEqual({ hostsDone: true, modelsDone: true, doneCount: 2, totalCore: 2, isComplete: true, showCompanionBanner: false });
+
+    expect(Object.keys(guideMessages.resources['zh-CN']).sort()).toEqual(Object.keys(guideMessages.resources.en).sort());
   });
 });
 
@@ -211,6 +284,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
   it('keeps all edited settings files React Native compatible and free of stale previews or private names', () => {
     const files = [
       'client/brand.ts',
+      'client/guide.tsx',
       'client/release-notes.tsx',
       'client/settings-screen.tsx',
       'client/settings-look.tsx',

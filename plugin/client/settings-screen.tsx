@@ -1,5 +1,5 @@
 import type { PluginTheme } from '@getpaseo/plugin';
-import { useRpc, useSettings, type PluginSurfaceProps } from '@getpaseo/plugin/client';
+import { useHosts, useRpc, useSettings, type PluginSurfaceProps } from '@getpaseo/plugin/client';
 import { Icon, Markdown, SettingsRow as HostRow } from '@getpaseo/plugin/client/ui';
 import { useQuery } from '@tanstack/react-query';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
@@ -10,9 +10,11 @@ import pkg from '../package.json' with { type: 'json' };
 import overview from '../OVERVIEW.md';
 import { baseMapQueue } from '../shared/base.ts';
 import { boardOverview } from '../shared/board.ts';
+import { modelSettings } from '../shared/models.ts';
 import { catalogOverview, centerStatus, settings } from '../shared/settings.ts';
 import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
 import { useCatalogDetails } from './catalog-details.ts';
+import { SettingsQuickStart } from './guide.tsx';
 import { ModelSettings } from './models.tsx';
 import { ReleaseNotes } from './release-notes.tsx';
 import { DatabaseSettings, HostSettings, RemoteCenterSettings, StoragePreferences } from './settings-controls.tsx';
@@ -570,6 +572,7 @@ const SettingsTabsSection = memo(function SettingsTabsSection({
   selectTabRef,
   isRemoteMode,
   remoteUrl,
+  openPairingForm,
 }: {
   surfaceProps: PluginSurfaceProps & { params?: Record<string, string>; embedded?: boolean };
   colors: Colors;
@@ -580,6 +583,7 @@ const SettingsTabsSection = memo(function SettingsTabsSection({
   selectTabRef: MutableRefObject<(tab: SettingsTab) => void>;
   isRemoteMode: boolean;
   remoteUrl: string;
+  openPairingForm: number;
 }) {
   const { font } = useSettingsLook();
   const [tab, select] = useState<SettingsTab>(() => resolveSettingsTab(requestedTab));
@@ -653,7 +657,7 @@ const SettingsTabsSection = memo(function SettingsTabsSection({
         </SettingsSection>
         : <ModelSettings wide={wide} />)}
       {tab === 'System' && <Columns wide={wide}
-        left={<View style={{ gap: 16 }}><RemoteCenterSettings /><DatabaseSettings /></View>}
+        left={<View style={{ gap: 16 }}><RemoteCenterSettings autoOpenForm={openPairingForm} /><DatabaseSettings /></View>}
         right={isRemoteMode
           ? <SettingsSection title="Tool detail storage">
             <SettingsRow
@@ -693,24 +697,42 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
   const look = useMemo(() => settingsLook(props.theme, compact), [props.theme, compact]);
   const root = useRef<View>(null);
   const selectTabRef = useRef<(tab: SettingsTab) => void>(() => {});
+  const [openPairingForm, bumpOpenPairingForm] = useState(0);
   const handleSelectTab = useCallback((next: SettingsTab) => {
     selectTabRef.current(next);
   }, []);
+  const handleConnectCompanion = useCallback(() => {
+    selectTabRef.current('System');
+    bumpOpenPairingForm(v => v + 1);
+  }, []);
 
   // Share query keys with child panels so header status & tab badges add no duplicate requests.
+  const appHosts = useHosts();
+  const otherHosts = useMemo(() => appHosts.filter(h => h.serverId !== props.host.id), [appHosts, props.host.id]);
   const prefs = useSettings(settings);
   const readCenter = useRpc(centerStatus);
   const readOverview = useRpc(boardOverview);
   const readQueue = useRpc(baseMapQueue);
+  const readModels = useRpc(modelSettings);
   const centerQuery = useQuery({ queryKey: ['task-manager-center-status', props.host.id], queryFn: () => readCenter({}), staleTime: 10_000, retry: false });
+  const isRemoteMode = centerQuery.data?.mode === 'remote';
   const overviewQuery = useQuery({ queryKey: ['task-board', props.host.id, 'overview', {}], queryFn: () => readOverview({}), staleTime: 10_000, retry: false });
   const queueQuery = useQuery({ queryKey: ['task-manager-map-queue', props.host.id], queryFn: () => readQueue({}), staleTime: Infinity, retry: false });
+  const modelsQuery = useQuery({
+    queryKey: ['task-manager-models-ready', props.host.id],
+    queryFn: () => readModels({}),
+    enabled: !isRemoteMode && centerQuery.data?.running === true,
+    staleTime: 15_000,
+    retry: false,
+  });
 
   const machines = overviewQuery.data && 'value' in overviewQuery.data ? overviewQuery.data.value.machines : undefined;
   const stoppedMaps = queueQuery.data && 'value' in queueQuery.data ? queueQuery.data.value.stopped : undefined;
+  const selectedHostsCount = prefs.status === 'ready' ? prefs.values.selectedHosts.length : undefined;
+  const hasReadyProvider = modelsQuery.data?.providers.some(p => p.enabled && p.ready);
   const derived = deriveSettingsStatus({
     center: centerQuery.data,
-    selectedHostsCount: prefs.status === 'ready' ? prefs.values.selectedHosts.length : undefined,
+    selectedHostsCount,
     machines,
     stoppedMaps,
   });
@@ -733,14 +755,25 @@ export function SettingsScreen(props: PluginSurfaceProps & { params?: Record<str
     }
   }, [props.embedded, compact]);
 
-  const isRemoteMode = centerQuery.data?.mode === 'remote';
   const remoteUrl = centerQuery.data?.remoteUrl ?? '';
 
   const content = <SettingsLook.Provider value={look}>
     <SettingsIntro colors={colors} compact={compact} wide={showcaseWide} stackedPreview={stackedPreview} statusPill={statusPill} onSelectTab={handleSelectTab} />
+    <SettingsQuickStart
+      colors={colors}
+      compact={compact}
+      isRemoteMode={isRemoteMode}
+      remoteConnected={Boolean(centerQuery.data?.remoteConnected)}
+      remoteUrl={remoteUrl}
+      selectedHostsCount={selectedHostsCount}
+      hasReadyProvider={hasReadyProvider}
+      otherHosts={otherHosts}
+      onSelectTab={handleSelectTab}
+      onConnectCompanion={handleConnectCompanion}
+    />
     <SettingsTabsSection surfaceProps={props} colors={colors} compact={compact} wide={wide}
       requestedTab={props.params?.tab} tabAlerts={tabAlerts} selectTabRef={selectTabRef}
-      isRemoteMode={isRemoteMode} remoteUrl={remoteUrl} />
+      isRemoteMode={isRemoteMode} remoteUrl={remoteUrl} openPairingForm={openPairingForm} />
     <SettingsFooter colors={colors} host={props.host} embedded={!!props.embedded} />
   </SettingsLook.Provider>;
 

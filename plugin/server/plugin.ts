@@ -302,6 +302,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
         mode: 'remote' as const,
         remoteUrl: remoteCenter.url,
         remoteConnected,
+        remoteServerId,
       };
     }
     if (action === 'retry' || (action === 'fresh' && canStartFresh)) await boot(action === 'fresh');
@@ -313,6 +314,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       mode: 'local' as const,
       remoteUrl: '',
       remoteConnected: false,
+      remoteServerId: null,
     };
   });
 
