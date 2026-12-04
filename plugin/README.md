@@ -21,12 +21,12 @@ paseo plugin install "$PWD/plugin"
 
 打开 **Models**。左侧 **Providers** 每个来源一行，点一行展开它的接入方式和 key，右侧开关不变：
 
-- **Paseo**：用当前主机的 Claude provider 起一个后台 agent，每个任务新建、结束后归档；这类 agent 从插件和独立 Paseo 采集器中排除。
+- **Paseo**：继承当前主机 Paseo 中所有就绪的 provider（Claude、Codex、OpenCode、Antigravity 及自定义 provider）启动后台分析 agent，每个任务新建、结束后自动归档 agent 及其临时 `analysis` workspace；这类 agent 从插件和独立 Paseo 采集器中排除。
 - **Anthropic**：接入方式三选一。**Claude Code login** 用本机 Claude Code 登录，走 coding plan 或订阅；**Setup token** 填 `claude setup-token` 生成的 token；**API key** 按 token 计费。
 - **OpenAI**、**Gemini**、**OpenRouter**：各填自己的 API key。
 - **Custom endpoint**：任意 OpenAI 兼容端点，填 base URL 和 key，例如别家的 coding plan。
 
-打开且凭据齐全的 provider 会自动加载模型列表。右侧 **Analysis models** 为会话摘要、项目整理、阶段复核各选一个模型，可以搜索，也可以直接填列表里没有的模型 ID；选了哪家的模型，就用哪家的凭据直接调用，带工具调用和结构化输出。Steward 是 Paseo agent，固定用 Paseo 的 Claude 模型。角色默认：会话摘要 Haiku 5.5、项目整理 Sonnet 5.5、阶段复核沿用项目整理模型。展开后每个 provider 的 **Test** 用它的一个模型做一次合成工具调用并校验结果，会使用该 provider 的额度。Key 只写在本机配置目录的 `secrets` 文件里（权限 0600），界面只显示末四位。改动从下一次调用起生效。
+打开且凭据齐全的 provider 会自动加载模型列表。右侧 **Analysis models** 为会话摘要、项目整理、阶段复核各选一个模型，可以按子 provider 筛选、搜索，也可以直接填列表里没有的模型 ID；选了哪家的模型，就用哪家的凭据直接调用，带工具调用和结构化输出。Steward 是 Paseo agent，可在 Paseo 中任选一个就绪 provider 的模型。角色默认：会话摘要 Haiku 5.5、项目整理 Sonnet 5.5、阶段复核沿用项目整理模型。展开后每个 provider 的 **Test** 用它的一个模型做一次合成工具调用并校验结果，会使用该 provider 的额度。Key 只写在本机配置目录的 `secrets` 文件里（权限 0600），界面只显示末四位。改动从下一次调用起生效。
 
 ## 设置与数据
 
