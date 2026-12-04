@@ -1,12 +1,78 @@
-import type { RpcInput, RpcOutput } from '@getpaseo/plugin';
+import { randomUUID } from 'node:crypto';
 
-import { LLM_ROLES, MODEL_PROVIDERS, samePaseoModel, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
-import { directAccess } from '../../src/understand/api-runner.ts';
+import type { PaseoClient } from '@getpaseo/client';
+import type { RpcInput, RpcOutput } from '@getpaseo/plugin';
+import type { PluginServerContext } from '@getpaseo/plugin/server';
+
 import type { RunningCenter } from '../../src/server/center.ts';
-import type { SecretSlot, Settings } from '../../src/server/settings.ts';
+import type { Settings } from '../../src/server/settings.ts';
+import {
+  formatPaseoModel, LLM_ROLES, MODEL_PROVIDERS, modelRef, samePaseoModel,
+  type CatalogModel, type ModelProvider,
+} from '../../src/shared/model-settings.ts';
+import { directAccess } from '../../src/understand/api-runner.ts';
 import { modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
 
 const ROLE_LABEL = { digest: 'Session digest', curate: 'Project curator', restage: 'Stage review' } as const;
+const PASEO_PROVIDER_READY_TIMEOUT_MS = 15_000;
+const PROBE_MAX_TURNS = 5;
+const PROBE_TIMEOUT_MS = 120_000;
+
+export type Probe = RpcOutput<typeof workerCheck>;
+export type ProviderCatalog = RpcOutput<typeof modelCatalog>['providers'][number];
+export type PaseoModelHost = Pick<PaseoClient, 'connect' | 'providers'>;
+
+export type ModelHandlerAccess = {
+  currentCenter: () => RunningCenter | undefined;
+  isRemoteMode: () => boolean;
+  isStopped: () => boolean;
+};
+
+/** Lists selectable Claude models from Paseo's Claude provider for Anthropic login / setup-token mode. */
+export async function listPaseoClaudeModels(local: PaseoModelHost): Promise<CatalogModel[]> {
+  await local.connect();
+  const listed = await local.providers.listModels('claude');
+  if (!listed.models || listed.models.length === 0) {
+    throw new Error(listed.error ?? 'Paseo’s Claude provider is unavailable on this host. Configure Claude in Paseo, or enable an API key provider.');
+  }
+  return listed.models
+    .filter((model) => model.isSelectable !== false)
+    .map(({ id, label }) => ({ id, label }));
+}
+
+/** Lists selectable models across every ready Paseo provider configured on this host. */
+export async function listPaseoModels(local: PaseoModelHost): Promise<CatalogModel[]> {
+  await local.connect();
+  const snapshot = await local.providers.waitForReady({ timeoutMs: PASEO_PROVIDER_READY_TIMEOUT_MS });
+  const ready = snapshot.entries.filter((entry) => entry.enabled !== false && entry.status === 'ready');
+  const seen = new Set<string>();
+  const models: CatalogModel[] = [];
+  for (const entry of ready) {
+    let rawModels = entry.models;
+    if (!rawModels || rawModels.length === 0) {
+      try {
+        const listed = await local.providers.listModels(entry.provider);
+        rawModels = listed.models;
+      } catch {
+        // One broken provider listing must not block ready sibling providers.
+        rawModels = [];
+      }
+    }
+    const group = entry.label?.trim() || entry.provider;
+    for (const model of rawModels ?? []) {
+      if (model.isSelectable === false) continue;
+      const id = formatPaseoModel(entry.provider, model.id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const modelLabel = model.label?.trim() || model.id;
+      models.push({ id, label: `${group} · ${modelLabel}`, group });
+    }
+  }
+  if (models.length === 0) {
+    throw new Error('No ready Paseo providers with selectable models were found on this host. Configure a provider in Paseo, or enable an API key provider.');
+  }
+  return models;
+}
 
 export function manageModels(center: RunningCenter, { change }: RpcInput<typeof modelSettings>): RpcOutput<typeof modelSettings> {
   const { settings } = center;
@@ -53,7 +119,7 @@ function status(center: RunningCenter) {
 export async function listCatalog(center: RunningCenter, { refresh }: RpcInput<typeof modelCatalog>): Promise<RpcOutput<typeof modelCatalog>> {
   const on = center.settings.providers();
   const list = (id: ModelProvider) => id !== 'paseo' && !on[id].enabled
-    ? Promise.resolve<RpcOutput<typeof modelCatalog>['providers'][number]>({ provider: id, status: 'off', models: [], message: 'Off' })
+    ? Promise.resolve<ProviderCatalog>({ provider: id, status: 'off', models: [], message: 'Off' })
     : center.catalog.list(id, refresh);
   return { providers: await Promise.all(MODEL_PROVIDERS.map(list)) };
 }
@@ -67,5 +133,61 @@ export async function probeModel(center: RunningCenter, provider: ModelProvider,
   return { id, label: matched?.label ?? id, ...(matched?.group ? { group: matched.group } : {}) };
 }
 
-export type Probe = RpcOutput<typeof workerCheck>;
-export type ProviderCatalog = RpcOutput<typeof modelCatalog>['providers'][number];
+/** Runs the synthetic tool call every provider gets as its test, the way a digest would run. */
+export async function testProvider(center: RunningCenter, provider: ModelProvider, model?: string): Promise<Probe> {
+  const chosen = await probeModel(center, provider, model);
+  if (!chosen) return { status: 'failed', message: 'No model to test with. Load the provider’s models first.' };
+  const token = randomUUID();
+  const result = await center.run({
+    role: 'digest',
+    model: modelRef({ provider, model: chosen.id }),
+    maxTurns: PROBE_MAX_TURNS,
+    timeoutMs: PROBE_TIMEOUT_MS,
+    system: 'This is a synthetic connection test. Read the token using read_probe, then return it.',
+    prompt: 'Call read_probe to get the token, then return it as the result.',
+    tools: [{ name: 'read_probe', description: 'Read the synthetic test token.', input: {}, handler: async () => ({ text: token }) }],
+    outputSchema: { type: 'object', properties: { token: { type: 'string' } }, required: ['token'], additionalProperties: false },
+  });
+  const passed = result.ok && (result.structured as { token?: string } | null)?.token === token;
+  if (passed) {
+    return { status: 'passed', message: `${chosen.label} connected, called its tool and returned a validated result.` };
+  }
+  return { status: 'failed', message: result.ok ? 'The model returned an incorrect test result.' : result.message };
+}
+
+/** Registers model settings, catalog discovery, and synthetic worker probe RPCs on the plugin host server. */
+export function registerModelHandlers(server: Pick<PluginServerContext, 'handle'>, access: ModelHandlerAccess): void {
+  const probes = new Map<ModelProvider, Probe>();
+  const idleProbe: Probe = {
+    status: 'ready',
+    message: 'The test calls one model, uses a tool and checks the structured result.',
+  };
+
+  server.handle(workerCheck, ({ provider, model, start }) => {
+    if (start && probes.get(provider)?.status !== 'running') {
+      const center = access.currentCenter();
+      if (!center || access.isStopped()) throw new Error('Center unavailable.');
+      probes.set(provider, { status: 'running', message: 'Starting the test…' });
+      // A failure to run at all is a failed test; the UI polls the outcome from `probes`.
+      testProvider(center, provider, model).then(
+        (probe) => probes.set(provider, probe),
+        () => probes.set(provider, { status: 'failed', message: 'The test could not run.' }),
+      );
+    }
+    return probes.get(provider) ?? idleProbe;
+  });
+
+  server.handle(modelSettings, (input) => {
+    if (access.isRemoteMode()) throw new Error('Models are managed on the primary center host.');
+    const center = access.currentCenter();
+    if (!center) throw new Error('The center is not ready yet.');
+    return manageModels(center, input);
+  });
+
+  server.handle(modelCatalog, (input) => {
+    if (access.isRemoteMode()) throw new Error('Models are managed on the primary center host.');
+    const center = access.currentCenter();
+    if (!center) throw new Error('The center is not ready yet.');
+    return listCatalog(center, input);
+  });
+}

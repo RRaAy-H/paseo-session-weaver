@@ -39,9 +39,13 @@ const PING_TIMEOUT_MS = 5_000;
 const INVOKE_TIMEOUT_MS = 20_000;
 const COLLECTOR_TIMEOUT_MS = 30_000;
 const SSE_HEARTBEAT_MS = 20_000;
+const SSE_RECONNECT_BASE_MS = 1_000;
+const SSE_RECONNECT_MAX_MS = 10_000;
 const PAIRING_PREFIX = 'sw-pair://';
 
 export type RemoteCollectorOp = 'lease' | 'release' | 'snapshot' | 'batch' | 'checkpoint';
+
+const COLLECTOR_OPS = new Set<RemoteCollectorOp>(['lease', 'release', 'snapshot', 'batch', 'checkpoint']);
 
 export type RemoteCollectorEnrollResponse =
   | { mode: 'collected_by_primary' }
@@ -67,14 +71,6 @@ const PairingPayloadSchema = z.object({
   u: z.string().min(1),
   t: z.string().min(1),
 });
-
-/** Base and board read RPCs that return `{ value } | { reason }` instead of throwing when the center is unreachable. */
-const REASON_RESULT_RPCS = new Set([
-  'base.home', 'base.workspace', 'base.project', 'base.sessions', 'base.module', 'base.session-map',
-  'base.project-changes', 'base.search', 'base.map-queue', 'base.briefing', 'base.areas', 'base.record',
-  'board.overview', 'board.projects', 'board.project', 'board.directory', 'board.questions', 'board.evidence',
-  'board.item', 'board.search', 'board.session', 'board.turn', 'board.workspace', 'board.citation-labels',
-]);
 
 export function remoteConfigPath(configPath: string): string {
   return join(dirname(configPath), 'remote-center.json');
@@ -402,7 +398,7 @@ export async function subscribeRemoteEvents(
     } catch {
       if (context.signal.aborted) return;
     }
-    const delayMs = Math.min(10_000, 1000 * Math.pow(2, attempt++));
+    const delayMs = Math.min(SSE_RECONNECT_MAX_MS, SSE_RECONNECT_BASE_MS * Math.pow(2, attempt++));
     await waitAbortable(delayMs, context.signal);
   }
 }
@@ -419,9 +415,20 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
 type LocalRpcHandler = (input: unknown, context: unknown) => unknown;
 type LocalSubHandler = (input: unknown, context: PluginSubscriptionContext) => void | Promise<void>;
 
+export type PluginRpcBridgeOptions = {
+  fetcher?: typeof fetch;
+  /**
+   * Optional explicit set of RPC method names that return `{ reason: string }` when the remote center is unreachable.
+   * When omitted, each RPC contract's output schema is checked once at registration time against `{ reason: '' }`.
+   */
+  reasonFallbackRpcs?: ReadonlySet<string>;
+};
+
 export type PluginRpcBridge = {
   /** Proxy `server.handle` passed to registerBase / registerBoard / registerBoardWrites so calls work locally or remotely. */
   server: Pick<PluginServerContext, 'handle'>;
+  /** RPC method names configured or detected to fall back to `{ reason }` when the remote center is unreachable. */
+  readonly reasonFallbackRpcs: ReadonlySet<string>;
   /** Mounts `/plugin-rpc/ping`, `/plugin-rpc/invoke`, `/plugin-rpc/events`, and `/plugin-rpc/collector/*` onto the local center HTTP app. */
   mountHttp(
     app: Hono,
@@ -441,8 +448,11 @@ export type PluginRpcBridge = {
 export function createPluginRpcBridge(
   hostServer: Pick<PluginServerContext, 'handle'>,
   getRemote: () => RemoteCenterSettings | null,
-  fetcher: typeof fetch = fetch,
+  options: PluginRpcBridgeOptions = {},
 ): PluginRpcBridge {
+  const fetcher = options.fetcher ?? fetch;
+  const inferReasonFallback = options.reasonFallbackRpcs === undefined;
+  const fallbackRpcs = new Set<string>(options.reasonFallbackRpcs);
   const rpcHandlers = new Map<string, LocalRpcHandler>();
   const subHandlers = new Map<string, LocalSubHandler>();
   const modeListeners = new Set<() => void>();
@@ -485,14 +495,21 @@ export function createPluginRpcBridge(
       }
       const rpcHandler = handler as LocalRpcHandler;
       rpcHandlers.set(contract.name, rpcHandler);
+      // Checking once at registration avoids a hardcoded method allowlist and keeps per-call overhead at one boolean.
+      const supportsReasonFallback = inferReasonFallback
+        ? contract.output.safeParse({ reason: '' }).success
+        : fallbackRpcs.has(contract.name);
+      if (supportsReasonFallback) {
+        fallbackRpcs.add(contract.name);
+      }
       hostServer.handle(contract, async (input, context) => {
         const remote = getRemote();
         if (!remote) return rpcHandler(input, context);
         try {
           return await invokeRemoteRpc(remote, contract.name, input, fetcher);
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          if (REASON_RESULT_RPCS.has(contract.name)) {
+          if (supportsReasonFallback) {
+            const message = err instanceof Error ? err.message : String(err);
             return { reason: `Remote center (${remote.url}): ${message}` };
           }
           throw err;
@@ -503,6 +520,7 @@ export function createPluginRpcBridge(
 
   return {
     server: proxyServer,
+    reasonFallbackRpcs: fallbackRpcs,
     notifyModeChanged() {
       for (const listener of [...modeListeners]) listener();
     },
@@ -527,14 +545,13 @@ export function createPluginRpcBridge(
           },
         );
 
-        const OPS = new Set<RemoteCollectorOp>(['lease', 'release', 'snapshot', 'batch', 'checkpoint']);
         app.post(
           '/plugin-rpc/collector/:op',
           requireUser,
           bodyLimit({ maxSize: MAX_COLLECTOR_BYTES, onError: (c) => c.json({ ok: false, error: 'request body too large' }, 413) }),
           async (c) => {
             const op = c.req.param('op') as RemoteCollectorOp;
-            if (!OPS.has(op)) return c.json({ ok: false, error: `unknown collector op: ${op}` }, 404);
+            if (!COLLECTOR_OPS.has(op)) return c.json({ ok: false, error: `unknown collector op: ${op}` }, 404);
             const parsed = CollectorIngestSchema.safeParse(await c.req.json().catch(() => null));
             if (!parsed.success) return c.json({ ok: false, error: 'invalid collector ingest request' }, 400);
             try {
@@ -544,7 +561,7 @@ export function createPluginRpcBridge(
               if (err instanceof IngestError) {
                 return c.json(
                   { error: err.code, message: err.message, ...(err.checkpoint ? { checkpoint: err.checkpoint } : {}) },
-                  err.status as 400 | 401 | 403 | 404 | 409 | 500,
+                  err.status,
                 );
               }
               const message = err instanceof Error ? err.message : String(err);

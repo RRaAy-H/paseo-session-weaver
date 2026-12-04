@@ -220,11 +220,16 @@ describe('remote-center HTTP & SSE bridge end-to-end', () => {
     await waitFor(() => localListeners.size === 0);
   });
 
-  it('returns { reason } for read RPCs and throws for write RPCs when the remote center is unreachable', async () => {
+  it('infers { reason } fallback dynamically from read RPC contracts and throws for write RPCs when unreachable', async () => {
     const readRpc = defineRpc({
       name: 'base.home',
       input: z.object({}),
       output: z.union([z.object({ value: z.string() }), z.object({ reason: z.string() })]),
+    });
+    const dynamicReadRpc = defineRpc({
+      name: 'board.citation.labels',
+      input: z.object({}),
+      output: z.union([z.object({ value: z.record(z.string(), z.string()) }), z.object({ reason: z.string() })]),
     });
     const writeRpc = defineRpc({
       name: 'board.sync',
@@ -237,14 +242,48 @@ describe('remote-center HTTP & SSE bridge end-to-end', () => {
     const bridge = createPluginRpcBridge(
       host.server,
       () => ({ url: 'http://127.0.0.1:1', token: 'tok' }),
-      failingFetch,
+      { fetcher: failingFetch },
     );
     bridge.server.handle(readRpc, () => ({ value: 'local' }));
+    bridge.server.handle(dynamicReadRpc, () => ({ value: {} }));
     bridge.server.handle(writeRpc, () => ({ ok: true }));
 
-    const readResult = await host.rpc.get('base.home')!({}, {});
-    expect(readResult).toEqual({ reason: 'Remote center (http://127.0.0.1:1): ECONNREFUSED' });
+    expect([...bridge.reasonFallbackRpcs].sort()).toEqual(['base.home', 'board.citation.labels']);
+    expect(await host.rpc.get('base.home')!({}, {})).toEqual({
+      reason: 'Remote center (http://127.0.0.1:1): ECONNREFUSED',
+    });
+    expect(await host.rpc.get('board.citation.labels')!({}, {})).toEqual({
+      reason: 'Remote center (http://127.0.0.1:1): ECONNREFUSED',
+    });
     await expect(host.rpc.get('board.sync')!({}, {})).rejects.toThrow(/ECONNREFUSED/);
+  });
+
+  it('respects an explicit reasonFallbackRpcs allowlist override when provided', async () => {
+    const allowedRead = defineRpc({
+      name: 'custom.allowed',
+      input: z.object({}),
+      output: z.union([z.object({ value: z.string() }), z.object({ reason: z.string() })]),
+    });
+    const unlistedRead = defineRpc({
+      name: 'custom.unlisted',
+      input: z.object({}),
+      output: z.union([z.object({ value: z.string() }), z.object({ reason: z.string() })]),
+    });
+
+    const host = fakeServer();
+    const failingFetch = (async () => { throw new Error('ECONNREFUSED'); }) as unknown as typeof fetch;
+    const bridge = createPluginRpcBridge(
+      host.server,
+      () => ({ url: 'http://127.0.0.1:1', token: 'tok' }),
+      { fetcher: failingFetch, reasonFallbackRpcs: new Set(['custom.allowed']) },
+    );
+    bridge.server.handle(allowedRead, () => ({ value: 'ok' }));
+    bridge.server.handle(unlistedRead, () => ({ value: 'ok' }));
+
+    expect(await host.rpc.get('custom.allowed')!({}, {})).toEqual({
+      reason: 'Remote center (http://127.0.0.1:1): ECONNREFUSED',
+    });
+    await expect(host.rpc.get('custom.unlisted')!({}, {})).rejects.toThrow(/ECONNREFUSED/);
   });
 
   it('enrolls secondary hosts for auto-push or primary collection and forwards collector ops with Bearer auth', async () => {
