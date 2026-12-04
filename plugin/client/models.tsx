@@ -1,8 +1,5 @@
-import type { RpcInput, RpcOutput } from '@getpaseo/plugin';
-import { useRpc } from '@getpaseo/plugin/client';
 import { Icon } from '@getpaseo/plugin/client/ui';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { localTime } from '../../src/shared/board-time.ts';
@@ -10,14 +7,15 @@ import {
   ANTHROPIC_ACCOUNTS, formatPaseoModel, parsePaseoModel, samePaseoModel,
   type AnthropicAccount, type CatalogModel, type ModelProvider, type ModelSelection, type SecretSlot,
 } from '../../src/shared/model-settings.ts';
-import { modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
+import {
+  MODELS_POLL_MS, useModelProviders, useProviderProbe,
+  type ModelCatalogEntry, type ModelChange, type ModelProviderState,
+} from './center-state.ts';
 import { SettingsAction, SettingsField, SettingsRow, SettingsSection, SettingsToggle, useSettingsLook } from './settings-look.tsx';
 
-type Settings = RpcOutput<typeof modelSettings>;
-type Change = NonNullable<RpcInput<typeof modelSettings>['change']>;
-type Save = (change: Change) => Promise<boolean>;
-type ProviderState = Settings['providers'][number];
-type Catalog = RpcOutput<typeof modelCatalog>['providers'][number];
+type Save = (change: ModelChange) => Promise<boolean>;
+type ProviderState = ModelProviderState;
+type Catalog = ModelCatalogEntry;
 /** What one picker may choose from: a provider and the models it offered. */
 type Source = { provider: ModelProvider; catalog: Catalog };
 
@@ -67,16 +65,10 @@ function SecretField({ slot, label, hint, savedHint, provider, saving, save }: {
 
 /** The test of one provider: one of its models calls a tool and returns a checked result. */
 function Test({ provider, version }: { provider: ModelProvider; version: string }) {
-  const check = useRpc(workerCheck);
-  const cache = useQueryClient();
-  const [started, setStarted] = useState(false);
-  const key = ['task-manager-probe', provider, version];
-  const probe = useQuery({ queryKey: key, queryFn: () => check({ provider }), enabled: started, retry: false,
-    refetchInterval: query => query.state.data?.status === 'running' ? 1500 : false });
-  const start = useMutation({ mutationFn: () => check({ provider, start: true }), onSuccess: data => { cache.setQueryData(key, data); setStarted(true); } });
+  const { started, probe, start, isRunning } = useProviderProbe(provider, version);
   return <SettingsAction label={'Test ' + PROVIDERS[provider].name} actionLabel="Test"
     hint={start.error?.message || (started ? probe.data?.message : undefined) || 'Calls one of its models, uses a tool and checks the result.'}
-    disabled={start.isPending || probe.data?.status === 'running'} onPress={() => start.mutate()} />;
+    disabled={isRunning} onPress={() => start.mutate()} />;
 }
 
 /** One of the ways into Anthropic. Choosing one leaves the others. */
@@ -248,67 +240,32 @@ function ModelPicker({ label, hint, value, sources, saving, save }: {
   </>;
 }
 
-export function ModelSettings({ wide }: { wide: boolean }) {
-  const rpc = useRpc(modelSettings);
-  const list = useRpc(modelCatalog);
-  const cache = useQueryClient();
-  const [state, setState] = useState<Settings>();
-  const [saving, setSaving] = useState(false);
-  const [readFailed, setReadFailed] = useState(false);
-  const [reloadFailed, setReloadFailed] = useState(false);
+export function ModelSettings({ wide, hostId }: { wide: boolean; hostId?: string }) {
+  const {
+    state, readFailed, saving, save: persist, catalog, catalogFor, reloadCatalog, reloadFailed,
+  } = useModelProviders({ hostId, pollMs: MODELS_POLL_MS });
   const [error, setError] = useState<{ where: 'providers' | 'models'; text: string }>();
-  useEffect(() => {
-    if (saving) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
-      try {
-        const current = await rpc({});
-        if (active) {
-          setState(current);
-          setReadFailed(false);
-        }
-      } catch {
-        if (active) setReadFailed(true);
-      } finally {
-        if (active) timer = setTimeout(refresh, 30_000);
-      }
-    }
-    void refresh();
-    return () => { active = false; clearTimeout(timer); };
-  }, [rpc, saving]);
 
   const save: Save = async change => {
-    setSaving(true);
     setError(undefined);
-    try {
-      setState(await rpc({ change }));
-      return true;
-    } catch (failure) {
-      const models = change.kind === 'model' || change.kind === 'steward';
-      const what = models ? 'the model' : change.kind === 'secret' ? 'the key or token' : 'the provider';
-      setError({ where: models ? 'models' : 'providers', text: `Could not save ${what}: ${failure instanceof Error ? failure.message : 'check the value and try again.'}` });
-      return false;
-    } finally {
-      setSaving(false);
-    }
+    const result = await persist(change);
+    if (result.ok) return true;
+    const models = change.kind === 'model' || change.kind === 'steward';
+    const what = models ? 'the model' : change.kind === 'secret' ? 'the key or token' : 'the provider';
+    const failure = result.error;
+    setError({ where: models ? 'models' : 'providers', text: `Could not save ${what}: ${failure instanceof Error ? failure.message : 'check the value and try again.'}` });
+    return false;
   };
 
-  // Models load from every provider that is on, and again whenever a provider, its key or its endpoint changes.
-  const signature = state?.providers.map(p => [p.provider, p.enabled, p.account, p.baseUrl, p.stored.api_key, p.stored.oauth_token].join(':')).join('|');
-  const key = ['task-manager-model-catalog', signature];
-  const catalog = useQuery({ queryKey: key, queryFn: () => list({}), enabled: signature !== undefined, retry: false });
-  const entry = (id: ModelProvider) => catalog.data?.providers.find(item => item.provider === id);
   // The roles pick from every provider that is on. Steward is a Paseo agent, so it always picks from Paseo's models.
-  const sources = (ids: ModelProvider[]): Source[] => ids.flatMap(id => { const item = entry(id); return item ? [{ provider: id, catalog: item }] : []; });
+  const sources = (ids: ModelProvider[]): Source[] => ids.flatMap(id => { const item = catalogFor(id); return item ? [{ provider: id, catalog: item }] : []; });
   const roleSources = sources(state?.providers.filter(p => p.enabled).map(p => p.provider) ?? []);
   const stewardSources = sources(['paseo']);
-  const loaded = (catalog.data?.providers ?? []).flatMap(entry => entry.status === 'ready' && state?.providers.find(provider => provider.provider === entry.provider)?.enabled ? [entry] : []);
-  const reload = () => void list({ refresh: true }).then(fresh => { cache.setQueryData(key, fresh); setReloadFailed(false); }, () => setReloadFailed(true));
+  const loaded = (catalog.data?.providers ?? []).flatMap(item => item.status === 'ready' && state?.providers.find(provider => provider.provider === item.provider)?.enabled ? [item] : []);
 
   return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 24 : 18 }}>
     {state && <View style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Providers">
-      {state.providers.map(provider => <Provider key={provider.provider} provider={provider} catalog={entry(provider.provider)} saving={saving} save={save} />)}
+      {state.providers.map(provider => <Provider key={provider.provider} provider={provider} catalog={catalogFor(provider.provider)} saving={saving} save={save} />)}
       {error?.where === 'providers' && <SettingsRow label={error.text} />}
     </SettingsSection></View>}
     <View style={{ width: wide && state ? '44%' : undefined, maxWidth: wide && state ? 640 : undefined, minWidth: 0 }}><SettingsSection title="Analysis models">
@@ -319,8 +276,8 @@ export function ModelSettings({ wide }: { wide: boolean }) {
         <SettingsAction label="Model lists" actionLabel="Reload" disabled={catalog.isFetching}
           hint={catalog.isError || reloadFailed ? 'Could not load models. Check the center status, then reload.'
             : catalog.isPending ? 'Loading models…' : loaded.length === 0 ? 'No provider is on yet.'
-            : `Loaded ${localTime(loaded.map(entry => entry.at).sort().at(-1)!)} from ${loaded.length} ${loaded.length === 1 ? 'provider' : 'providers'}.`}
-          onPress={reload} />
+            : `Loaded ${localTime(loaded.map(item => item.at).sort().at(-1)!)} from ${loaded.length} ${loaded.length === 1 ? 'provider' : 'providers'}.`}
+          onPress={reloadCatalog} />
         {state.roles.map(row => {
           const provider = state.providers.find(item => item.provider === row.provider);
           const problem = !provider?.enabled ? `${PROVIDERS[row.provider].name} is off.` : !provider.ready ? provider.missing : undefined;

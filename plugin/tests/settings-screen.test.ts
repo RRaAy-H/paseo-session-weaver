@@ -317,10 +317,10 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
     const files = [
       'client/brand.ts',
       'client/guide.tsx',
+      'client/center-state.ts',
       'client/onboarding.tsx',
+      'client/setup-coordinator.ts',
       'client/setup-dialog.tsx',
-      'client/setup-gate.tsx',
-      'client/setup-ui.ts',
       'client/release-notes.tsx',
       'client/settings-screen.tsx',
       'client/settings-screens.ts',

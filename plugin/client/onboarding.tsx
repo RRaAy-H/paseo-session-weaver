@@ -1,8 +1,7 @@
-import type { HostDirectory } from '@getpaseo/client';
-import type { PluginTheme, RpcInput, RpcOutput } from '@getpaseo/plugin';
-import { useHosts, usePaseo, useRpc, useSettings } from '@getpaseo/plugin/client';
+import type { PluginTheme } from '@getpaseo/plugin';
+import { useHosts, useRpc, useSettings } from '@getpaseo/plugin/client';
 import { Icon } from '@getpaseo/plugin/client/ui';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import {
   ActivityIndicator, Animated, Easing, Platform, Pressable, Text, TextInput, View,
@@ -10,34 +9,28 @@ import {
 } from 'react-native';
 
 import { ANTHROPIC_ACCOUNTS, type AnthropicAccount, type ModelProvider } from '../../src/shared/model-settings.ts';
-import { modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
 import {
-  finishSetupLine, onboardingAct, onboardingStatus, setupSteps, shownStep,
+  finishSetupLine, onboardingAct, setupPopup, setupSteps, shownStep,
   type OnboardingStep, type OnboardingView, type SetupMode,
 } from '../shared/onboarding.ts';
-import { centerStatus, remoteCenterConfig, settings } from '../shared/settings.ts';
+import { settings } from '../shared/settings.ts';
 import type { SettingsCategory } from '../shared/settings-nav.ts';
+import {
+  buildRemoteDraftPayload, canSubmitRemoteDraft, queryKeys,
+  useCenterStatus, useHostDirectory, useModelProviders, useProviderProbe, useRemoteConnection,
+  type ModelCatalogEntry, type ModelChange, type ModelProviderState,
+} from './center-state.ts';
 import { useGuideT } from './guide.tsx';
+import { setupCoordinator, useOnboarding, useSetupLauncher, useSetupState } from './setup-coordinator.ts';
 import { DialogButton, DoneBody, FooterLink, SetupShell, WelcomeBody, type DoneFact } from './setup-dialog.tsx';
-import { closeSetup, reopenSetup, setupClosed, setupSession, useSetupSession, useViewVersion } from './setup-ui.ts';
 
 type Colors = PluginTheme['colors'];
-type ModelSettingsData = RpcOutput<typeof modelSettings>;
-type ModelChange = NonNullable<RpcInput<typeof modelSettings>['change']>;
-type ProviderState = ModelSettingsData['providers'][number];
-type CatalogEntry = RpcOutput<typeof modelCatalog>['providers'][number];
+type ProviderState = ModelProviderState;
+type CatalogEntry = ModelCatalogEntry;
 
-export const onboardingQueryKey = (hostId: string) => ['task-manager-onboarding', hostId] as const;
+const WIZARD_HOST_POLL_MS = 8_000;
 
-export function useOnboarding(hostId: string) {
-  const read = useRpc(onboardingStatus);
-  return useQuery({
-    queryKey: onboardingQueryKey(hostId),
-    queryFn: () => read({}),
-    staleTime: Infinity,
-    retry: 1,
-  });
-}
+export { useOnboarding };
 
 export type SetupDeps = {
   hostId: string;
@@ -148,22 +141,12 @@ function SwitchRow({
   </View>;
 }
 
-function useInvalidateCenter() {
-  const cache = useQueryClient();
-  return () => {
-    void cache.invalidateQueries({ queryKey: ['task-manager-center-status'] });
-    void cache.invalidateQueries({ queryKey: ['task-base'] });
-    void cache.invalidateQueries({ queryKey: ['task-manager-areas'] });
-    void cache.invalidateQueries({ queryKey: ['task-manager-map-queue'] });
-    void cache.invalidateQueries({ queryKey: ['task-manager-models-ready'] });
-  };
-}
-
 // ---------- Step 1: Operating Mode ----------
 
 function ModeStep({
   colors,
   compact,
+  hostId,
   actualMode,
   chosenMode,
   otherHostLabel,
@@ -173,6 +156,7 @@ function ModeStep({
 }: {
   colors: Colors;
   compact: boolean;
+  hostId: string;
   actualMode: SetupMode;
   chosenMode: SetupMode;
   otherHostLabel?: string;
@@ -181,23 +165,7 @@ function ModeStep({
   onChooseMode(mode: SetupMode): void;
 }): ReactElement {
   const t = useGuideT();
-  const remoteRpc = useRpc(remoteCenterConfig);
-  const invalidate = useInvalidateCenter();
-  const [switching, setSwitching] = useState(false);
-  const [switchError, setSwitchError] = useState('');
-
-  async function switchToHostNow() {
-    setSwitching(true);
-    setSwitchError('');
-    try {
-      await remoteRpc({ action: 'clear' });
-      invalidate();
-    } catch (err) {
-      setSwitchError(err instanceof Error ? err.message : 'Could not switch to Host Mode.');
-    } finally {
-      setSwitching(false);
-    }
-  }
+  const remote = useRemoteConnection({ hostId });
 
   const options: ReadonlyArray<{
     id: SetupMode;
@@ -305,15 +273,15 @@ function ModeStep({
               ? `This host currently forwards to ${remoteUrl}.`
               : 'This host is currently in Client Mode.'}
           </Text>
-          {!!switchError && <Text style={{ fontSize: 12, color: colors.statusWarning }}>{switchError}</Text>}
+          {!!remote.error && <Text style={{ fontSize: 12, color: colors.statusWarning }}>{remote.error}</Text>}
           <View style={{ alignSelf: 'flex-start' }}>
             <DialogButton
               colors={colors}
               compact={compact}
               kind="secondary"
               title="Switch to Host Mode now"
-              loading={switching}
-              onPress={() => void switchToHostNow()}
+              loading={remote.busy}
+              onPress={() => void remote.switchToHost()}
             />
           </View>
         </View>
@@ -326,25 +294,8 @@ function ModeStep({
 
 function SourcesStep({ colors, compact }: { colors: Colors; compact: boolean }): ReactElement {
   const t = useGuideT();
-  const api = usePaseo();
   const prefs = useSettings(settings);
-  const [directory, setDirectory] = useState<HostDirectory>();
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    const load = () => {
-      void api.hosts.list()
-        .then(result => { if (active) { setDirectory(result); setFailed(false); } })
-        .catch(() => { if (active) setFailed(true); });
-    };
-    void load();
-    const timer = setInterval(load, 8_000);
-    return () => { active = false; clearInterval(timer); };
-  }, [api]);
-
-  const known = directory ? [directory.self, ...directory.hosts] : [];
-  const selectableIds = known.flatMap(h => (h.serverId ? [h.serverId] : []));
+  const { directory, known, selectableIds, failed } = useHostDirectory({ pollMs: WIZARD_HOST_POLL_MS });
   const selected = prefs.status === 'ready' ? prefs.values.selectedHosts : [];
   const readClosed = prefs.status === 'ready' ? prefs.values.readClosed : false;
   const saving = prefs.status === 'ready' ? prefs.saving : true;
@@ -468,67 +419,40 @@ function SourcesStep({ colors, compact }: { colors: Colors; compact: boolean }):
 
 // ---------- Step 2b: Pair (Client Mode) ----------
 
-function PairStep({ colors, compact }: { colors: Colors; compact: boolean }): ReactElement {
+function PairStep({ colors, compact, hostId }: { colors: Colors; compact: boolean; hostId: string }): ReactElement {
   const t = useGuideT();
-  const remoteRpc = useRpc(remoteCenterConfig);
-  const invalidate = useInvalidateCenter();
-  const [state, setState] = useState<RpcOutput<typeof remoteCenterConfig>>();
+  const remote = useRemoteConnection({ hostId });
   const [manual, setManual] = useState(false);
   const [pairingCode, setPairingCode] = useState('');
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
-  const [error, setError] = useState('');
 
+  const { state, busy, error, notice } = remote;
+  const seededUrl = useRef(false);
   useEffect(() => {
-    let active = true;
-    void remoteRpc({ action: 'get' }).then(value => {
-      if (!active) return;
-      setState(value);
-      setUrl(value.remoteUrl);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [remoteRpc]);
+    if (state && !seededUrl.current) {
+      seededUrl.current = true;
+      setUrl(state.remoteUrl);
+    }
+  }, [state]);
 
   const connected = state?.mode === 'remote' && state.remoteConnected;
-  const payload = !manual && pairingCode.trim()
-    ? { pairingCode: pairingCode.trim() }
-    : { url, token: token || undefined };
-  const canSubmit = manual ? Boolean(url.trim() && (state?.mode === 'remote' || token.trim())) : Boolean(pairingCode.trim());
+  const draft = { manual, pairingCode, url, token };
+  const canSubmit = canSubmitRemoteDraft({ ...draft, isConnectedClient: state?.mode === 'remote' });
 
   async function runTest() {
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const next = await remoteRpc({ action: 'test', ...payload });
-      setState(next);
-      if (next.remoteConnected) setNotice(t('pairConnected', { target: next.remoteServerId ?? next.remoteUrl }));
-      else setError(next.remoteError || 'Could not reach Host Mode center.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Connection test failed.');
-    } finally {
-      setBusy(false);
+    const next = await remote.test(buildRemoteDraftPayload(draft));
+    if (next?.remoteConnected) {
+      remote.setNotice(t('pairConnected', { target: next.remoteServerId ?? next.remoteUrl }));
     }
   }
 
   async function runConnect() {
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const next = await remoteRpc({ action: 'save', ...payload });
-      setState(next);
-      setPairingCode('');
-      setToken('');
-      setNotice(t('pairConnected', { target: next.remoteUrl }));
-      invalidate();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not connect.');
-    } finally {
-      setBusy(false);
-    }
+    const next = await remote.connect(buildRemoteDraftPayload(draft));
+    if (!next) return;
+    setPairingCode('');
+    setToken('');
+    remote.setNotice(t('pairConnected', { target: next.remoteUrl }));
   }
 
   const inputStyle = {
@@ -622,7 +546,7 @@ function PairStep({ colors, compact }: { colors: Colors; compact: boolean }): Re
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
           <Pressable
             accessibilityRole="button"
-            onPress={() => { setManual(m => !m); setError(''); }}
+            onPress={() => { setManual(m => !m); remote.setError(''); }}
             style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
           >
             <Text style={{ fontSize: 12, color: colors.foregroundMuted, textDecorationLine: 'underline' }}>
@@ -670,26 +594,11 @@ function ProviderQuickRow({
   save(change: ModelChange): Promise<boolean>;
 }): ReactElement {
   const t = useGuideT();
-  const check = useRpc(workerCheck);
-  const cache = useQueryClient();
   const id = provider.provider;
   const [open, setOpen] = useState(id === 'paseo' && provider.enabled);
   const [secretDraft, setSecretDraft] = useState('');
   const [urlDraft, setUrlDraft] = useState('');
-  const [probeStarted, setProbeStarted] = useState(false);
-
-  const probeKey = ['task-manager-probe', id, 'wizard'];
-  const probe = useQuery({
-    queryKey: probeKey,
-    queryFn: () => check({ provider: id }),
-    enabled: probeStarted,
-    retry: false,
-    refetchInterval: q => (q.state.data?.status === 'running' ? 1500 : false),
-  });
-  const startProbe = useMutation({
-    mutationFn: () => check({ provider: id, start: true }),
-    onSuccess: data => { cache.setQueryData(probeKey, data); setProbeStarted(true); },
-  });
+  const { started: probeStarted, probe, start: startProbe, isRunning: probeRunning } = useProviderProbe(id, 'wizard');
 
   const descMap: Record<ModelProvider, string> = {
     paseo: t('modelsPaseoDesc'),
@@ -877,8 +786,8 @@ function ProviderQuickRow({
             <DialogButton
               colors={colors}
               kind="secondary"
-              title={probe.data?.status === 'running' || startProbe.isPending ? t('modelsTesting') : t('modelsTest')}
-              disabled={startProbe.isPending || probe.data?.status === 'running'}
+              title={probeRunning ? t('modelsTesting') : t('modelsTest')}
+              disabled={probeRunning}
               onPress={() => startProbe.mutate()}
             />
           </View>
@@ -891,51 +800,24 @@ function ProviderQuickRow({
 function ModelsStep({
   colors,
   compact,
+  hostId,
   onOpenModelsSettings,
 }: {
   colors: Colors;
   compact: boolean;
+  hostId: string;
   onOpenModelsSettings(): void;
 }): ReactElement {
   const t = useGuideT();
-  const readSettings = useRpc(modelSettings);
-  const readCatalog = useRpc(modelCatalog);
-  const cache = useQueryClient();
-  const [state, setState] = useState<ModelSettingsData>();
-  const [saving, setSaving] = useState(false);
+  const { state, readFailed: failed, saving, save: persist, catalogFor } = useModelProviders({ hostId });
   const [error, setError] = useState('');
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void readSettings({})
-      .then(data => { if (active) { setState(data); setFailed(false); } })
-      .catch(() => { if (active) setFailed(true); });
-    return () => { active = false; };
-  }, [readSettings]);
-
-  const signature = state?.providers.map(p => [p.provider, p.enabled, p.account, p.baseUrl, p.stored.api_key, p.stored.oauth_token].join(':')).join('|');
-  const catalog = useQuery({
-    queryKey: ['task-manager-model-catalog', signature],
-    queryFn: () => readCatalog({}),
-    enabled: signature !== undefined,
-    retry: false,
-  });
 
   const save = async (change: ModelChange): Promise<boolean> => {
-    setSaving(true);
     setError('');
-    try {
-      const next = await readSettings({ change });
-      setState(next);
-      void cache.invalidateQueries({ queryKey: ['task-manager-models-ready'] });
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save provider setting.');
-      return false;
-    } finally {
-      setSaving(false);
-    }
+    const result = await persist(change);
+    if (result.ok) return true;
+    setError(result.error instanceof Error ? result.error.message : 'Could not save provider setting.');
+    return false;
   };
 
   const readyProviders = (state?.providers ?? []).filter(p => p.enabled && p.ready);
@@ -967,7 +849,7 @@ function ModelsStep({
           colors={colors}
           compact={compact}
           provider={provider}
-          catalog={catalog.data?.providers.find(c => c.provider === provider.provider)}
+          catalog={catalogFor(provider.provider)}
           saving={saving}
           first={index === 0}
           save={save}
@@ -1096,29 +978,20 @@ export function Setup({
 }): ReactElement {
   const t = useGuideT();
   const act = useRpc(onboardingAct);
-  const readCenter = useRpc(centerStatus);
-  const readModels = useRpc(modelSettings);
   const cache = useQueryClient();
   const prefs = useSettings(settings);
   const appHosts = useHosts();
   const otherHosts = useMemo(() => appHosts.filter(h => h.serverId !== deps.hostId), [appHosts, deps.hostId]);
 
-  const center = useQuery({
-    queryKey: ['task-manager-center-status', deps.hostId],
-    queryFn: () => readCenter({}),
-    staleTime: 10_000,
-    retry: false,
-  });
+  const center = useCenterStatus(deps.hostId);
   const actualMode: SetupMode = center.data?.mode === 'remote' ? 'client' : 'host';
   const [chosenMode, setChosenMode] = useState<SetupMode | null>(null);
   const effectiveMode: SetupMode = chosenMode ?? actualMode;
 
-  const models = useQuery({
-    queryKey: ['task-manager-models-ready', deps.hostId],
-    queryFn: () => readModels({}),
+  const { state: modelsData } = useModelProviders({
+    hostId: deps.hostId,
     enabled: actualMode === 'host' && center.data?.running === true,
-    staleTime: 15_000,
-    retry: false,
+    loadCatalog: false,
   });
 
   const [savedStep, setSavedStep] = useState<OnboardingStep>(view.step);
@@ -1135,11 +1008,11 @@ export function Setup({
   const move = useMutation({
     mutationFn: (input: Parameters<typeof act>[0]) => act(input),
     onSuccess: next => {
-      cache.setQueryData(onboardingQueryKey(deps.hostId), next);
+      cache.setQueryData(queryKeys.onboarding(deps.hostId), next);
     },
   });
 
-  const ui = useSetupSession();
+  const ui = useSetupState();
 
   const go = (next: OnboardingStep) => {
     setSavedStep(next);
@@ -1148,29 +1021,29 @@ export function Setup({
   };
 
   const finish = () => {
-    setupSession.set({ done: true });
+    setupCoordinator.set({ done: true });
     move.mutate({ action: 'finish' }, {
-      onError: () => setupSession.set({ done: false }),
+      onError: () => setupCoordinator.set({ done: false }),
     });
   };
 
   const handleClose = () => {
-    closeSetup();
+    setupCoordinator.close();
   };
 
   const handleCloseDone = () => {
-    setupSession.set({ done: false, forcedSurface: null });
+    setupCoordinator.set({ done: false, forcedSurface: null });
     if (!deps.fromSettings) deps.openHome?.();
   };
 
   const handleSkip = () => {
     move.mutate({ action: 'skip' }, {
-      onSettled: () => setupSession.set({ forcedSurface: null, done: false }),
+      onSettled: () => setupCoordinator.set({ forcedSurface: null, done: false }),
     });
   };
 
   const selectedHostsCount = prefs.status === 'ready' ? prefs.values.selectedHosts.length : 0;
-  const readyProviders = (models.data?.providers ?? []).filter(p => p.enabled && p.ready);
+  const readyProviders = (modelsData?.providers ?? []).filter(p => p.enabled && p.ready);
   const remoteUrl = center.data?.remoteUrl ?? '';
 
   if (ui.done) {
@@ -1264,6 +1137,7 @@ export function Setup({
     <ModeStep
       colors={colors}
       compact={compact}
+      hostId={deps.hostId}
       actualMode={actualMode}
       chosenMode={effectiveMode}
       otherHostLabel={otherHosts[0]?.label}
@@ -1274,13 +1148,14 @@ export function Setup({
   ) : step === 'sources' ? (
     <SourcesStep colors={colors} compact={compact} />
   ) : step === 'pair' ? (
-    <PairStep colors={colors} compact={compact} />
+    <PairStep colors={colors} compact={compact} hostId={deps.hostId} />
   ) : step === 'models' ? (
     <ModelsStep
       colors={colors}
       compact={compact}
+      hostId={deps.hostId}
       onOpenModelsSettings={() => {
-        closeSetup();
+        setupCoordinator.close();
         deps.openSettings('models');
       }}
     />
@@ -1332,6 +1207,70 @@ export function Setup({
   </SetupShell>;
 }
 
+/**
+ * Mounts Session Weaver's setup wizard modal on a surface (Home or Settings), enforcing a single
+ * popup owner at a time via `setupCoordinator`.
+ */
+export function SetupGate({
+  surface,
+  hostId,
+  colors,
+  compact,
+  autoOpen = true,
+  openSettings,
+  openHome,
+}: {
+  surface: string;
+  hostId: string;
+  colors: Colors;
+  compact: boolean;
+  autoOpen?: boolean;
+  openSettings(category?: SettingsCategory): void;
+  openHome?(): void;
+}): ReactElement | null {
+  const onboarding = useOnboarding(hostId);
+  const session = useSetupState();
+  const view = onboarding.data;
+  const forced = session.forcedSurface === surface;
+  const decision = setupPopup({
+    view: autoOpen || forced ? view : undefined,
+    closed: forced ? false : session.closed,
+    done: session.done && session.owner === surface,
+    forced,
+  });
+
+  // Once setup settles (finished or skipped), clear device-local Close so a later "Set up again" opens automatically.
+  useEffect(() => {
+    if (view && !view.show && !session.done) setupCoordinator.reopen();
+  }, [view, session.done]);
+
+  useEffect(() => {
+    if (decision === 'open' && session.owner == null) {
+      setupCoordinator.claimOwner(surface);
+    } else if (decision !== 'open' && session.owner === surface) {
+      setupCoordinator.releaseOwner(surface);
+    }
+  }, [decision, session.owner, surface]);
+
+  useEffect(() => () => {
+    setupCoordinator.releaseOwner(surface, true);
+  }, [surface]);
+
+  if (decision !== 'open' || session.owner !== surface || !view) return null;
+
+  return <Setup
+    colors={colors}
+    compact={compact}
+    view={view}
+    deps={{
+      hostId,
+      openSettings,
+      openHome,
+      fromSettings: !autoOpen,
+    }}
+  />;
+}
+
 // ---------- Home Quiet Banners (SetupOffer & FinishSetupLine) ----------
 
 /** Quiet 1-line dismissible offer shown on Home for existing installs (at most 24h, never forced). */
@@ -1347,15 +1286,7 @@ export function SetupOffer({
   view: OnboardingView | undefined;
 }): ReactElement | null {
   const t = useGuideT();
-  const act = useRpc(onboardingAct);
-  const cache = useQueryClient();
-  const run = useMutation({
-    mutationFn: (action: 'restart' | 'dismiss-offer') => act({ action }),
-    onSuccess: next => {
-      cache.setQueryData(onboardingQueryKey(hostId), next);
-      if (next.show) reopenSetup();
-    },
-  });
+  const launcher = useSetupLauncher(hostId);
   if (!view?.offer) return null;
 
   if (compact) {
@@ -1372,8 +1303,8 @@ export function SetupOffer({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t('offerOpen')}
-        disabled={run.isPending}
-        onPress={() => run.mutate('restart')}
+        disabled={launcher.isPending}
+        onPress={() => launcher.restart()}
         style={({ pressed }) => ({
           flex: 1,
           minWidth: 0,
@@ -1396,8 +1327,8 @@ export function SetupOffer({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Dismiss setup offer"
-        disabled={run.isPending}
-        onPress={() => run.mutate('dismiss-offer')}
+        disabled={launcher.isPending}
+        onPress={() => launcher.dismissOffer()}
         style={({ pressed }) => ({
           padding: 12,
           opacity: pressed ? 0.65 : 1,
@@ -1423,12 +1354,12 @@ export function SetupOffer({
   }}>
     <Icon name="ListChecks" size={14} color={colors.foregroundMuted} />
     <Text style={{ flex: 1, fontSize: 12.5, color: colors.foregroundMuted }}>{t('offerLine')}</Text>
-    <DialogButton colors={colors} kind="ghost" title={t('offerOpen')} loading={run.isPending && run.variables === 'restart'} onPress={() => run.mutate('restart')} />
+    <DialogButton colors={colors} kind="ghost" title={t('offerOpen')} loading={launcher.isPending && launcher.activeKind === 'restart'} onPress={() => launcher.restart()} />
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="Dismiss setup offer"
-      disabled={run.isPending}
-      onPress={() => run.mutate('dismiss-offer')}
+      disabled={launcher.isPending}
+      onPress={() => launcher.dismissOffer()}
       style={({ pressed }) => ({ padding: 6, borderRadius: 6, backgroundColor: pressed ? colors.surface2 : 'transparent' })}
     >
       <Icon name="X" size={14} color={colors.foregroundMuted} />
@@ -1447,8 +1378,8 @@ export function FinishSetupLine({
   view: OnboardingView | undefined;
 }): ReactElement | null {
   const t = useGuideT();
-  useViewVersion();
-  const line = finishSetupLine(view, setupClosed());
+  const { closed } = useSetupState();
+  const line = finishSetupLine(view, closed);
   if (!line) return null;
 
   const titles: Record<OnboardingStep, string> = {
@@ -1468,7 +1399,7 @@ export function FinishSetupLine({
       accessibilityRole="button"
       accessibilityLabel={t('finishSetup')}
       accessibilityHint={meta}
-      onPress={reopenSetup}
+      onPress={() => setupCoordinator.reopen()}
       style={({ pressed }) => ({
         flexDirection: 'row',
         alignItems: 'center',
@@ -1507,6 +1438,6 @@ export function FinishSetupLine({
   }}>
     <Icon name="ListChecks" size={14} color={colors.accent} />
     <Text style={{ flex: 1, fontSize: 12.5, color: colors.foregroundMuted }}>{meta}</Text>
-    <DialogButton colors={colors} kind="ghost" title={t('finishSetup')} onPress={reopenSetup} />
+    <DialogButton colors={colors} kind="ghost" title={t('finishSetup')} onPress={() => setupCoordinator.reopen()} />
   </View>;
 }

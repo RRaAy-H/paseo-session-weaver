@@ -1,5 +1,3 @@
-import { SETUP_CLOSED_KEY } from './onboarding.ts';
-
 /**
  * Settings categories and per-device UI state for Session Weaver, modeled on Follow-up's
  * Paseo-native settings structure.
@@ -143,13 +141,3 @@ export function readOpen(id: string, fallback: boolean, store: KeyValue = device
 
 export const writeOpen = (id: string, open: boolean, store: KeyValue = deviceStorage): void =>
   store.set(collapseKey(id), open ? '1' : '0');
-
-export const isSetupClosed = (store: KeyValue = deviceStorage): boolean =>
-  store.get(SETUP_CLOSED_KEY) === '1';
-
-export const markSetupClosed = (store: KeyValue = deviceStorage): void =>
-  store.set(SETUP_CLOSED_KEY, '1');
-
-export const clearSetupClosed = (store: KeyValue = deviceStorage): void => {
-  if (store.get(SETUP_CLOSED_KEY) === '1') store.set(SETUP_CLOSED_KEY, '');
-};

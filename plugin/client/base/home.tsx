@@ -1,21 +1,19 @@
 import type { RpcOutput } from '@getpaseo/plugin';
-import { useHosts, useRpc, useSettings, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
+import { useHosts, useSettings, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
 import { SidebarRow } from '@getpaseo/plugin/client/ui';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDeferredValue, useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import { Image, Pressable, Text, TextInput, View } from 'react-native';
 
 import { TEMPLATE_IDS, TEMPLATES, type TemplateId } from '../../../src/domain/modules/templates.ts';
 import { PRIORITIES, type Priority } from '../../../src/shared/vocab.ts';
 import { baseAreas, baseHome, baseSearch } from '../../shared/base.ts';
-import { onboardingAct } from '../../shared/onboarding.ts';
-import { centerStatus, settings } from '../../shared/settings.ts';
+import { settings } from '../../shared/settings.ts';
 import { categoryScreenId } from '../../shared/settings-nav.ts';
 import { SESSION_WEAVER_ICON, SESSION_WEAVER_MARK_URI } from '../brand.ts';
+import { useCenterStatus } from '../center-state.ts';
 import { HomeEmptyPrompt, HomeQuickGuide, shouldShowSidebarRow, useGuideT } from '../guide.tsx';
-import { FinishSetupLine, onboardingQueryKey, SetupOffer, useOnboarding } from '../onboarding.tsx';
-import { SetupGate } from '../setup-gate.tsx';
-import { reopenSetup } from '../setup-ui.ts';
+import { FinishSetupLine, SetupGate, SetupOffer } from '../onboarding.tsx';
+import { setupCoordinator, useOnboarding, useSetupLauncher } from '../setup-coordinator.ts';
 import { useOpenSteward } from '../steward.tsx';
 
 import { projectRoute, recordRoute, SCREENS } from './address.ts';
@@ -82,13 +80,7 @@ function CardGrid<Item>({ items, columns, gap = 14, keyOf, render }: {
 export function HomeSidebarRow({ openScreen, currentScreen, theme, host }: PluginSidebarItemProps): ReactElement | null {
   const appHosts = useHosts();
   const prefs = useSettings(settings);
-  const readCenter = useRpc(centerStatus);
-  const center = useQuery({
-    queryKey: ['task-manager-center-status', host.id],
-    queryFn: () => readCenter({}),
-    staleTime: 10_000,
-    retry: false,
-  });
+  const center = useCenterStatus(host.id);
   const home = useBaseQuery(baseHome, { language: LANGUAGE });
   const visible = shouldShowSidebarRow({
     mode: center.data?.mode,
@@ -658,23 +650,17 @@ function HomeGuideDrawer({ onClose, onOpenSetup, onOpenSettings }: { onClose(): 
 export function Home({ params }: { params?: Record<string, string> } = {}): ReactElement {
   const { openSettings, openScreen, host, theme: { colors }, layout } = useBase();
   const onboarding = useOnboarding(host.id);
-  const actOnboarding = useRpc(onboardingAct);
-  const cache = useQueryClient();
+  const launcher = useSetupLauncher(host.id);
   const { refetch: refetchOnboarding } = onboarding;
 
   useEffect(() => {
     if (params?.setup) {
-      reopenSetup();
+      setupCoordinator.reopen();
       void refetchOnboarding();
     }
   }, [params?.setup, refetchOnboarding]);
 
-  const startSetup = () => {
-    reopenSetup();
-    void actOnboarding({ action: 'restart' })
-      .then(next => cache.setQueryData(onboardingQueryKey(host.id), next))
-      .catch(() => {});
-  };
+  const startSetup = () => launcher.restart();
 
   const [area, setArea] = useState(ALL_AREAS);
   const [template, setTemplate] = useState<TemplateId>();

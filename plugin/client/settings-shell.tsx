@@ -1,13 +1,15 @@
 import type { PluginTheme } from '@getpaseo/plugin';
 import { Icon } from '@getpaseo/plugin/client/ui';
-import type { ReactElement, ReactNode } from 'react';
+import { useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import {
-  readOpen, SETTINGS_CATEGORIES, writeOpen, type SettingsCategory,
+  readOpen, SETTINGS_CATEGORIES, subscribeView, viewSnapshot, writeOpen, type SettingsCategory,
 } from '../shared/settings-nav.ts';
 import { useSettingsLook } from './settings-look.tsx';
-import { useViewVersion } from './setup-ui.ts';
+
+export const useViewVersion = (): number =>
+  useSyncExternalStore(subscribeView, viewSnapshot, viewSnapshot);
 
 type Colors = PluginTheme['colors'];
 

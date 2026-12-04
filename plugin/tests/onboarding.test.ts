@@ -10,7 +10,10 @@ import {
   onboardingView, setupEntryState, setupOwner, setupPopup, setupSteps, shownStep,
 } from '../shared/onboarding.ts';
 import {
-  categoryScreenId, clearSetupClosed, isSetupClosed, markSetupClosed, readCategory, readOpen,
+  clearSetupClosed, isSetupClosed, markSetupClosed,
+} from '../client/setup-coordinator.ts';
+import {
+  categoryScreenId, readCategory, readOpen,
   resolveSettingsCategory, SETTINGS_CATEGORIES, writeCategory, writeOpen, type KeyValue,
 } from '../shared/settings-nav.ts';
 

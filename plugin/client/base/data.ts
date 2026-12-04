@@ -5,6 +5,7 @@ import { createContext, createElement, useContext, useEffect, useState, type Rea
 import type { z } from 'zod';
 
 import { baseChanges, baseOperate } from '../../shared/base.ts';
+import { BASE_QUERY_PREFIX } from '../center-state.ts';
 
 /** What a base screen is given by the host, and how it leaves for another screen. */
 export type Surface = PluginHostProps & Pick<PluginClientContext, 'openScreen' | 'openSettings'> & Pick<PluginSurfaceProps, 'navigation'>;
@@ -12,7 +13,7 @@ type Change = SubscriptionEvent<typeof baseChanges>;
 type RpcCall<I extends z.ZodType, O extends z.ZodType> = ReturnType<typeof useRpc<I, O>>;
 type Applied = Extract<RpcOutput<typeof baseOperate>, { status: 'applied' }>;
 
-const BASE_KEY = 'task-base';
+const BASE_KEY = BASE_QUERY_PREFIX;
 // Health, greying and the briefing's waiting times change as time passes, with no event to announce it.
 const CLOCK_MS = 60_000;
 const CLOCKED_READS = ['home', 'briefing', 'project'];

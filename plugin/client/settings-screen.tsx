@@ -1,7 +1,7 @@
 import type { PluginTheme } from '@getpaseo/plugin';
 import { useRpc, useSettings, type PluginSurfaceProps } from '@getpaseo/plugin/client';
 import { Icon, Markdown, SettingsRow as HostRow } from '@getpaseo/plugin/client/ui';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { memo, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 
@@ -9,18 +9,18 @@ import manifest from '../paseo-plugin.json' with { type: 'json' };
 import pkg from '../package.json' with { type: 'json' };
 import overview from '../OVERVIEW.md';
 import { baseAreas, baseMapQueue, boardOverview } from '../shared/base.ts';
-import { modelSettings } from '../shared/models.ts';
-import { onboardingAct, setupEntryState } from '../shared/onboarding.ts';
-import { catalogOverview, centerStatus, settings } from '../shared/settings.ts';
+import { setupEntryState } from '../shared/onboarding.ts';
+import { catalogOverview, settings } from '../shared/settings.ts';
 import {
   categoryTitle, hasSavedCategory, readCategory, resolveSettingsCategory, SETTINGS_CATEGORIES, writeCategory,
   type SettingsCategory,
 } from '../shared/settings-nav.ts';
 import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
 import { useCatalogDetails } from './catalog-details.ts';
+import { queryKeys, useCenterStatus, useModelProviders } from './center-state.ts';
 import { useGuideT, type CenterUiMode } from './guide.tsx';
 import { ModelSettings } from './models.tsx';
-import { onboardingQueryKey, useOnboarding } from './onboarding.tsx';
+import { SetupGate } from './onboarding.tsx';
 import { ReleaseNotes } from './release-notes.tsx';
 import {
   ClientConnectionSettings, DatabaseSettings, HostPairingSettings, HostSettings, StoragePreferences, SwitchToHostCard,
@@ -29,9 +29,8 @@ import {
   SettingsAction, SettingsBadge, SettingsLook, SettingsRow, SettingsSection, settingsLook, useSettingsLook,
   type SettingsTone,
 } from './settings-look.tsx';
-import { BackHeader, CategoryList, CategoryTabs, Disclosure } from './settings-shell.tsx';
-import { SetupGate } from './setup-gate.tsx';
-import { openSetupOnSurface, useViewVersion } from './setup-ui.ts';
+import { BackHeader, CategoryList, CategoryTabs, Disclosure, useViewVersion } from './settings-shell.tsx';
+import { useOnboarding, useSetupLauncher } from './setup-coordinator.ts';
 import { SourceSettings } from './source-settings.tsx';
 
 declare const TASK_MANAGER_REVISION: string | null;
@@ -176,20 +175,8 @@ function SetupSection({
 }): ReactElement {
   const t = useGuideT();
   const onboarding = useOnboarding(hostId);
-  const act = useRpc(onboardingAct);
-  const cache = useQueryClient();
+  const launcher = useSetupLauncher(hostId);
   const entry = setupEntryState(onboarding.data, actualMode);
-
-  const launch = useMutation({
-    mutationFn: async () => {
-      if (entry.resume) return onboarding.data ?? act({ action: 'start' });
-      return act({ action: 'restart' });
-    },
-    onSuccess: next => {
-      openSetupOnSurface('settings');
-      if (next) cache.setQueryData(onboardingQueryKey(hostId), next);
-    },
-  });
 
   const label = entry.kind === 'in_progress'
     ? t('settingsSetupContinueTitle')
@@ -216,8 +203,8 @@ function SetupSection({
       label={label}
       hint={hint}
       actionLabel={entry.resume ? t('settingsSetupActionContinue') : t('settingsSetupActionOpen')}
-      disabled={launch.isPending}
-      onPress={() => launch.mutate()}
+      disabled={launcher.isPending}
+      onPress={() => launcher.openFromSettings(onboarding.data, actualMode)}
     />
   </SettingsSection>;
 }
@@ -235,7 +222,7 @@ const SettingsFooter = memo(function SettingsFooter({
   const { source, attached } = useCatalogDetails(embedded);
   const readCatalog = useRpc(catalogOverview);
   const catalog = useQuery({
-    queryKey: ['task-manager-catalog-overview', host.id],
+    queryKey: queryKeys.catalogOverview(host.id),
     queryFn: () => readCatalog({}),
     enabled: embedded,
     staleTime: Infinity,
@@ -343,52 +330,43 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
     if (props.openSettings) props.openSettings(next);
   };
 
-  // Share query keys with child panels so header/lead summaries add zero duplicate requests.
+  // Share canonical query keys with child panels and BaseSurface so header/lead summaries add zero duplicate requests.
   const prefs = useSettings(settings);
-  const readCenter = useRpc(centerStatus);
   const readOverview = useRpc(boardOverview);
   const readQueue = useRpc(baseMapQueue);
   const readAreas = useRpc(baseAreas);
-  const readModels = useRpc(modelSettings);
 
-  const centerQuery = useQuery({
-    queryKey: ['task-manager-center-status', props.host.id],
-    queryFn: () => readCenter({}),
-    staleTime: 10_000,
-    retry: false,
-  });
+  const centerQuery = useCenterStatus(props.host.id);
   const isRemoteMode = centerQuery.data?.mode === 'remote';
   const actualMode: CenterUiMode = isRemoteMode ? 'client' : 'host';
   const viewMode: CenterUiMode = selectedMode ?? actualMode;
   const remoteUrl = centerQuery.data?.remoteUrl ?? '';
 
   const overviewQuery = useQuery({
-    queryKey: ['task-base', props.host.id, 'overview', {}],
+    queryKey: queryKeys.base(props.host.id, 'overview', {}),
     queryFn: () => readOverview({}),
     enabled: category === 'general' || category === 'sources',
     staleTime: 10_000,
     retry: false,
   });
   const queueQuery = useQuery({
-    queryKey: ['task-manager-map-queue', props.host.id],
+    queryKey: queryKeys.base(props.host.id, 'map-queue', {}),
     queryFn: () => readQueue({}),
     enabled: category === 'projects' || !nativeCategory,
     staleTime: 10_000,
     retry: false,
   });
   const areasQuery = useQuery({
-    queryKey: ['task-manager-areas', props.host.id],
+    queryKey: queryKeys.base(props.host.id, 'areas', {}),
     queryFn: () => readAreas({}),
     enabled: category === 'projects',
     staleTime: Infinity,
     retry: false,
   });
-  const modelsQuery = useQuery({
-    queryKey: ['task-manager-models-ready', props.host.id],
-    queryFn: () => readModels({}),
+  const { state: modelsData } = useModelProviders({
+    hostId: props.host.id,
     enabled: !isRemoteMode && centerQuery.data?.running === true && (category === 'models' || category === 'general'),
-    staleTime: 15_000,
-    retry: false,
+    loadCatalog: false,
   });
 
   const machines = overviewQuery.data && 'value' in overviewQuery.data ? overviewQuery.data.value.machines : undefined;
@@ -403,7 +381,7 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
     stoppedMaps: queueValue?.stopped,
   });
 
-  const readyModelNames = (modelsQuery.data?.providers ?? [])
+  const readyModelNames = (modelsData?.providers ?? [])
     .filter(p => p.enabled && p.ready)
     .map(p => p.provider);
 
@@ -421,7 +399,7 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
       ? 'Runs on Host Mode primary center'
       : readyModelNames.length > 0
         ? `Ready: ${readyModelNames.join(', ')}`
-        : modelsQuery.data ? 'No provider enabled yet' : null,
+        : modelsData ? 'No provider enabled yet' : null,
     system: isRemoteMode
       ? (centerQuery.data?.remoteConnected ? `Client Mode connected to ${remoteUrl}` : 'Client Mode offline')
       : centerQuery.data?.running ? 'Local center online · pairing & storage' : null,
@@ -441,10 +419,10 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
         onSelectMode={setSelectedMode}
       />
       {viewMode === 'client' && (
-        <ClientConnectionSettings onConnected={() => setSelectedMode(undefined)} />
+        <ClientConnectionSettings hostId={props.host.id} onConnected={() => setSelectedMode(undefined)} />
       )}
       {actualMode === 'client' && viewMode === 'host' && (
-        <SwitchToHostCard remoteUrl={remoteUrl} onSwitched={() => setSelectedMode(undefined)} />
+        <SwitchToHostCard hostId={props.host.id} remoteUrl={remoteUrl} onSwitched={() => setSelectedMode(undefined)} />
       )}
       <ReleaseNotes colors={colors} collapsible />
       <SettingsFooter colors={colors} host={props.host} embedded={embedded} />
@@ -478,18 +456,18 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
         onOpenGeneral={() => navigateCategory('general')}
       />
     ) : (
-      <ModelSettings wide={false} />
+      <ModelSettings hostId={props.host.id} wide={false} />
     )
   ) : (
     isRemoteMode ? (
       <>
-        <ClientConnectionSettings onConnected={() => setSelectedMode(undefined)} />
-        <DatabaseSettings />
+        <ClientConnectionSettings hostId={props.host.id} onConnected={() => setSelectedMode(undefined)} />
+        <DatabaseSettings hostId={props.host.id} />
       </>
     ) : (
       <>
-        <HostPairingSettings />
-        <DatabaseSettings />
+        <HostPairingSettings hostId={props.host.id} />
+        <DatabaseSettings hostId={props.host.id} />
         <StoragePreferences />
       </>
     )

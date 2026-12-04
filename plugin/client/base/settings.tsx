@@ -1,12 +1,13 @@
 import type { RpcOutput } from '@getpaseo/plugin';
-import { useRpc, useSubscription } from '@getpaseo/plugin/client';
+import { useRpc } from '@getpaseo/plugin/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactElement } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { Text, TextInput, View } from 'react-native';
 
 import { localTime } from '../../../src/shared/board-time.ts';
-import { baseAreas, baseAreasWrite, baseChanges, baseMapQueue, boardSessionMaps } from '../../shared/base.ts';
-import { SettingsAction, SettingsBadge, SettingsButton, SettingsField, SettingsRow, SettingsSection, type SettingsTone, useSettingsLook } from '../settings-look.tsx';
+import { baseAreas, baseAreasWrite, baseMapQueue, boardSessionMaps } from '../../shared/base.ts';
+import { queryKeys } from '../center-state.ts';
+import { SettingsAction, SettingsBadge, SettingsButton, SettingsField, SettingsRow, SettingsSection, SettingsSegments, type SettingsTone, useSettingsLook } from '../settings-look.tsx';
 
 // The base's part of the settings screen: Areas and Context Weaving & Session Maps controls.
 // Drawn in the settings screen's own look, beside its other sections.
@@ -17,7 +18,7 @@ export function AreaSettings({ hostId }: { hostId: string }): ReactElement {
   const read = useRpc(baseAreas);
   const write = useRpc(baseAreasWrite);
   const cache = useQueryClient();
-  const key = ['task-manager-areas', hostId];
+  const key = queryKeys.base(hostId, 'areas', {});
   const areas = useQuery({ queryKey: key, queryFn: () => read({}), staleTime: Infinity, retry: false });
   const [renaming, setRenaming] = useState<{ from: string; to: string }>();
   const [error, setError] = useState('');
@@ -332,7 +333,7 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
   const readQueue = useRpc(baseMapQueue);
   const sessionMaps = useRpc(boardSessionMaps);
   const cache = useQueryClient();
-  const key = ['task-manager-map-queue', hostId];
+  const key = queryKeys.base(hostId, 'map-queue', {});
   const queue = useQuery({
     queryKey: key,
     queryFn: () => readQueue({}),
@@ -343,10 +344,6 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
       if (!data || !('value' in data)) return false;
       return summarizeMapQueue(data.value).shouldPoll ? MAP_QUEUE_POLL_MS : false;
     },
-  });
-  // As on the base's screens: the queue moves whenever a session does, the map writer's own work included.
-  useSubscription(baseChanges, {}, (change) => {
-    if (change === 'ready' || change.sessions.length > 0) void queue.refetch();
   });
   const [done, setDone] = useState('');
   const syncCounts = ({ due, stopped, unmapped, weavingMode, mapLanguage }: { due: number; stopped: number; unmapped: number; weavingMode?: WeavingMode; mapLanguage?: MapLanguage }) => {
@@ -481,95 +478,25 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
     )}
 
     {counts?.progress && (
-      <SettingsRow label="Weaving mode" hint={activeModeMeta.hint}>
-        <View
-          accessibilityRole="radiogroup"
-          accessibilityLabel="Weaving mode"
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 2,
-            padding: 3,
-            borderRadius: 8,
-            backgroundColor: colors.surface2,
-          }}
-        >
-          {WEAVING_MODE_OPTIONS.map(option => {
-            const selected = activeMode === option.id;
-            return <Pressable
-              key={option.id}
-              accessibilityRole="radio"
-              accessibilityLabel={option.label}
-              accessibilityState={{ checked: selected, disabled: busy }}
-              disabled={busy}
-              onPress={() => { if (!selected) setMode.mutate(option.id); }}
-              style={({ pressed }) => ({
-                paddingHorizontal: 10,
-                paddingVertical: 5,
-                borderRadius: 6,
-                borderWidth: 1,
-                borderColor: selected ? colors.border : 'transparent',
-                backgroundColor: selected ? colors.surface0 : 'transparent',
-                opacity: busy ? 0.5 : pressed ? 0.78 : 1,
-              })}
-            >
-              <Text style={{
-                ...font(-1),
-                fontWeight: selected ? '600' : '400',
-                color: selected ? colors.foreground : colors.foregroundMuted,
-              }}>
-                {option.label}
-              </Text>
-            </Pressable>;
-          })}
-        </View>
-      </SettingsRow>
+      <SettingsSegments
+        label="Weaving mode"
+        hint={activeModeMeta.hint}
+        options={WEAVING_MODE_OPTIONS}
+        value={activeMode}
+        disabled={busy}
+        onChange={(mode) => setMode.mutate(mode)}
+      />
     )}
 
     {counts?.progress && (
-      <SettingsRow label="Map language" hint={activeLanguageMeta.hint}>
-        <View
-          accessibilityRole="radiogroup"
-          accessibilityLabel="Map language"
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            gap: 2,
-            padding: 3,
-            borderRadius: 8,
-            backgroundColor: colors.surface2,
-          }}
-        >
-          {MAP_LANGUAGE_OPTIONS.map(option => {
-            const selected = activeLanguage === option.id;
-            return <Pressable
-              key={option.id}
-              accessibilityRole="radio"
-              accessibilityLabel={option.label}
-              accessibilityState={{ checked: selected, disabled: busy }}
-              disabled={busy}
-              onPress={() => { if (!selected) setLanguage.mutate(option.id); }}
-              style={({ pressed }) => ({
-                paddingHorizontal: 10,
-                paddingVertical: 5,
-                borderRadius: 6,
-                borderWidth: 1,
-                borderColor: selected ? colors.border : 'transparent',
-                backgroundColor: selected ? colors.surface0 : 'transparent',
-                opacity: busy ? 0.5 : pressed ? 0.78 : 1,
-              })}
-            >
-              <Text style={{
-                ...font(-1),
-                fontWeight: selected ? '600' : '400',
-                color: selected ? colors.foreground : colors.foregroundMuted,
-              }}>
-                {option.label}
-              </Text>
-            </Pressable>;
-          })}
-        </View>
-      </SettingsRow>
+      <SettingsSegments
+        label="Map language"
+        hint={activeLanguageMeta.hint}
+        options={MAP_LANGUAGE_OPTIONS}
+        value={activeLanguage}
+        disabled={busy}
+        onChange={(language) => setLanguage.mutate(language)}
+      />
     )}
 
     {summary?.isCoolingDown && (

@@ -148,3 +148,64 @@ export function SettingsField({ label, hint, savedHint, saved, secret, placehold
     </View>
   </SettingsRow>;
 }
+
+/** Segmented single-choice radio control inside a `SettingsRow` (e.g. Weaving mode, Map language). */
+export function SettingsSegments<T extends string>({
+  label,
+  hint,
+  error,
+  options,
+  value,
+  disabled = false,
+  onChange,
+}: Row & {
+  options: ReadonlyArray<{ id: T; label: string }>;
+  value: T;
+  disabled?: boolean;
+  onChange(value: T): void;
+}) {
+  const { colors, font } = useSettingsLook();
+  return <SettingsRow label={label} hint={hint} error={error}>
+    <View
+      accessibilityRole="radiogroup"
+      accessibilityLabel={label}
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 2,
+        padding: 3,
+        borderRadius: 8,
+        backgroundColor: colors.surface2,
+      }}
+    >
+      {options.map(option => {
+        const selected = value === option.id;
+        return <Pressable
+          key={option.id}
+          accessibilityRole="radio"
+          accessibilityLabel={option.label}
+          accessibilityState={{ checked: selected, disabled }}
+          disabled={disabled}
+          onPress={() => { if (!selected) onChange(option.id); }}
+          style={({ pressed }) => ({
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 6,
+            borderWidth: 1,
+            borderColor: selected ? colors.border : 'transparent',
+            backgroundColor: selected ? colors.surface0 : 'transparent',
+            opacity: disabled ? 0.5 : pressed ? 0.78 : 1,
+          })}
+        >
+          <Text style={{
+            ...font(-1),
+            fontWeight: selected ? '600' : '400',
+            color: selected ? colors.foreground : colors.foregroundMuted,
+          }}>
+            {option.label}
+          </Text>
+        </Pressable>;
+      })}
+    </View>
+  </SettingsRow>;
+}

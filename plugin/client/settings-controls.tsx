@@ -1,15 +1,20 @@
 import { Text, View } from 'react-native';
-import { useEffect, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import type { PluginTheme, RpcOutput } from '@getpaseo/plugin';
 import { useHosts, usePaseo, useSettings, useRpc, type PluginSurfaceProps } from '@getpaseo/plugin/client';
 import { SettingsAction, SettingsBadge, SettingsButton, SettingsInput, SettingsRow, SettingsSection, SettingsSwitch, useSettingsLook } from './settings-look.tsx';
-import type { HostDirectory } from '@getpaseo/client';
 
 import { localTime } from '../../src/shared/board-time.ts';
-import { centerStatus, importProgress, remoteCenterConfig, settings } from '../shared/settings.ts';
+import { importProgress, settings } from '../shared/settings.ts';
+import {
+  buildRemoteDraftPayload, canSubmitRemoteDraft, isLoopbackListen,
+  useCenterStatus, useHostDirectory, useRemoteConnection,
+} from './center-state.ts';
 import { registerHost } from './register-host.ts';
 import { StorageSettings } from './storage.tsx';
+
+const HISTORY_POLL_MS = 2_000;
+const DATABASE_STATUS_POLL_MS = 3_000;
 
 const description = [
   'By default, closed and archived sessions contribute metadata such as their name, status and working directory.',
@@ -31,7 +36,7 @@ function HistoryProgress({ selected, theme }: { selected: string[]; theme: Plugi
         const state = await getProgress({});
         if (active) { setResult(state); setError(false); }
       } catch { if (active) setError(true); }
-      finally { if (active) timer = setTimeout(poll, 2000); }
+      finally { if (active) timer = setTimeout(poll, HISTORY_POLL_MS); }
     }
     void poll();
     return () => { active = false; clearTimeout(timer); };
@@ -52,22 +57,6 @@ function HistoryProgress({ selected, theme }: { selected: string[]; theme: Plugi
   </SettingsRow>;
 }
 
-function isLoopbackListen(listen: string | null | undefined): boolean {
-  if (!listen) return false;
-  return listen === '127.0.0.1' || listen === '::1' || listen === 'localhost';
-}
-
-function useInvalidateCenterQueries() {
-  const queryClient = useQueryClient();
-  return () => {
-    void queryClient.invalidateQueries({ queryKey: ['task-manager-center-status'] });
-    void queryClient.invalidateQueries({ queryKey: ['task-base'] });
-    void queryClient.invalidateQueries({ queryKey: ['task-manager-areas'] });
-    void queryClient.invalidateQueries({ queryKey: ['task-manager-map-queue'] });
-    void queryClient.invalidateQueries({ queryKey: ['task-manager-models-ready'] });
-  };
-}
-
 async function copyToClipboard(text: string): Promise<boolean> {
   try {
     const clip = (globalThis as { navigator?: { clipboard?: { writeText?(value: string): Promise<void> } } }).navigator?.clipboard;
@@ -80,44 +69,19 @@ async function copyToClipboard(text: string): Promise<boolean> {
 }
 
 /** Host Mode → System: share this primary center with Client Mode hosts via one sw-pair:// code. */
-export function HostPairingSettings() {
+export function HostPairingSettings({ hostId }: { hostId?: string } = {}) {
   const { colors, font } = useSettingsLook();
-  const remoteRpc = useRpc(remoteCenterConfig);
-  const invalidateAll = useInvalidateCenterQueries();
-  const [state, setState] = useState<RpcOutput<typeof remoteCenterConfig>>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const remote = useRemoteConnection({ hostId });
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
   const [revealedPairing, setRevealedPairing] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    void remoteRpc({ action: 'get' }).then(value => {
-      if (active) setState(value);
-    }).catch(() => {
-      if (active) setError('Could not load pairing settings.');
-    });
-    return () => { active = false; };
-  }, [remoteRpc]);
-
   async function toggleNetwork(allowNetwork: boolean) {
-    setBusy(true);
-    setError('');
-    setNotice('');
     setRevealedPairing(null);
-    try {
-      const next = await remoteRpc({ action: 'set_network', allowNetwork });
-      setState(next);
-      setNotice(allowNetwork
-        ? `Host center is now reachable on 0.0.0.0:${next.localPort ?? 7718}.`
-        : `Host center is now restricted to 127.0.0.1:${next.localPort ?? 7718}.`);
-      invalidateAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update network listening.');
-    } finally {
-      setBusy(false);
-    }
+    const next = await remote.setNetwork(allowNetwork);
+    if (!next) return;
+    remote.setNotice(allowNetwork
+      ? `Host center is now reachable on 0.0.0.0:${next.localPort ?? 7718}.`
+      : `Host center is now restricted to 127.0.0.1:${next.localPort ?? 7718}.`);
   }
 
   async function toggleRevealPairing() {
@@ -125,21 +89,12 @@ export function HostPairingSettings() {
       setRevealedPairing(null);
       return;
     }
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const next = await remoteRpc({ action: 'reveal_pairing' });
-      setState(next);
-      setRevealedPairing(next.pairingCode ?? null);
-      if (next.pairingCode) {
-        const copied = await copyToClipboard(next.pairingCode);
-        setNotice(copied ? 'Pairing code copied to clipboard.' : 'Pairing code revealed below — select and copy it.');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not build pairing code.');
-    } finally {
-      setBusy(false);
+    const next = await remote.revealPairing();
+    if (!next) return;
+    setRevealedPairing(next.pairingCode ?? null);
+    if (next.pairingCode) {
+      const copied = await copyToClipboard(next.pairingCode);
+      remote.setNotice(copied ? 'Pairing code copied to clipboard.' : 'Pairing code revealed below — select and copy it.');
     }
   }
 
@@ -148,19 +103,12 @@ export function HostPairingSettings() {
       setRevealedToken(null);
       return;
     }
-    setBusy(true);
-    setError('');
-    try {
-      const next = await remoteRpc({ action: 'reveal_local_token' });
-      setState(next);
-      setRevealedToken(next.localToken ?? null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load bearer token.');
-    } finally {
-      setBusy(false);
-    }
+    const next = await remote.revealLocalToken();
+    if (next) setRevealedToken(next.localToken ?? null);
   }
 
+  const { state, busy, notice } = remote;
+  const error = remote.error || remote.loadError;
   const networkEnabled = Boolean(state?.localListen && !isLoopbackListen(state.localListen));
   const badge = !state
     ? <SettingsBadge dot tone="muted" label="Checking" />
@@ -215,14 +163,9 @@ export function HostPairingSettings() {
 }
 
 /** Client Mode → Connection: pair with a Host Mode primary center and configure companion display. */
-export function ClientConnectionSettings({ onConnected }: { onConnected?: () => void }) {
-  const remoteRpc = useRpc(remoteCenterConfig);
+export function ClientConnectionSettings({ hostId, onConnected }: { hostId?: string; onConnected?: () => void }) {
+  const remote = useRemoteConnection({ hostId, onConnected });
   const prefs = useSettings(settings);
-  const invalidateAll = useInvalidateCenterQueries();
-  const [state, setState] = useState<RpcOutput<typeof remoteCenterConfig>>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [editing, setEditing] = useState(false);
   const [manualFields, setManualFields] = useState(false);
   const [formRevision, bumpForm] = useState(0);
@@ -230,69 +173,36 @@ export function ClientConnectionSettings({ onConnected }: { onConnected?: () => 
   const [draftUrl, setDraftUrl] = useState('');
   const [draftToken, setDraftToken] = useState('');
 
+  const { state, busy, notice } = remote;
+  const error = remote.error || remote.loadError;
+  const seededUrl = useRef(false);
+
   useEffect(() => {
-    let active = true;
-    void remoteRpc({ action: 'get' }).then(value => {
-      if (!active) return;
-      setState(value);
-      setDraftUrl(value.remoteUrl);
-    }).catch(() => {
-      if (active) setError('Could not load client connection settings.');
-    });
-    return () => { active = false; };
-  }, [remoteRpc]);
+    if (state && !seededUrl.current) {
+      seededUrl.current = true;
+      setDraftUrl(state.remoteUrl);
+    }
+  }, [state]);
 
   const isConnectedClient = state?.mode === 'remote';
   const showForm = !isConnectedClient || editing;
-
-  function draftPayload() {
-    if (!manualFields && draftPairing.trim()) {
-      return { pairingCode: draftPairing.trim() };
-    }
-    return { url: draftUrl, token: draftToken || undefined };
-  }
-
-  const canSubmitDraft = manualFields
-    ? Boolean(draftUrl.trim() && (isConnectedClient || draftToken.trim()))
-    : Boolean(draftPairing.trim());
+  const draft = { manual: manualFields, pairingCode: draftPairing, url: draftUrl, token: draftToken };
+  const canSubmitDraft = canSubmitRemoteDraft({ ...draft, isConnectedClient });
 
   async function testConnection(useDraft: boolean) {
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const next = await remoteRpc({ action: 'test', ...(useDraft ? draftPayload() : {}) });
-      setState(next);
-      if (next.remoteConnected) {
-        setNotice(`Verified Host Mode center (${next.remoteServerId ?? 'online'}).`);
-      } else {
-        setError(next.remoteError || 'Could not reach Host Mode center.');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Connection test failed.');
-    } finally {
-      setBusy(false);
+    const next = await remote.test(useDraft ? buildRemoteDraftPayload(draft) : undefined);
+    if (next?.remoteConnected) {
+      remote.setNotice(`Verified Host Mode center (${next.remoteServerId ?? 'online'}).`);
     }
   }
 
   async function connectClient() {
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const next = await remoteRpc({ action: 'save', ...draftPayload() });
-      setState(next);
-      setEditing(false);
-      setDraftPairing('');
-      setDraftToken('');
-      setNotice(`Connected to ${next.remoteUrl} in Client Mode. Local database stopped; this host’s sessions will sync automatically.`);
-      invalidateAll();
-      onConnected?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not connect to Host Mode center.');
-    } finally {
-      setBusy(false);
-    }
+    const next = await remote.connect(buildRemoteDraftPayload(draft));
+    if (!next) return;
+    setEditing(false);
+    setDraftPairing('');
+    setDraftToken('');
+    remote.setNotice(`Connected to ${next.remoteUrl} in Client Mode. Local database stopped; this host’s sessions will sync automatically.`);
   }
 
   const collectionHint = state?.remoteCollectionMode === 'push'
@@ -322,7 +232,7 @@ export function ClientConnectionSettings({ onConnected }: { onConnected?: () => 
       label={manualFields ? 'Have a one-click pairing code?' : 'Prefer typing URL and token separately?'}
       actionLabel={manualFields ? 'Use pairing code' : 'Manual URL & token'}
       disabled={busy}
-      onPress={() => { setManualFields(m => !m); setError(''); }}
+      onPress={() => { setManualFields(m => !m); remote.setError(''); }}
     />
     <SettingsRow
       label={isConnectedClient ? 'Update Host Mode connection' : 'Activate Client Mode'}
@@ -363,8 +273,7 @@ export function ClientConnectionSettings({ onConnected }: { onConnected?: () => 
           <SettingsAction label="Connection details" hint="Switch to a different Host Mode center or update the token."
             actionLabel={editing ? 'Close' : 'Edit'} disabled={busy}
             onPress={() => {
-              setError('');
-              setNotice('');
+              remote.clearMessages();
               if (!editing) {
                 setDraftPairing('');
                 setDraftUrl(state.remoteUrl);
@@ -398,25 +307,8 @@ export function ClientConnectionSettings({ onConnected }: { onConnected?: () => 
 }
 
 /** Confirmation card shown when a Client Mode host selects Host Mode in the top switcher. */
-export function SwitchToHostCard({ remoteUrl, onSwitched }: { remoteUrl: string; onSwitched(): void }) {
-  const remoteRpc = useRpc(remoteCenterConfig);
-  const invalidateAll = useInvalidateCenterQueries();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  async function confirmSwitch() {
-    setBusy(true);
-    setError('');
-    try {
-      await remoteRpc({ action: 'clear' });
-      invalidateAll();
-      onSwitched();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not switch to Host Mode.');
-    } finally {
-      setBusy(false);
-    }
-  }
+export function SwitchToHostCard({ hostId, remoteUrl, onSwitched }: { hostId?: string; remoteUrl: string; onSwitched(): void }) {
+  const remote = useRemoteConnection({ hostId, onSwitchedToHost: onSwitched });
 
   return <SettingsSection
     title="Switch this host to Host Mode"
@@ -427,37 +319,34 @@ export function SwitchToHostCard({ remoteUrl, onSwitched }: { remoteUrl: string;
       hint={remoteUrl
         ? `This host currently forwards to ${remoteUrl}. Switching to Host Mode stops remote forwarding and starts a local center here.`
         : 'Switching to Host Mode stops remote forwarding and starts a local center here.'}
-      error={error || undefined}
+      error={remote.error || undefined}
     />
     <SettingsRow label="Start local Host Mode center on this machine">
       <SettingsButton
-        label={busy ? 'Switching…' : 'Switch to Host Mode'}
+        label={remote.busy ? 'Switching…' : 'Switch to Host Mode'}
         variant="accent"
-        disabled={busy}
-        onPress={() => void confirmSwitch()}
+        disabled={remote.busy}
+        onPress={() => void remote.switchToHost()}
       />
     </SettingsRow>
   </SettingsSection>;
 }
 
-export function DatabaseSettings() {
-  const status = useRpc(centerStatus);
-  const [state, setState] = useState<RpcOutput<typeof centerStatus>>();
+export function DatabaseSettings({ hostId }: { hostId?: string } = {}) {
+  const center = useCenterStatus(hostId, { pollMs: DATABASE_STATUS_POLL_MS, staleTime: 0 });
   const [confirming, confirm] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    let active = true;
-    const poll = () => status({}).then(value => { if (active) setState(value); })
-      .catch(() => { if (active) setError('Could not load center status'); });
-    void poll();
-    const timer = setInterval(poll, 3000);
-    return () => { active = false; clearInterval(timer); };
-  }, [status]);
-  async function recover(action: 'retry' | 'fresh') {
+  const state = center.data;
+  const error = center.recover.isError
+    ? 'Operation failed. Try again.'
+    : center.isError
+      ? 'Could not load center status'
+      : '';
+
+  function recover(action: 'retry' | 'fresh') {
     confirm(false);
-    try { setState(await status({ action })); setError(''); }
-    catch { setError('Operation failed. Try again.'); }
+    center.recover.mutate(action);
   }
+
   if (state?.mode === 'remote') {
     const badge = state.remoteConnected
       ? <SettingsBadge dot tone="success" label="Remote" />
@@ -468,7 +357,7 @@ export function DatabaseSettings() {
         hint={state.remoteUrl ? `No local SQLite database runs on this host. Reads and writes forward to ${state.remoteUrl}.` : 'No local SQLite database runs on this host.'}
         error={error || state.reason || undefined}
       />
-      {!state.remoteConnected && <SettingsAction label="Check primary center connection" actionLabel="Retry" onPress={() => void recover('retry')} />}
+      {!state.remoteConnected && <SettingsAction label="Check primary center connection" actionLabel="Retry" disabled={center.recover.isPending} onPress={() => recover('retry')} />}
     </SettingsSection>;
   }
   const badge = state?.running
@@ -477,9 +366,9 @@ export function DatabaseSettings() {
       : <SettingsBadge dot tone="muted" label="Checking" />;
   return <SettingsSection title="Database" trailing={badge}>
     <SettingsRow label={state?.running ? 'Center online' : state?.reason || 'Checking center status…'} hint={state?.configPath} error={error || undefined} />
-    {state?.reason && <SettingsAction label="Check database and configuration" actionLabel="Retry with recovered files" onPress={() => void recover('retry')} />}
+    {state?.reason && <SettingsAction label="Check database and configuration" actionLabel="Retry with recovered files" disabled={center.recover.isPending} onPress={() => recover('retry')} />}
     {state?.canStartFresh && <SettingsAction label={confirming ? 'Create a database and replace the saved identity' : 'Original database missing'}
-      actionLabel={confirming ? 'Confirm new database' : 'Start fresh'} onPress={() => confirming ? void recover('fresh') : confirm(true)} />}
+      actionLabel={confirming ? 'Confirm new database' : 'Start fresh'} disabled={center.recover.isPending} onPress={() => confirming ? recover('fresh') : confirm(true)} />}
   </SettingsSection>;
 }
 
@@ -490,33 +379,19 @@ export function HostSettings({ theme }: PluginSurfaceProps) {
   const prefs = useSettings(settings);
   const expanded = showHosts ?? (prefs.status === 'ready' && prefs.values.selectedHosts.length === 0);
   const appHosts = useHosts();
-  const progress = useRpc(importProgress);
-  const [sync, setSync] = useState<RpcOutput<typeof importProgress>['lastSync']>();
+  const {
+    directory: hosts, known, selectableIds: ids, lastSync: sync, failed: directoryFailed, reload,
+  } = useHostDirectory({ enabled: expanded, includeSync: true });
   const [form, setForm] = useState<{ label: string; connection: string }>();
   const [formRevision, resetForm] = useState(0);
   const [adding, setAdding] = useState(false);
-  const [hosts, setHosts] = useState<HostDirectory>();
-  const [directoryFailed, setDirectoryFailed] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => {
-    if (!expanded) return;
-    let active = true;
-    const load = () => {
-      void api.hosts.list().then(h => { if (active) { setHosts(h); setDirectoryFailed(false); } })
-        .catch(() => { if (active) setDirectoryFailed(true); });
-      void progress({}).then(status => { if (active) setSync(status.lastSync); }).catch(() => {});
-    };
-    void load();
-    const timer = setInterval(load, 10_000);
-    return () => { active = false; clearInterval(timer); };
-  }, [api, progress, expanded]);
   if (prefs.status !== 'ready') return <SettingsSection title="Collection hosts"><SettingsRow label={prefs.status === 'loading' ? 'Loading settings…' : 'Could not load settings'} /></SettingsSection>;
   const { selectedHosts, readClosed } = prefs.values;
-  const setHostsSelected = (ids: string[]) => {
+  const setHostsSelected = (nextIds: string[]) => {
     expand(true);
-    void prefs.save({ ...prefs.values, selectedHosts: [...new Set(ids)] }, prefs.revision);
+    void prefs.save({ ...prefs.values, selectedHosts: [...new Set(nextIds)] }, prefs.revision);
   };
-  const known = hosts ? [hosts.self, ...hosts.hosts] : [];
   function openForm(label: string) {
     setError('');
     resetForm(value => value + 1);
@@ -530,10 +405,9 @@ export function HostSettings({ theme }: PluginSurfaceProps) {
     if (code) { setError(code); return; }
     setForm(undefined);
     setError('');
-    try { setHosts(await api.hosts.list()); } catch { setError('Could not load hosts'); }
+    if (!(await reload())) setError('Could not load hosts');
   }
   const lastSync = new Map((sync ?? []).flatMap(s => s.at ? [[s.serverId, localTime(s.at)] as const] : []));
-  const ids = known.flatMap(h => h.serverId ? [h.serverId] : []);
   const badge = selectedHosts.length > 0
     ? <SettingsBadge dot tone="accent" label={`${selectedHosts.length} active`} />
     : <SettingsBadge dot tone="warning" label="None selected" />;
