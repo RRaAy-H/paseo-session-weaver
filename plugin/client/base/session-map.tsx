@@ -279,6 +279,7 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
       totalChapters={chapterGroups.length}
       selectedTopic={selectedTopic}
       onSelectTopic={setSelectedTopic}
+      legendItems={allShown}
       reweave={reweaveCtrl}
       pinned={inAgentPanel}
     />
@@ -290,7 +291,7 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
         <Screen bar={<StandaloneHeader map={map} onOpen={onOpen} />}>
           <Loaded query={query}>{(value) => value === null
             ? <Empty title={emptyTitle} text={emptyText} />
-            : <StandaloneMapBody key={value.session} map={value} topics={topics} selectedTopic={selectedTopic} onSelectTopic={setSelectedTopic} outlineHeader={outlineHeader} reweaveNote={reweaveNote} chapterGroups={chapterGroups} liveChildren={liveChildren} allShown={allShown} jump={jump} />}</Loaded>
+            : <StandaloneMapBody key={value.session} map={value} topics={topics} selectedTopic={selectedTopic} onSelectTopic={setSelectedTopic} outlineHeader={outlineHeader} reweaveNote={reweaveNote} chapterGroups={chapterGroups} liveChildren={liveChildren} jump={jump} />}</Loaded>
         </Screen>
         <JumpBanner jump={jump} />
       </View>
@@ -301,7 +302,7 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
     <Frame scrollTopOnPhone top={<Top map={map} />} subheader={outlineHeader}>
       <Loaded query={query}>{(value) => value === null
         ? <Empty title={emptyTitle} text={emptyText} />
-        : <Roadmap key={value.session} map={value} topics={topics} selectedTopic={selectedTopic} onSelectTopic={setSelectedTopic} reweaveNote={reweaveNote} chapterGroups={chapterGroups} liveChildren={liveChildren} allShown={allShown} jump={jump} />}</Loaded>
+        : <Roadmap key={value.session} map={value} topics={topics} selectedTopic={selectedTopic} onSelectTopic={setSelectedTopic} reweaveNote={reweaveNote} chapterGroups={chapterGroups} liveChildren={liveChildren} jump={jump} />}</Loaded>
     </Frame>
     <JumpBanner jump={jump} />
   </View>;
@@ -405,7 +406,7 @@ function StandaloneHeader({ map, onOpen }: { map: SessionMap | undefined; onOpen
 }
 
 /** Standalone full-width workspace layout: Outline timeline in main column, Overview & session context in side rail. */
-function StandaloneMapBody({ map, topics, selectedTopic, onSelectTopic, outlineHeader, reweaveNote, chapterGroups, liveChildren, allShown, jump }: {
+function StandaloneMapBody({ map, topics, selectedTopic, onSelectTopic, outlineHeader, reweaveNote, chapterGroups, liveChildren, jump }: {
   map: SessionMap;
   topics: readonly ChapterTopic[];
   selectedTopic: string | null;
@@ -414,7 +415,6 @@ function StandaloneMapBody({ map, topics, selectedTopic, onSelectTopic, outlineH
   reweaveNote: ReweaveNote;
   chapterGroups: ReadonlyArray<{ chapter: Chapter; children: readonly RoadmapChild[] }>;
   liveChildren: readonly RoadmapChild[];
-  allShown: readonly RoadmapChild[];
   jump: JumpController;
 }): ReactElement {
   const { openScreen, theme: { colors } } = useBase();
@@ -461,7 +461,7 @@ function StandaloneMapBody({ map, topics, selectedTopic, onSelectTopic, outlineH
       paddingHorizontal: isDesktop ? 18 : 14,
       paddingVertical: 14,
     }}>
-      <Roadmap map={map} topics={topics} selectedTopic={selectedTopic} onSelectTopic={onSelectTopic} outlineHeader={outlineHeader} reweaveNote={reweaveNote} chapterGroups={chapterGroups} liveChildren={liveChildren} allShown={allShown} jump={jump} standalone />
+      <Roadmap map={map} topics={topics} selectedTopic={selectedTopic} onSelectTopic={onSelectTopic} outlineHeader={outlineHeader} reweaveNote={reweaveNote} chapterGroups={chapterGroups} liveChildren={liveChildren} jump={jump} standalone />
     </View>
   );
 
@@ -575,14 +575,13 @@ function JumpBanner({ jump }: { jump: JumpController }): ReactElement | null {
 }
 
 /**
- * Solid-color topic tag badge with crisp white text (no dot), tuned for instant visual scanning across both light and
- * dark Paseo themes. Optionally interactive for 1-click topic filtering.
+ * Solid-color topic tag badge with crisp white text (no dot), using one unified compact scale across both
+ * chapter headers and the Outline filter strip.
  */
 function ChapterTagPill({
   label,
   color,
   count,
-  compact = false,
   isSelected = false,
   isDimmed = false,
   opacity = 1,
@@ -591,7 +590,6 @@ function ChapterTagPill({
   label: string;
   color: string;
   count?: number;
-  compact?: boolean;
   isSelected?: boolean;
   isDimmed?: boolean;
   opacity?: number;
@@ -600,20 +598,20 @@ function ChapterTagPill({
   const { colors } = useBase().theme;
   const { base, fontFamily } = useUiFont();
   const [isHovered, setHovered] = useState(false);
-  const textSize = Math.max(10, compact ? base - 3.5 : base - 2.5);
+  const textSize = Math.max(10, base - 3.5);
   const lineHeight = Math.round(textSize * 1.32);
   const resolvedOpacity = isDimmed ? (isHovered ? 0.85 : 0.45) : (isHovered ? 1 : opacity);
   const body = (
     <View style={{
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 4.5,
+      gap: 4,
       flexShrink: 0,
-      maxWidth: compact ? 112 : 160,
-      paddingVertical: compact ? 1 : 2,
-      paddingHorizontal: compact ? 6 : 7.5,
+      maxWidth: count !== undefined ? 144 : 112,
+      paddingVertical: 1,
+      paddingHorizontal: 6,
       borderRadius: 5,
-      borderWidth: compact ? 1 : 1.5,
+      borderWidth: 1,
       borderColor: isSelected ? colors.foreground : 'transparent',
       backgroundColor: color,
       opacity: resolvedOpacity,
@@ -628,11 +626,11 @@ function ChapterTagPill({
       }}>{label}</Text>
       {count !== undefined && (
         <Text numberOfLines={1} style={{
-          fontSize: Math.max(10, textSize - 0.5),
+          fontSize: Math.max(9.5, textSize - 0.5),
           lineHeight,
           fontFamily,
           fontWeight: '500',
-          color: 'rgba(255, 255, 255, 0.78)',
+          color: 'rgba(255, 255, 255, 0.8)',
           fontVariant: ['tabular-nums'],
         }}>{count}</Text>
       )}
@@ -672,11 +670,11 @@ function TopicFilterStrip({
   const [allHovered, setAllHovered] = useState(false);
   if (topics.length < 2) return null;
   const allSelected = selectedKey === null;
-  const textSize = Math.max(10.5, base - 2.5);
+  const textSize = Math.max(10, base - 3.5);
   const lineHeight = Math.round(textSize * 1.32);
 
   return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4.5 }}>
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ selected: allSelected }}
@@ -688,11 +686,11 @@ function TopicFilterStrip({
         style={({ pressed }) => ({
           flexDirection: 'row',
           alignItems: 'center',
-          gap: 4.5,
-          paddingVertical: 2,
-          paddingHorizontal: 7.5,
+          gap: 4,
+          paddingVertical: 1,
+          paddingHorizontal: 6,
           borderRadius: 5,
-          borderWidth: 1.5,
+          borderWidth: 1,
           borderColor: allSelected ? colors.foreground : allHovered ? colors.foregroundMuted : colors.border,
           backgroundColor: allSelected ? colors.surface2 : 'transparent',
           opacity: pressed ? 0.72 : 1,
@@ -706,7 +704,7 @@ function TopicFilterStrip({
           color: allSelected ? colors.foreground : colors.foregroundMuted,
         }}>All</Text>
         <Text numberOfLines={1} style={{
-          fontSize: Math.max(10, textSize - 0.5),
+          fontSize: Math.max(9.5, textSize - 0.5),
           lineHeight,
           fontFamily,
           color: colors.foregroundMuted,
@@ -729,8 +727,8 @@ function TopicFilterStrip({
 }
 
 /**
- * Header of the Outline section: `OUTLINE` eyebrow + `Re-weave` action + session-wide topic filter strip.
- * Pinned directly above the scrollable timeline in Explorer mode so 1-click topic filtering stays within reach.
+ * Header of the Outline section: `OUTLINE` eyebrow + `Re-weave` action + topic filter tags + item legend.
+ * Pinned directly above the scrollable timeline in Explorer mode so topic filtering and legend stay together.
  */
 function OutlineHeader({
   hasChapters,
@@ -738,6 +736,7 @@ function OutlineHeader({
   totalChapters,
   selectedTopic,
   onSelectTopic,
+  legendItems,
   reweave,
   pinned,
 }: {
@@ -746,6 +745,7 @@ function OutlineHeader({
   totalChapters: number;
   selectedTopic: string | null;
   onSelectTopic(key: string | null): void;
+  legendItems: readonly RoadmapChild[];
   reweave: ReweaveController;
   pinned: boolean;
 }): ReactElement {
@@ -753,7 +753,7 @@ function OutlineHeader({
   const [reweaveHover, setReweaveHover] = useState(false);
 
   return (
-    <View style={{ gap: 7, paddingTop: pinned ? 10 : 0, paddingBottom: pinned ? 9 : 8 }}>
+    <View style={{ gap: 6, paddingTop: pinned ? 10 : 0, paddingBottom: pinned ? 9 : 10 }}>
       <SectionEyebrow
         label="Outline"
         trailing={hasChapters ? (
@@ -796,14 +796,15 @@ function OutlineHeader({
         <Txt size="label" tone="warning">{reweave.error}</Txt>
       )}
       <TopicFilterStrip topics={topics} totalChapters={totalChapters} selectedKey={selectedTopic} onSelect={onSelectTopic} />
+      <RoadmapLegend items={legendItems} />
     </View>
   );
 }
 
 /**
- * Outline section body: Legend + 3-level chronological timeline (chapters -> LLM turn headers -> item anchors).
+ * Outline section body: 3-level chronological timeline (chapters -> LLM turn headers -> item anchors).
  */
-function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, reweaveNote, chapterGroups, liveChildren, allShown, jump, standalone = false }: {
+function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, reweaveNote, chapterGroups, liveChildren, jump, standalone = false }: {
   map: SessionMap;
   topics: readonly ChapterTopic[];
   selectedTopic: string | null;
@@ -812,7 +813,6 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
   reweaveNote: ReweaveNote;
   chapterGroups: ReadonlyArray<{ chapter: Chapter; children: readonly RoadmapChild[] }>;
   liveChildren: readonly RoadmapChild[];
-  allShown: readonly RoadmapChild[];
   jump: JumpController;
   standalone?: boolean;
 }): ReactElement {
@@ -866,11 +866,8 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
   const toggleTurn = (fullKey: string): void => setExpandedTurns((prev) => ({ ...prev, [fullKey]: !(prev[fullKey] ?? (fullKey === defaultOpenTurnKey)) }));
   const toggleTopic = (key: string): void => onSelectTopic(selectedTopic === key ? null : key);
 
-  return <View style={{ paddingTop: standalone ? 0 : 2 }}>
+  return <View style={{ paddingTop: standalone ? 0 : 4 }}>
     {outlineHeader}
-    <View style={{ marginBottom: 10 }}>
-      <RoadmapLegend items={allShown} />
-    </View>
     {visibleChapterGroups.map(({ chapter }, index) => {
       const chapterKey = `chapter/${chapter.position}`;
       const isLast = !hasLiveSection && index === visibleChapterGroups.length - 1;
@@ -1069,7 +1066,6 @@ function ChapterNode({
             <ChapterTagPill
               label={topic.label}
               color={topic.color}
-              compact
               isSelected={isTopicSelected}
               opacity={tagOpacity}
               onPress={canFilterTopics ? () => onToggleTopic(topic.key) : undefined}
@@ -1143,7 +1139,7 @@ function LiveChapterNode({ turnGroups, isFirst, isOpen, onToggle, isTurnOpen, on
   </View>;
 }
 
-/** Compact one-line legend placed above the timeline, showing only node kinds present in this session. */
+/** Compact legend placed inside OutlineHeader alongside topic tags, showing only node kinds present in this session. */
 function RoadmapLegend({ items }: { items: readonly RoadmapChild[] }): ReactElement | null {
   const present = new Set<LegendKey>();
   for (const item of items) {
@@ -1155,12 +1151,12 @@ function RoadmapLegend({ items }: { items: readonly RoadmapChild[] }): ReactElem
   }
   const active = LEGEND_ORDER.filter((key) => present.has(key));
   if (active.length === 0) return null;
-  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12, rowGap: 4 }}>
+  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 10, rowGap: 3 }}>
     {active.map((key) => {
       const meta = LEGEND_META[key];
-      return <View key={key} style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+      return <View key={key} style={{ flexDirection: 'row', alignItems: 'center', gap: 3.5 }}>
         <NodeMark kind={meta.kind} status={meta.status} />
-        <Txt size="label" tone="muted">{meta.label}</Txt>
+        <Txt size="tiny" tone="muted">{meta.label}</Txt>
       </View>;
     })}
   </View>;
