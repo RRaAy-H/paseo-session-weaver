@@ -163,6 +163,7 @@ export const baseSearch = read('search', z.strictObject({ query: text.trim().min
  */
 export const mapQueueWorkKind = z.enum(['map', 'digest', 'curate', 'module', 'turn_headers', 'review', 'restage']);
 export const weavingMode = z.enum(['auto', 'on_demand', 'paused']);
+export const mapLanguage = z.enum(['auto', 'zh', 'en']);
 export const mapQueueProgress = z.object({
   mapped: count,
   total: count,
@@ -170,6 +171,7 @@ export const mapQueueProgress = z.object({
   dueBackfill: count,
   enabled: z.boolean(),
   weavingMode: weavingMode.optional(),
+  mapLanguage: mapLanguage.optional(),
   activeKind: mapQueueWorkKind.nullable(),
   activeLabel: optionalText,
   aheadReviews: count,

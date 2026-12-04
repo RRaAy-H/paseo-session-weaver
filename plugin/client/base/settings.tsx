@@ -69,6 +69,7 @@ export function AreaSettings({ hostId }: { hostId: string }): ReactElement {
 export type MapQueueData = Extract<RpcOutput<typeof baseMapQueue>, { value: unknown }>['value'];
 export type MapQueueProgressData = NonNullable<MapQueueData['progress']>;
 export type WeavingMode = 'auto' | 'on_demand' | 'paused';
+export type MapLanguage = 'auto' | 'zh' | 'en';
 
 export type MapQueueSummary = {
   badge: { label: string; tone: SettingsTone };
@@ -93,6 +94,12 @@ const WEAVING_MODE_OPTIONS: ReadonlyArray<{ id: WeavingMode; label: string; hint
   { id: 'auto', label: 'Auto', hint: 'Continuously weaves sessions into memory, project boards, and Session Maps in the background.' },
   { id: 'on_demand', label: 'On-demand', hint: 'Zero idle background token spend — weaves a Session Map only when you open it or click Weave now.' },
   { id: 'paused', label: 'Paused', hint: 'Pauses all context weaving and background model calls until you resume.' },
+];
+
+const MAP_LANGUAGE_OPTIONS: ReadonlyArray<{ id: MapLanguage; label: string; hint: string }> = [
+  { id: 'auto', label: 'Auto', hint: 'Matches the language you write in each session. Click Re-weave on any map to refresh it.' },
+  { id: 'zh', label: '中文', hint: 'Writes new Session Maps, topic tags, and turn headers in Simplified Chinese (click Re-weave on existing maps to refresh).' },
+  { id: 'en', label: 'English', hint: 'Writes new Session Maps, topic tags, and turn headers in English (click Re-weave on existing maps to refresh).' },
 ];
 
 function plural(count: number, one: string, many: string): string {
@@ -343,12 +350,22 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
     if (change === 'ready' || change.sessions.length > 0) void queue.refetch();
   });
   const [done, setDone] = useState('');
-  const syncCounts = ({ due, stopped, unmapped, weavingMode }: { due: number; stopped: number; unmapped: number; weavingMode?: WeavingMode }) => {
+  const syncCounts = ({ due, stopped, unmapped, weavingMode, mapLanguage }: { due: number; stopped: number; unmapped: number; weavingMode?: WeavingMode; mapLanguage?: MapLanguage }) => {
     cache.setQueryData(key, (prev: RpcOutput<typeof baseMapQueue> | undefined) => {
       const prevProgress = prev && 'value' in prev ? prev.value.progress : undefined;
       return {
         value: prevProgress
-          ? { due, stopped, unmapped, progress: { ...prevProgress, dueBackfill: due, ...(weavingMode ? { weavingMode } : {}) } }
+          ? {
+              due,
+              stopped,
+              unmapped,
+              progress: {
+                ...prevProgress,
+                dueBackfill: due,
+                ...(weavingMode ? { weavingMode } : {}),
+                ...(mapLanguage ? { mapLanguage } : {}),
+              },
+            }
           : { due, stopped, unmapped },
       };
     });
@@ -375,6 +392,13 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
       setDone('');
     },
   });
+  const setLanguage = useMutation({
+    mutationFn: (language: MapLanguage) => sessionMaps({ action: 'set_language', language }),
+    onSuccess({ changed: _changed, ...rest }) {
+      syncCounts(rest);
+      setDone('');
+    },
+  });
   const resume = useMutation({
     mutationFn: () => sessionMaps({ action: 'resume' }),
     onSuccess({ changed: _changed, ...rest }) {
@@ -396,7 +420,7 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
       }[summary.statusTone]
     : colors.foregroundMuted;
   const trailing = summary ? <SettingsBadge dot tone={summary.badge.tone} label={summary.badge.label} /> : undefined;
-  const busy = backfill.isPending || retry.isPending || setMode.isPending || resume.isPending;
+  const busy = backfill.isPending || retry.isPending || setMode.isPending || setLanguage.isPending || resume.isPending;
   const errorText = queue.isError
     ? queue.error.message
     : backfill.isError
@@ -405,11 +429,15 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
         ? retry.error.message
         : setMode.isError
           ? setMode.error.message
-          : resume.isError
-            ? resume.error.message
-            : undefined;
+          : setLanguage.isError
+            ? setLanguage.error.message
+            : resume.isError
+              ? resume.error.message
+              : undefined;
   const activeMode = summary?.weavingMode ?? 'auto';
   const activeModeMeta = WEAVING_MODE_OPTIONS.find(m => m.id === activeMode) ?? WEAVING_MODE_OPTIONS[0];
+  const activeLanguage: MapLanguage = counts?.progress?.mapLanguage ?? 'auto';
+  const activeLanguageMeta = MAP_LANGUAGE_OPTIONS.find(l => l.id === activeLanguage) ?? MAP_LANGUAGE_OPTIONS[0];
   const canWeaveNow = counts !== undefined && (counts.unmapped > 0 || (activeMode === 'on_demand' && counts.due > 0));
   const pendingWeaveCount = counts ? Math.max(1, counts.unmapped || counts.due) : 1;
 
@@ -476,6 +504,52 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
               accessibilityState={{ checked: selected, disabled: busy }}
               disabled={busy}
               onPress={() => { if (!selected) setMode.mutate(option.id); }}
+              style={({ pressed }) => ({
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: selected ? colors.border : 'transparent',
+                backgroundColor: selected ? colors.surface0 : 'transparent',
+                opacity: busy ? 0.5 : pressed ? 0.78 : 1,
+              })}
+            >
+              <Text style={{
+                ...font(-1),
+                fontWeight: selected ? '600' : '400',
+                color: selected ? colors.foreground : colors.foregroundMuted,
+              }}>
+                {option.label}
+              </Text>
+            </Pressable>;
+          })}
+        </View>
+      </SettingsRow>
+    )}
+
+    {counts?.progress && (
+      <SettingsRow label="Map language" hint={activeLanguageMeta.hint}>
+        <View
+          accessibilityRole="radiogroup"
+          accessibilityLabel="Map language"
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 2,
+            padding: 3,
+            borderRadius: 8,
+            backgroundColor: colors.surface2,
+          }}
+        >
+          {MAP_LANGUAGE_OPTIONS.map(option => {
+            const selected = activeLanguage === option.id;
+            return <Pressable
+              key={option.id}
+              accessibilityRole="radio"
+              accessibilityLabel={option.label}
+              accessibilityState={{ checked: selected, disabled: busy }}
+              disabled={busy}
+              onPress={() => { if (!selected) setLanguage.mutate(option.id); }}
               style={({ pressed }) => ({
                 paddingHorizontal: 10,
                 paddingVertical: 5,

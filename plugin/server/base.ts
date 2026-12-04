@@ -22,7 +22,7 @@ import { searchBase } from '../../src/server/search.ts';
 import { mergeTarget } from '../../src/server/sessions-repo.ts';
 import { assignShortIds } from '../../src/shared/session-key.ts';
 import type { StreamMessage } from '../../src/shared/stream-protocol.ts';
-import { mapQueueProgress } from '../../src/understand/chapters.ts';
+import { mapQueueProgress, readMapLanguage } from '../../src/understand/chapters.ts';
 import type { SchedulerActivity } from '../../src/understand/scheduler.ts';
 import {
   baseAreas, baseAreasWrite, baseBriefing, baseChanges, baseHome, baseMapQueue, baseModule, baseOperate, baseProject, baseProjectChanges, baseRecord, baseSearch,
@@ -204,6 +204,7 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
         dueBackfill: queue.due_backfill,
         enabled: activity.enabled,
         weavingMode: activity.weavingMode,
+        mapLanguage: readMapLanguage(db),
         activeKind: activity.activeKind,
         activeLabel,
         aheadReviews: activity.aheadReviews,

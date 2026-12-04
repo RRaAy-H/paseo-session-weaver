@@ -553,6 +553,7 @@ test('base.map-queue enriches coverage and live worker activity when schedulerAc
       dueBackfill: 1,
       enabled: true,
       weavingMode: 'auto',
+      mapLanguage: 'auto',
       activeKind: 'module',
       activeLabel: 'Importer',
       aheadReviews: 0,

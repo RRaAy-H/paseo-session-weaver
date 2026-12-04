@@ -13,6 +13,7 @@ import {
   normalizeChapterTag,
   pickSessionMap,
   queueMapBackfill,
+  readMapLanguage,
   requestSessionMapNow,
   retryFailedMaps,
   reweaveSessionMap,
@@ -21,7 +22,9 @@ import {
   SLICE_TURNS,
   TAG_MAX_CJK_CHARS,
   titleLength,
+  writeMapLanguage,
 } from '../../src/understand/chapters.ts';
+import { buildTurnHeadersPrompt } from '../../src/understand/turn-headers.ts';
 import type { MapDraft, MapSlice } from '../../src/understand/chapters.ts';
 import { MIN_DIGEST_CHARS, nextWindow, runDigest } from '../../src/understand/digest.ts';
 import type { LlmCall, LlmResult, LlmRunner } from '../../src/understand/llm.ts';
@@ -655,5 +658,26 @@ describe('session-scoped chapter topic tags and reweaveSessionMap', () => {
     const res = await update(draftOf([chapter(1, 2, { tag: '多机配对' }), chapter(3, 3, { tag: '文档截图' })]));
     expect(res.outcome).toEqual({ status: 'mapped', asOfTurn: 3 });
     expect(map().chapters.map((c) => c.tag)).toEqual(['多机配对', '文档截图']);
+  });
+
+  test('persisted map_language switches chapter and turn-header prompt rules between auto, zh, and en', async () => {
+    await turnsThrough(2);
+    due();
+    expect(readMapLanguage(center.db)).toBe('auto');
+
+    const slice = mapSlice(center.db, key)!;
+    const pending = [{ n: 1, lastKey: 'a:1', toolCalls: 0, toolFailures: 0 }];
+    expect(buildMapPrompt(center.db, key, slice).system).toContain('用户写中文就写中文，写英文就写英文');
+    expect(buildTurnHeadersPrompt(center.db, key, pending).system).toContain('跟随会话中用户使用的语言');
+
+    expect(writeMapLanguage(center.db, 'zh')).toBe('zh');
+    expect(readMapLanguage(center.db)).toBe('zh');
+    expect(buildMapPrompt(center.db, key, slice).system).toContain('统一使用简体中文撰写');
+    expect(buildTurnHeadersPrompt(center.db, key, pending).system).toContain('统一使用简体中文撰写');
+
+    expect(writeMapLanguage(center.db, 'en')).toBe('en');
+    expect(readMapLanguage(center.db)).toBe('en');
+    expect(buildMapPrompt(center.db, key, slice).system).toContain('统一使用简洁自然的英文撰写');
+    expect(buildTurnHeadersPrompt(center.db, key, pending).system).toContain('统一使用简洁自然的英文撰写');
   });
 });

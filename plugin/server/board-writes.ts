@@ -9,7 +9,7 @@ import { OpRejected, type DomainDeps, type OpResult } from '../../src/domain/typ
 import type { RunningCenter } from '../../src/server/center.ts';
 import { requestSync } from '../../src/server/http.ts';
 import { mergeTarget } from '../../src/server/sessions-repo.ts';
-import { mapQueue, queueMapBackfill, retryFailedMaps, reweaveSessionMap } from '../../src/understand/chapters.ts';
+import { mapQueue, queueMapBackfill, readMapLanguage, retryFailedMaps, reweaveSessionMap, writeMapLanguage } from '../../src/understand/chapters.ts';
 import {
   boardAnswer, boardApplyMerge, boardDismiss, boardMergePreview, boardOperate, boardPreview, boardSessionMaps, boardSnooze, boardSync,
 } from '../shared/board-writes.ts';
@@ -55,6 +55,8 @@ export function registerBoardWrites(server: Pick<PluginServerContext, 'handle'>,
       scheduler?.requestManualWeave?.();
     } else if (request.action === 'set_mode') {
       scheduler?.setWeavingMode?.(request.mode);
+    } else if (request.action === 'set_language') {
+      writeMapLanguage(db, request.language, deps.now());
     } else if (request.action === 'resume') {
       scheduler?.resumeNow?.();
     } else if (request.action === 'reweave') {
@@ -64,10 +66,17 @@ export function registerBoardWrites(server: Pick<PluginServerContext, 'handle'>,
       if (reweaveSessionMap(db, deps.now(), key)) {
         changed = 1;
         scheduler?.prioritizeSessionMap?.(key);
+        scheduler?.prioritizeTurnHeaders?.(key);
         scheduler?.requestManualWeave?.();
       }
     }
-    return { changed, ...mapQueue(db), weavingMode: scheduler?.getWeavingMode?.() };
+    const weavingMode = scheduler?.getWeavingMode?.();
+    return {
+      changed,
+      ...mapQueue(db),
+      ...(weavingMode ? { weavingMode } : {}),
+      ...(request.action === 'set_language' ? { mapLanguage: readMapLanguage(db) } : {}),
+    };
   });
   server.handle(boardPreview, async ({ source, ...selection }) => {
     const { previews } = await ready();

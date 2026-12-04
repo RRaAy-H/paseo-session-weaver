@@ -43,6 +43,7 @@ export const boardSessionMaps = defineRpc({
     z.strictObject({ action: z.literal('backfill'), limit: z.int().min(1).max(500) }),
     z.strictObject({ action: z.literal('retry') }),
     z.strictObject({ action: z.literal('set_mode'), mode: z.enum(['auto', 'on_demand', 'paused']) }),
+    z.strictObject({ action: z.literal('set_language'), language: z.enum(['auto', 'zh', 'en']) }),
     z.strictObject({ action: z.literal('resume') }),
     z.strictObject({ action: z.literal('reweave'), session: id }),
   ]),
@@ -52,6 +53,7 @@ export const boardSessionMaps = defineRpc({
     stopped: z.int(),
     unmapped: z.int(),
     weavingMode: z.enum(['auto', 'on_demand', 'paused']).optional(),
+    mapLanguage: z.enum(['auto', 'zh', 'en']).optional(),
   }),
 });
 export const boardPreview = defineRpc({ name: 'board.preview', input: MergeSelection.extend({ source: id }), output: z.union([preview, refusal]) });

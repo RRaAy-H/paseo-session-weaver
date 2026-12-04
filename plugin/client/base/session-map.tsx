@@ -619,14 +619,14 @@ function Top({ map, topics, totalChapters, selectedTopic, onSelectTopic }: {
 function OverviewBlock({ statement }: { statement: SessionMap['chapters'][number]['asked'] }): ReactElement {
   const { colors } = useBase().theme;
   const [isOpen, setOpen] = useState(false);
-  return <View style={{ gap: 5 }}>
+  return <View style={{ gap: 4 }}>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
       <View style={{ width: 2.5, height: 11, borderRadius: 1.5, backgroundColor: colors.accent }} />
       <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Overview</Txt>
       <Spacer />
       {statement.sources.length > 0 && <SourceChip count={statement.sources.length} isOpen={isOpen} onPress={() => setOpen(!isOpen)} />}
     </View>
-    <Txt size="body" style={{ fontWeight: '500' }}>
+    <Txt size="small" style={{ fontWeight: '500' }}>
       {statement.text}
     </Txt>
     {isOpen && <View style={{ marginTop: 2 }}>
@@ -680,7 +680,7 @@ function JumpLink({ label, accessibilityLabel, isActive, onPress }: {
       backgroundColor: isHovered || isActive ? colors.surface2 : 'transparent',
       opacity: pressed ? 0.7 : 1,
     })}>
-    <Txt size="small" tone={isHovered || isActive ? 'accent' : 'muted'} lines={1}>{label}</Txt>
+    <Txt size="tiny" tone={isHovered || isActive ? 'accent' : 'muted'} lines={1}>{label}</Txt>
   </Pressable>;
 }
 
@@ -742,7 +742,7 @@ function ChapterTagPill({
   const { colors } = useBase().theme;
   const { base, fontFamily } = useUiFont();
   const [isHovered, setHovered] = useState(false);
-  const textSize = Math.max(10.5, compact ? base - 3 : base - 2.5);
+  const textSize = Math.max(10, compact ? base - 3.5 : base - 2.5);
   const lineHeight = Math.round(textSize * 1.32);
   const resolvedOpacity = isDimmed ? (isHovered ? 0.85 : 0.45) : (isHovered ? 1 : opacity);
   const body = (
@@ -1062,8 +1062,8 @@ function Rail({ isFirst, isLast, isCurrent, dotOpacity, surfaceBg }: {
   isFirst: boolean; isLast: boolean; isCurrent: boolean; dotOpacity: number; surfaceBg: string;
 }): ReactElement {
   const { colors } = useBase().theme;
-  const dotTop = isCurrent ? 9 : 6;
-  const dotCenter = isCurrent ? 14 : 10;
+  const dotTop = isCurrent ? 8 : 5;
+  const dotCenter = isCurrent ? 13 : 9;
   return <View style={{ width: 14, flexShrink: 0 }}>
     <View style={{
       position: 'absolute', left: 5.75, width: 2.5, top: isFirst ? dotCenter : 0,
@@ -1113,9 +1113,9 @@ function RoadmapItem({ child, jump }: { child: RoadmapChild; jump: JumpControlle
       backgroundColor: isHovered || isLocating || isLocated ? colors.surface2 : 'transparent',
       opacity: pressed ? 0.72 : 1,
     })}>
-    <View style={{ marginTop: 3 }}><NodeMark kind={child.kind} status={child.status} /></View>
-    <Txt size="row" lines={2} style={{ flex: 1, minWidth: 0 }}>{child.text}</Txt>
-    <Txt size="small" tone={isHovered || isLocating || isLocated ? 'accent' : 'muted'} lines={1} style={{ flexShrink: 0, paddingTop: 1 }}>
+    <View style={{ marginTop: 2.5 }}><NodeMark kind={child.kind} status={child.status} /></View>
+    <Txt size="label" lines={2} style={{ flex: 1, minWidth: 0 }}>{child.text}</Txt>
+    <Txt size="tiny" tone={isHovered || isLocating || isLocated ? 'accent' : 'muted'} lines={1} style={{ flexShrink: 0, paddingTop: 1 }}>
       {marker}
     </Txt>
   </Pressable>;
@@ -1141,10 +1141,10 @@ function TurnNode({ group, isOpen, onToggle, jump }: {
         backgroundColor: isHovered ? colors.surface2 : 'transparent',
         opacity: pressed ? 0.75 : 1,
       })}>
-      <Txt size="small" tone="muted" style={{ width: 9 }}>{isOpen ? '▾' : '▸'}</Txt>
-      <Txt size="small" tone={isOpen ? 'accent' : 'muted'} isBold={isOpen} style={{ flexShrink: 0 }}>t{group.turn}</Txt>
-      <Txt size="row" lines={1} isBold={isOpen} style={{ flex: 1, minWidth: 0 }}>{group.title}</Txt>
-      {!isOpen && <Txt size="small" tone="muted" style={{ flexShrink: 0 }}>{group.items.length}</Txt>}
+      <Txt size="tiny" tone="muted" style={{ width: 9 }}>{isOpen ? '▾' : '▸'}</Txt>
+      <Txt size="tiny" tone={isOpen ? 'accent' : 'muted'} isBold={isOpen} style={{ flexShrink: 0 }}>t{group.turn}</Txt>
+      <Txt size="label" lines={1} isBold={isOpen} style={{ flex: 1, minWidth: 0 }}>{group.title}</Txt>
+      {!isOpen && <Txt size="tiny" tone="muted" style={{ flexShrink: 0 }}>{group.items.length}</Txt>}
     </Pressable>
 
     {isOpen && <View style={{
@@ -1209,21 +1209,21 @@ function ChapterNode({
 
   const titleContent = (
     <>
-      <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0, opacity: effectiveTitleOpacity }}>{chapter.title}</Txt>
+      <Txt size="small" isBold lines={2} style={{ flex: 1, minWidth: 0, opacity: effectiveTitleOpacity }}>{chapter.title}</Txt>
       {!chapter.closed && !(isCurrent && topic) && <ToneChip label="open" tone="accent" />}
     </>
   );
 
   return <View style={{ flexDirection: 'row', columnGap: 10 }}>
     <Rail isFirst={isFirst} isLast={isLast} isCurrent={isCurrent} dotOpacity={dotOpacity} surfaceBg={standalone ? colors.surface1 : colors.surface0} />
-    <View style={[{ flex: 1, minWidth: 0, paddingBottom: isLast ? 4 : 11 }, isCurrent && {
-      paddingTop: 8, paddingHorizontal: 10, paddingBottom: 8, marginTop: -3, marginBottom: 6,
+    <View style={[{ flex: 1, minWidth: 0, paddingBottom: isLast ? 4 : 10 }, isCurrent && {
+      paddingTop: 7, paddingHorizontal: 10, paddingBottom: 7, marginTop: -3, marginBottom: 6,
       borderWidth: 1, borderColor: colors.accent, borderRadius: 8, backgroundColor: standalone ? colors.surface0 : colors.surface1,
     }]}>
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
-        <Txt size="row" tone="muted" style={{ flexShrink: 0, opacity: positionOpacity }}>{chapter.position}</Txt>
+        <Txt size="label" tone="muted" style={{ flexShrink: 0, marginTop: 1, opacity: positionOpacity }}>{chapter.position}</Txt>
         {topic && (
-          <View style={{ marginTop: 1, flexShrink: 0 }}>
+          <View style={{ marginTop: 0.5, flexShrink: 0 }}>
             <ChapterTagPill
               label={topic.label}
               color={topic.color}
@@ -1287,9 +1287,9 @@ function LiveChapterNode({ turnGroups, isFirst, isOpen, onToggle, isTurnOpen, on
       <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }}
         accessibilityLabel="Latest turns" onPress={onToggle}
         style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        <Txt size="row" isBold style={{ flex: 1, minWidth: 0 }}>Latest turns</Txt>
+        <Txt size="small" isBold style={{ flex: 1, minWidth: 0 }}>Latest turns</Txt>
         <ToneChip label="live" tone="accent" />
-        <Txt size="small" tone="muted">{span}</Txt>
+        <Txt size="tiny" tone="muted">{span}</Txt>
       </Pressable>
       {isOpen && <View style={{ marginLeft: 10, marginTop: 5, gap: 2 }}>
         {turnGroups.map((group) => {

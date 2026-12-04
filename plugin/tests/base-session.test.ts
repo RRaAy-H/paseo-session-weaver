@@ -367,8 +367,10 @@ test('session-scoped chapter topics preserve first-appearance colors, unify casi
   expect(filterChaptersByTopic(groups, null)).toHaveLength(4);
   expect(filterChaptersByTopic(groups, 'session map').map((g) => g.chapter.position)).toEqual([1, 3]);
 
-  // Preview fake-base supports per-session reweave RPC cleanly.
+  // Preview fake-base supports per-session reweave and map language RPCs cleanly.
   const fake = createFakeBase(CLOCK);
   const res = boardSessionMaps.output.parse(await fake.invoke(boardSessionMaps.name, { action: 'reweave', session: 's:daa66d13' }));
   expect(res.changed).toBe(1);
+  const langRes = boardSessionMaps.output.parse(await fake.invoke(boardSessionMaps.name, { action: 'set_language', language: 'zh' }));
+  expect(langRes.mapLanguage).toBe('zh');
 });
