@@ -21,7 +21,7 @@ When you run coding agents across laptops, workstations, and remote servers in P
 ### Live Session Map
 Add a **Map** button right above every agent's composer to open an auto-following Explorer **Session Map** beside the active conversation.
 - **Overview & Topic Strip** summarizes the session's goal at the top alongside a pinned, color-coded workstream topic filter strip so you can grasp every thread of a long chat in one glance and filter to any topic in one click.
-- **Timeline & Chapters** group turns into two-row tagged chapters (session-scoped topic pills + full-width titles) along a recency-graded rail, with LLM-summarized turn headers, per-session **Re-weave**, and item-level anchors that jump directly into the conversation window.
+- **Timeline & Chapters** group turns into single-row tagged chapters (solid color-coded topic badges + inline titles) along a recency-graded rail, with LLM-summarized turn headers, per-session **Re-weave**, and item-level anchors that jump directly into the conversation window.
 - **On-demand & background weaving**: Open any chat's Map to prioritize it immediately, or control **Context weaving & maps** in **Settings → Projects** with three modes (**Auto**, **On-demand**, **Paused**), live **Weaving context / Weaving map / Memory woven / Cooling down** states, **Resume now**, **Weave now**, and **Retry**.
 
 ![Live Session Map](plugin/assets/session-map.png)

@@ -717,52 +717,55 @@ function JumpBanner({ jump }: { jump: JumpController }): ReactElement | null {
 }
 
 /**
- * Compact topic tag pill with a high-distinction dot, subtle translucent fill, and crisp border that stays legible
- * across both light and dark Paseo themes. Optionally interactive for 1-click topic filtering.
+ * Solid-color topic tag badge with crisp white text (no dot), tuned for instant visual scanning across both light and
+ * dark Paseo themes. Optionally interactive for 1-click topic filtering.
  */
 function ChapterTagPill({
   label,
   color,
   count,
+  compact = false,
   isSelected = false,
+  isDimmed = false,
   opacity = 1,
   onPress,
 }: {
   label: string;
   color: string;
   count?: number;
+  compact?: boolean;
   isSelected?: boolean;
+  isDimmed?: boolean;
   opacity?: number;
   onPress?: () => void;
 }): ReactElement {
   const { colors } = useBase().theme;
   const { base, fontFamily } = useUiFont();
   const [isHovered, setHovered] = useState(false);
-  const textSize = Math.max(10.5, base - 2.5);
-  const lineHeight = Math.round(textSize * 1.36);
-  const active = isSelected || isHovered;
+  const textSize = Math.max(10.5, compact ? base - 3 : base - 2.5);
+  const lineHeight = Math.round(textSize * 1.32);
+  const resolvedOpacity = isDimmed ? (isHovered ? 0.85 : 0.45) : (isHovered ? 1 : opacity);
   const body = (
     <View style={{
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4.5,
-      flexShrink: 1,
-      maxWidth: '100%',
-      paddingVertical: 1.5,
-      paddingHorizontal: 7,
-      borderRadius: 999,
-      borderWidth: 1,
-      borderColor: active ? color : `${color}48`,
-      backgroundColor: isSelected ? `${color}28` : isHovered ? `${color}20` : `${color}14`,
-      opacity,
+      flexShrink: 0,
+      maxWidth: compact ? 112 : 160,
+      paddingVertical: compact ? 1 : 2,
+      paddingHorizontal: compact ? 6 : 7.5,
+      borderRadius: 5,
+      borderWidth: compact ? 1 : 1.5,
+      borderColor: isSelected ? colors.foreground : 'transparent',
+      backgroundColor: color,
+      opacity: resolvedOpacity,
     }}>
-      <View style={{ width: 5.5, height: 5.5, borderRadius: 3, backgroundColor: color, flexShrink: 0 }} />
       <Text numberOfLines={1} style={{
         fontSize: textSize,
         lineHeight,
         fontFamily,
-        fontWeight: isSelected ? '600' : '500',
-        color: colors.foreground,
+        fontWeight: '600',
+        color: '#ffffff',
         flexShrink: 1,
       }}>{label}</Text>
       {count !== undefined && (
@@ -770,7 +773,8 @@ function ChapterTagPill({
           fontSize: Math.max(10, textSize - 0.5),
           lineHeight,
           fontFamily,
-          color: colors.foregroundMuted,
+          fontWeight: '500',
+          color: 'rgba(255, 255, 255, 0.78)',
           fontVariant: ['tabular-nums'],
         }}>{count}</Text>
       )}
@@ -786,7 +790,7 @@ function ChapterTagPill({
       onPress={onPress}
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
-      style={({ pressed }) => ({ flexShrink: 1, maxWidth: '100%', opacity: pressed ? 0.72 : 1 })}
+      style={({ pressed }) => ({ flexShrink: 0, opacity: pressed ? 0.76 : 1 })}
     >
       {body}
     </Pressable>
@@ -811,7 +815,7 @@ function TopicFilterStrip({
   if (topics.length < 2) return null;
   const allSelected = selectedKey === null;
   const textSize = Math.max(10.5, base - 2.5);
-  const lineHeight = Math.round(textSize * 1.36);
+  const lineHeight = Math.round(textSize * 1.32);
 
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5 }}>
@@ -826,12 +830,12 @@ function TopicFilterStrip({
         style={({ pressed }) => ({
           flexDirection: 'row',
           alignItems: 'center',
-          gap: 4,
-          paddingVertical: 1.5,
-          paddingHorizontal: 7,
-          borderRadius: 999,
-          borderWidth: 1,
-          borderColor: allSelected ? colors.accent : allHovered ? colors.foregroundMuted : colors.border,
+          gap: 4.5,
+          paddingVertical: 2,
+          paddingHorizontal: 7.5,
+          borderRadius: 5,
+          borderWidth: 1.5,
+          borderColor: allSelected ? colors.foreground : allHovered ? colors.foregroundMuted : colors.border,
           backgroundColor: allSelected ? colors.surface2 : 'transparent',
           opacity: pressed ? 0.72 : 1,
         })}
@@ -858,6 +862,7 @@ function TopicFilterStrip({
           color={topic.color}
           count={topic.count}
           isSelected={selectedKey === topic.key}
+          isDimmed={selectedKey !== null && selectedKey !== topic.key}
           onPress={() => onSelect(selectedKey === topic.key ? null : topic.key)}
         />
       ))}
@@ -866,8 +871,9 @@ function TopicFilterStrip({
 }
 
 /**
- * Map section (surface0): starts with the Map header + Topic filter strip + Legend, followed by the 3-level timeline:
- *   Level 1: Chapters along a recency-graded timeline rail (two-row eyebrow + full-width title when tagged).
+ * Map section (surface0): starts with the Map header + optional Topic filter strip + Legend, followed by the 3-level
+ * timeline:
+ *   Level 1: Chapters along a recency-graded timeline rail (single-row number + solid tag badge + title + turn span).
  *   Level 2: LLM-summarized turn headers inside each chapter (history collapsed, only current turn expanded by default).
  *   Level 3: Item-level anchors that jump directly inside Paseo's conversation window.
  */
@@ -889,16 +895,26 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, showTopicStrip = t
   const [expandedChapters, setExpandedChapters] = useState<Record<string, boolean>>({});
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const [reweaveNote, setReweaveNote] = useState<'weaving' | 'paused' | null>(null);
+  const [reweaveBase, setReweaveBase] = useState<{ signature: string; sawEmpty: boolean } | null>(null);
   const [reweaveHover, setReweaveHover] = useState(false);
 
-  const hasUntaggedChapters = useMemo(() => map.chapters.some((chapter) => !chapter.tag), [map.chapters]);
   const canFilterTopics = topics.length >= 2;
+  const chaptersSignature = useMemo(
+    () => map.chapters.map((c) => `${c.position}:${c.tag ?? ''}:${c.title}:${c.last_turn}`).join('|'),
+    [map.chapters],
+  );
 
   useEffect(() => {
-    if (reweaveNote === 'weaving' && map.chapters.length > 0 && !hasUntaggedChapters) {
-      setReweaveNote(null);
+    if (reweaveNote !== 'weaving' || reweaveBase === null) return;
+    if (map.chapters.length === 0) {
+      if (!reweaveBase.sawEmpty) setReweaveBase({ ...reweaveBase, sawEmpty: true });
+      return;
     }
-  }, [reweaveNote, map.chapters.length, hasUntaggedChapters]);
+    if (reweaveBase.sawEmpty || chaptersSignature !== reweaveBase.signature) {
+      setReweaveNote(null);
+      setReweaveBase(null);
+    }
+  }, [reweaveNote, reweaveBase, map.chapters.length, chaptersSignature]);
 
   useEffect(() => {
     if (reweaveNote !== 'weaving') return;
@@ -912,14 +928,20 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, showTopicStrip = t
     mutationFn: () => sessionMaps({ action: 'reweave', session: map.session }),
     onSuccess(result) {
       onSelectTopic(null);
-      setReweaveNote(result.weavingMode === 'paused' ? 'paused' : 'weaving');
+      if (result.weavingMode === 'paused') {
+        setReweaveNote('paused');
+        setReweaveBase(null);
+      } else {
+        setReweaveNote('weaving');
+        setReweaveBase({ signature: chaptersSignature, sawEmpty: false });
+      }
       void cache.invalidateQueries({ queryKey: ['task-base', host.id, 'session-map'] });
     },
   });
 
   if (chapterGroups.length === 0 && liveChildren.length === 0) {
     if (reweaveNote === 'weaving') {
-      return <Empty title="Weaving session map…" text="Building fresh chapters with topic tags for this session. They appear here automatically as soon as weaving completes." />;
+      return <Empty title="Weaving session map…" text="Building fresh chapters for this session. They appear here automatically as soon as weaving completes." />;
     }
     return <Empty title="No map yet" text={`This session has ${map.turns} ${map.turns === 1 ? 'turn' : 'turns'}. Its map is written once they have been summarised; sessions from before maps existed are queued from settings.`}
       action={<Button label="Open settings" kind="line" onPress={() => openSettings('projects')} />} />;
@@ -963,7 +985,7 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, showTopicStrip = t
         {map.chapters.length > 0 && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={hasUntaggedChapters ? 'Re-weave map to add topic tags' : 'Re-weave session map'}
+            accessibilityLabel="Re-weave session map"
             disabled={reweave.isPending || reweaveNote === 'weaving'}
             onPress={() => reweave.mutate()}
             onHoverIn={() => setReweaveHover(true)}
@@ -980,9 +1002,9 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, showTopicStrip = t
               opacity: reweave.isPending || reweaveNote === 'weaving' ? 0.55 : pressed ? 0.72 : 1,
             })}
           >
-            <Icon name="RefreshCw" size={11} color={reweaveHover || hasUntaggedChapters ? colors.accent : colors.foregroundMuted} />
-            <Txt size="label" tone={reweaveHover || hasUntaggedChapters ? 'accent' : 'muted'}>
-              {reweave.isPending || reweaveNote === 'weaving' ? 'Weaving…' : hasUntaggedChapters ? 'Add tags' : 'Re-weave'}
+            <Icon name="RefreshCw" size={11} color={reweaveHover ? colors.accent : colors.foregroundMuted} />
+            <Txt size="label" tone={reweaveHover ? 'accent' : 'muted'}>
+              {reweave.isPending || reweaveNote === 'weaving' ? 'Weaving…' : 'Re-weave'}
             </Txt>
           </Pressable>
         )}
@@ -994,7 +1016,7 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, showTopicStrip = t
         </View>
       )}
       {reweaveNote === 'weaving' && (
-        <Txt size="label" tone="muted">Weaving fresh chapters with topic tags…</Txt>
+        <Txt size="label" tone="muted">Weaving fresh chapters…</Txt>
       )}
       {reweave.isError && (
         <Txt size="label" tone="warning">{reweave.error.message}</Txt>
@@ -1040,8 +1062,8 @@ function Rail({ isFirst, isLast, isCurrent, dotOpacity, surfaceBg }: {
   isFirst: boolean; isLast: boolean; isCurrent: boolean; dotOpacity: number; surfaceBg: string;
 }): ReactElement {
   const { colors } = useBase().theme;
-  const dotTop = isCurrent ? 11 : 7;
-  const dotCenter = isCurrent ? 16 : 11;
+  const dotTop = isCurrent ? 9 : 6;
+  const dotCenter = isCurrent ? 14 : 10;
   return <View style={{ width: 14, flexShrink: 0 }}>
     <View style={{
       position: 'absolute', left: 5.75, width: 2.5, top: isFirst ? dotCenter : 0,
@@ -1134,10 +1156,8 @@ function TurnNode({ group, isOpen, onToggle, jump }: {
 }
 
 /**
- * Level-1 chapter node on the roadmap rail. When a session-scoped topic tag is present, renders a two-row layout:
- *   Row 1 (eyebrow): chapter number + color-coded topic pill + optional `open` chip + right-aligned turn-span jump.
- *   Row 2 (title): full-width chapter headline so narrow side panels never crush titles into awkward wraps.
- * Legacy untagged chapters keep the compact single-row layout cleanly.
+ * Level-1 chapter node on the roadmap rail: compact single-row header with chapter number, optional solid-color topic
+ * tag badge, full title on the same line, optional `open` chip, and right-aligned turn-span jump.
  */
 function ChapterNode({
   chapter, topic, canFilterTopics, isTopicSelected, onToggleTopic, chapterKey, turnGroups, isFirst, isLast, isCurrent, dotOpacity, titleOpacity, isOpen, onToggle, isTurnOpen, onToggleTurn, jump, standalone = false,
@@ -1171,7 +1191,7 @@ function ChapterNode({
   const hasChildren = turnGroups.length > 0;
   const effectiveTitleOpacity = isCurrent ? 1 : (isOpen || isHovered) ? Math.max(titleOpacity, 0.92) : titleOpacity;
   const positionOpacity = isCurrent ? 1 : Math.min(1, effectiveTitleOpacity + 0.12);
-  const tagOpacity = isCurrent || isOpen || isHovered || isTopicSelected ? 1 : Math.max(0.68, titleOpacity + 0.14);
+  const tagOpacity = isCurrent || isOpen || isHovered || isTopicSelected ? 1 : Math.max(0.62, titleOpacity + 0.1);
 
   const jumpButton = (
     <JumpLink label={`${turnsLabel}${chapterSuffix}`}
@@ -1187,75 +1207,52 @@ function ChapterNode({
       })} />
   );
 
+  const titleContent = (
+    <>
+      <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0, opacity: effectiveTitleOpacity }}>{chapter.title}</Txt>
+      {!chapter.closed && !(isCurrent && topic) && <ToneChip label="open" tone="accent" />}
+    </>
+  );
+
   return <View style={{ flexDirection: 'row', columnGap: 10 }}>
     <Rail isFirst={isFirst} isLast={isLast} isCurrent={isCurrent} dotOpacity={dotOpacity} surfaceBg={standalone ? colors.surface1 : colors.surface0} />
-    <View style={[{ flex: 1, minWidth: 0, paddingBottom: isLast ? 4 : topic ? 13 : 11 }, isCurrent && {
+    <View style={[{ flex: 1, minWidth: 0, paddingBottom: isLast ? 4 : 11 }, isCurrent && {
       paddingTop: 8, paddingHorizontal: 10, paddingBottom: 8, marginTop: -3, marginBottom: 6,
       borderWidth: 1, borderColor: colors.accent, borderRadius: 8, backgroundColor: standalone ? colors.surface0 : colors.surface1,
     }]}>
-      {topic ? (
-        <View style={{ gap: 3 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Txt size="small" tone="muted" style={{ flexShrink: 0, opacity: positionOpacity }}>{chapter.position}</Txt>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
+        <Txt size="row" tone="muted" style={{ flexShrink: 0, opacity: positionOpacity }}>{chapter.position}</Txt>
+        {topic && (
+          <View style={{ marginTop: 1, flexShrink: 0 }}>
             <ChapterTagPill
               label={topic.label}
               color={topic.color}
+              compact
               isSelected={isTopicSelected}
               opacity={tagOpacity}
               onPress={canFilterTopics ? () => onToggleTopic(topic.key) : undefined}
             />
-            {!chapter.closed && <ToneChip label="open" tone="accent" />}
-            <Spacer />
-            {jumpButton}
           </View>
-          {hasChildren ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded: isOpen }}
-              accessibilityLabel={`Chapter ${chapter.position}, ${topic.label}: ${chapter.title}`}
-              onPress={onToggle}
-              onHoverIn={() => setHovered(true)}
-              onHoverOut={() => setHovered(false)}
-              style={({ pressed }) => ({
-                paddingVertical: 1.5,
-                paddingHorizontal: 4,
-                marginHorizontal: -4,
-                borderRadius: 5,
-                backgroundColor: isHovered ? colors.surface2 : 'transparent',
-                opacity: pressed ? 0.75 : 1,
-              })}
-            >
-              <Txt size="row" isBold lines={2} style={{ opacity: effectiveTitleOpacity }}>{chapter.title}</Txt>
-            </Pressable>
-          ) : (
-            <Txt size="row" isBold lines={2} style={{ opacity: effectiveTitleOpacity }}>{chapter.title}</Txt>
-          )}
-        </View>
-      ) : (
-        <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
-          {hasChildren ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }}
-            accessibilityLabel={`Chapter ${chapter.position}: ${chapter.title}`} onPress={onToggle}
-            onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
-            style={({ pressed }) => ({
-              flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6,
-              paddingVertical: 1, paddingHorizontal: 4, marginHorizontal: -4, borderRadius: 5,
-              backgroundColor: isHovered ? colors.surface2 : 'transparent',
-              opacity: pressed ? 0.75 : 1,
-            })}>
-            <Txt size="row" tone="muted" style={{ flexShrink: 0, opacity: positionOpacity }}>{chapter.position}</Txt>
-            <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0, opacity: effectiveTitleOpacity }}>{chapter.title}</Txt>
-            {!chapter.closed && <ToneChip label="open" tone="accent" />}
-          </Pressable> : <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
-            <Txt size="row" tone="muted" style={{ flexShrink: 0, opacity: positionOpacity }}>{chapter.position}</Txt>
-            <Txt size="row" isBold lines={2} style={{ flex: 1, minWidth: 0, opacity: effectiveTitleOpacity }}>{chapter.title}</Txt>
-            {!chapter.closed && <ToneChip label="open" tone="accent" />}
-          </View>}
-          {jumpButton}
-        </View>
-      )}
+        )}
+        {hasChildren ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }}
+          accessibilityLabel={topic ? `Chapter ${chapter.position}, ${topic.label}: ${chapter.title}` : `Chapter ${chapter.position}: ${chapter.title}`}
+          onPress={onToggle}
+          onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
+          style={({ pressed }) => ({
+            flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6,
+            paddingVertical: 1, paddingHorizontal: 4, marginHorizontal: -4, borderRadius: 5,
+            backgroundColor: isHovered ? colors.surface2 : 'transparent',
+            opacity: pressed ? 0.75 : 1,
+          })}>
+          {titleContent}
+        </Pressable> : <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6 }}>
+          {titleContent}
+        </View>}
+        {jumpButton}
+      </View>
 
       {isOpen && hasChildren && <View style={{
-        marginLeft: topic ? 6 : 14, marginTop: 5, gap: 2,
+        marginLeft: 14, marginTop: 5, gap: 2,
       }}>
         {turnGroups.map((group) => {
           const fullKey = `${chapterKey}/${group.key}`;

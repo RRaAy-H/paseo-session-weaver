@@ -28,18 +28,18 @@ export type MapChapter = {
 };
 
 /**
- * Eight high-distinction accent hues assigned in order of first appearance within a session, so the core topics of
- * any session stay visually distinct without hash collisions and stay legible across both light and dark themes.
+ * Eight rich, high-contrast hues assigned in order of first appearance within a session, engineered specifically for
+ * crisp white label text (`#ffffff`) across both light and dark Paseo themes without hash collisions.
  */
 export const CHAPTER_TAG_PALETTE = [
-  '#60a5fa',
-  '#34d399',
-  '#f59e0b',
-  '#a78bfa',
-  '#f472b6',
-  '#22d3ee',
-  '#fb923c',
-  '#94a3b8',
+  '#4f6ef7',
+  '#0f8f66',
+  '#c97214',
+  '#7c5ce0',
+  '#cf4877',
+  '#0e8599',
+  '#cf5c36',
+  '#5c6b82',
 ] as const;
 
 export type ChapterTopic = {
