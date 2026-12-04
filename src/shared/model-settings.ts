@@ -128,27 +128,6 @@ export function resolveProbeModel(input: {
   return pickFastProbeModel(input.provider, input.models);
 }
 
-/** Picks the best Paseo model to test within one Paseo sub-provider group (e.g. Claude, Codex, OpenCode, Antigravity). */
-export function resolveGroupProbeModel(input: {
-  group: string;
-  models: readonly CatalogModel[];
-  selections?: readonly ModelSelection[];
-  steward?: StewardModel;
-}): CatalogModel | undefined {
-  const groupModels = input.models.filter((entry) => entry.group === input.group);
-  if (groupModels.length === 0) return undefined;
-  const roleMatch = input.selections?.find(
-    (selection) => selection.provider === 'paseo' && groupModels.some((entry) => samePaseoModel(entry.id, selection.model)),
-  );
-  if (roleMatch) return toProbeModel('paseo', groupModels, roleMatch.model);
-  if (input.steward) {
-    const stewardId = formatPaseoModel(input.steward.provider, input.steward.model);
-    const stewardMatch = findCatalogModel('paseo', groupModels, stewardId);
-    if (stewardMatch) return stewardMatch;
-  }
-  return pickFastProbeModel('paseo', groupModels);
-}
-
 export const ANALYSIS_ROLE_LABEL = 'task-manager/role';
 
 

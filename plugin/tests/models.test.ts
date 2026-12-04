@@ -6,7 +6,7 @@ import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { startCenter, type CenterOptions, type RunningCenter } from '../../src/server/center.ts';
-import { pickFastProbeModel, resolveGroupProbeModel, resolveProbeModel } from '../../src/shared/model-settings.ts';
+import { pickFastProbeModel, resolveProbeModel } from '../../src/shared/model-settings.ts';
 import { SDK_STRUCTURED_OUTPUT_RETRIES } from '../../src/understand/agent-sdk.ts';
 import { TICK_MS } from '../../src/understand/scheduler.ts';
 import { ENDPOINTS } from '../../src/understand/api-runner.ts';
@@ -279,20 +279,6 @@ test('probeModel and resolveProbeModel pick configured role, Steward on Paseo, f
     selections: [{ provider: 'openai', model: 'gpt-4o-mini' }],
     steward: { provider: 'claude', model: 'claude-opus-5-5' },
   })).toEqual(paseoMulti[3]);
-
-  // Group picker prefers configured role or Steward inside that group, else fast model in that group.
-  expect(resolveGroupProbeModel({
-    group: 'Codex',
-    models: paseoMulti,
-    selections: [],
-    steward: { provider: 'codex', model: 'gpt-5.4' },
-  })).toEqual(paseoMulti[2]);
-  expect(resolveGroupProbeModel({
-    group: 'Claude',
-    models: paseoMulti,
-    selections: [],
-    steward: { provider: 'codex', model: 'gpt-5.4' },
-  })).toEqual(paseoMulti[1]);
 
   // Center integration: Steward model is used on Paseo when no analysis role uses Paseo, and explicit custom model bypasses failing /models.
   const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: { message: 'models endpoint unsupported' } }), { status: 404 }));

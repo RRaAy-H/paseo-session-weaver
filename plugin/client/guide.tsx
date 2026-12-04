@@ -97,11 +97,9 @@ const ZH_MESSAGES = {
   modelsGeminiDesc: '使用 Google AI Studio API Key 调用 Gemini 模型。',
   modelsOpenrouterDesc: '一个 OpenRouter Key 访问多家模型。',
   modelsCustomDesc: '任意 OpenAI 兼容端点。',
-  modelsTest: '测试',
-  modelsTesting: '测试中…',
-  modelsFineTunePrefix: '各分析角色与 Steward 的独立模型分配可在 ',
+  modelsFineTunePrefix: '各分析角色与 Steward 的独立模型选择与实测可在 ',
   modelsFineTuneLink: 'Settings → Models',
-  modelsFineTuneSuffix: ' 中细调。',
+  modelsFineTuneSuffix: ' 中进行。',
 
   // Tour items
   tourHomeTitle: 'Home 与 Areas',
@@ -269,9 +267,7 @@ const EN_MESSAGES: Record<keyof typeof ZH_MESSAGES, string> = {
   modelsGeminiDesc: 'Gemini models with a Google AI Studio API key.',
   modelsOpenrouterDesc: 'Models from multiple vendors with one OpenRouter key.',
   modelsCustomDesc: 'Any OpenAI-compatible API endpoint.',
-  modelsTest: 'Test',
-  modelsTesting: 'Testing…',
-  modelsFineTunePrefix: 'Per-role and Steward model picks live in ',
+  modelsFineTunePrefix: 'Per-role model selection and live tests live in ',
   modelsFineTuneLink: 'Settings → Models',
   modelsFineTuneSuffix: '.',
 
