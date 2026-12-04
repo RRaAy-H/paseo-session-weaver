@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 
 import { healthOf } from '../../src/domain/modules/read.ts';
 import { TEMPLATE_IDS } from '../../src/domain/modules/templates.ts';
-import { projectRoute, recordRoute, sessionMapRoute } from '../client/base/address.ts';
+import { boardAddressRoute, projectRoute, recordRoute, sessionMapRoute } from '../client/base/address.ts';
 import { isStale } from '../client/base/data.ts';
 import { ago, layoutFor } from '../client/base/layout.ts';
 import { checkFixtures, createFakeBase } from '../preview/fake-base.ts';
@@ -13,7 +13,7 @@ const key = (read: string, input: object) => ['task-base', 'host-1', read, input
 const change = (parts: Partial<{ home: boolean; projects: string[]; sessions: string[] }>) => ({ home: false, projects: [], sessions: [], ...parts });
 
 test('the center becoming ready makes every cached read stale', () => {
-  for (const read of ['home', 'project', 'module', 'sessions', 'session-map', 'briefing', 'areas', 'record', 'project-changes', 'search', 'map-queue']) {
+  for (const read of ['home', 'project', 'module', 'sessions', 'session-map', 'briefing', 'areas', 'record', 'project-changes', 'search', 'map-queue', 'overview', 'citation.labels']) {
     expect(isStale('ready', key(read, {}))).toBe(true);
   }
 });
@@ -149,4 +149,17 @@ test('sessionMapRoute opens bare session addresses while recordRoute leaves them
   });
   expect(sessionMapRoute('s:abcd1234#12')).toBeUndefined();
   expect(sessionMapRoute('chunk:1')).toBeUndefined();
+});
+
+test('overview and citation.labels refresh on relevant base.changes events, and boardAddressRoute resolves citations', () => {
+  expect(isStale(change({ home: true }), key('overview', {}))).toBe(true);
+  expect(isStale(change({ sessions: ['s:ab12'] }), key('overview', {}))).toBe(true);
+  expect(isStale(change({ projects: ['p_1'] }), key('overview', {}))).toBe(false);
+  expect(isStale(change({ projects: ['p_1'] }), key('citation.labels', { refs: ['p_1'] }))).toBe(true);
+  expect(isStale(change({}), key('citation.labels', { refs: ['p_1'] }))).toBe(false);
+
+  expect(boardAddressRoute('p_1')).toEqual({ screenId: 'base-project', params: { id: 'p_1' } });
+  expect(boardAddressRoute('q_abc')).toEqual({ screenId: 'base-record', params: { address: 'question:q_abc' } });
+  expect(boardAddressRoute('s:ab12#c3')).toEqual({ screenId: 'base-record', params: { address: 's:ab12#c3' } });
+  expect(boardAddressRoute('invalid')).toBeUndefined();
 });

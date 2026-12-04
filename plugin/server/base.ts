@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
 
 import { ContextAddressError, parseAddress, parseChapterAddress } from '../../src/context/address.ts';
-import { markOverviewRead, resolveSession } from '../../src/context/read.ts';
+import { markOverviewRead, readOverview, resolveSession } from '../../src/context/read.ts';
 import { getSessionMap, readChapter } from '../../src/context/session-map.ts';
 import { extractSessionExtras } from '../../src/context/session-nodes.ts';
 import { explicitItem } from '../../src/context/upstream.ts';
@@ -16,27 +16,32 @@ import { getModuleItems, getProjectBoard, listBoardSessions } from '../../src/do
 import { sessionLinks } from '../../src/domain/read.ts';
 import { OpRejected, type DomainDeps } from '../../src/domain/types.ts';
 import type { OverviewSources } from '../../src/mcp/context-tools.ts';
+import type { RunningCenter } from '../../src/server/center.ts';
 import type { ChangeFeed } from '../../src/server/change-feed.ts';
-import { collectionHealth } from '../../src/server/coverage.ts';
+import { collectionHealth, configuredSources } from '../../src/server/coverage.ts';
+import { requestSync } from '../../src/server/http.ts';
 import { searchBase } from '../../src/server/search.ts';
-import { mergeTarget } from '../../src/server/sessions-repo.ts';
+import { listSessions, mergeTarget } from '../../src/server/sessions-repo.ts';
 import { assignShortIds } from '../../src/shared/session-key.ts';
 import type { StreamMessage } from '../../src/shared/stream-protocol.ts';
-import { mapQueueProgress, readMapLanguage } from '../../src/understand/chapters.ts';
+import {
+  mapQueue, mapQueueProgress, queueMapBackfill, readMapLanguage, retryFailedMaps, reweaveSessionMap, writeMapLanguage,
+} from '../../src/understand/chapters.ts';
 import type { SchedulerActivity } from '../../src/understand/scheduler.ts';
 import {
   baseAreas, baseAreasWrite, baseBriefing, baseChanges, baseHome, baseMapQueue, baseModule, baseOperate, baseProject, baseProjectChanges, baseRecord, baseSearch,
-  baseSeen, baseSessionMap, baseSessions, baseWorkspace,
+  baseSeen, baseSessionMap, baseSessions, baseWorkspace, boardCitationLabels, boardOverview, boardSessionMaps, boardSync,
 } from '../shared/base.ts';
 
 import { readBoardSource } from './board-source.ts';
 import { citationLabels } from './citation-labels.ts';
 
 type Available = { db: DatabaseSync; feed: ChangeFeed; sources: OverviewSources };
+type AgentLocation = { agentId: string; serverId: string };
 type BaseOptions = {
   center(): Promise<Available | { reason: string }>;
   /** The center for a write; rejects while there is none. */
-  writer(): Promise<{ db: DatabaseSync; deps: DomainDeps }>;
+  writer(): Promise<{ db: DatabaseSync; deps: DomainDeps; scheduler?: RunningCenter['scheduler'] }>;
   now(): Date;
   whenReady(listen: () => void): () => void;
   /** Optional hook invoked when a session map is opened so missing/stale maps and turn headers can be prioritized. */
@@ -303,6 +308,92 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
     markOverviewRead(db, USER_READER, deps.now(), Math.min(through, newest));
     homeChanged();
     return { ok: true as const };
+  });
+
+  server.handle(boardOverview, ({ markRead }) => read(({ db, sources }, now) => {
+    const overview = readOverview(db, now, 'panel', sources, 'en');
+    const sessions = listSessions(db, {}, now);
+    const byKey = new Map(sessions.map((session) => [session.key, session]));
+    const byAddress = new Map(sessions.map((session) => ['s:' + session.short_id, session]));
+    const agent = db.prepare(agentObservation);
+    const question = db.prepare('SELECT project_id, session_key FROM questions WHERE id=?');
+    const title = db.prepare('SELECT title FROM projects WHERE id=? AND deleted_at IS NULL');
+    const targets = Object.fromEntries(overview.pending.map(({ ref }) => {
+      const q = ref.startsWith('q_') ? question.get(ref) : undefined;
+      const session = q?.session_key ? byKey.get(String(q.session_key)) : byAddress.get(ref);
+      const project = q?.project_id ? String(q.project_id) : ref.startsWith('p_') ? ref : null;
+      const projectTitle = project ? title.get(project)?.title : null;
+      return [ref, {
+        address: session ? 's:' + session.short_id : null,
+        agent: session ? (agent.get(session.key) as AgentLocation | undefined) ?? null : null,
+        project,
+        projectTitle: typeof projectTitle === 'string' ? projectTitle : null,
+      }];
+    }));
+    const gaps = new Map(overview.sources.map((s) => [s.id, s]));
+    const configured = configuredSources(db, sources.config);
+    const observations = sessions.flatMap((s) => s.sources).filter((o) => configured.has(o.source_id));
+    const contentGaps = observations.reduce((count, o) => count + o.gaps, 0);
+    const incomplete = observations.filter((o) => o.content_state && o.content_state !== 'current').length;
+    const machines = [...configured].map(([id, source]) => ({
+      id,
+      machine: source.machine,
+      state: gaps.get(id)?.state ?? 'ok',
+      last_sync: gaps.get(id)?.last_sync ?? null,
+    }));
+    const hosts = sources.config.paseoHostSelection?.();
+    if (markRead) markOverviewRead(db, 'panel', now, overview.last_event_id);
+    return {
+      overview,
+      targets,
+      contentGaps,
+      incomplete,
+      at: now.toISOString(),
+      machines,
+      excluded: hosts ? hosts.total - hosts.selected.length : 0,
+      usage: sources.toolUsage?.() ?? null,
+    };
+  }));
+  server.handle(boardCitationLabels, ({ refs }) => read(({ db }) => citationLabels(db, refs)));
+  server.handle(boardSync, async () => {
+    const sync = requestSync((await options.writer()).scheduler ?? null);
+    if ('error' in sync) return { status: 'rejected' as const, code: sync.error, message: 'Enable analysis to sync.' };
+    return sync;
+  });
+  server.handle(boardSessionMaps, async (request) => {
+    const { db, deps, scheduler } = await options.writer();
+    let changed = 0;
+    if (request.action === 'backfill') {
+      changed = queueMapBackfill(db, deps.now(), request.limit);
+      scheduler?.requestManualWeave?.();
+    } else if (request.action === 'retry') {
+      changed = retryFailedMaps(db);
+      scheduler?.resetErrors?.();
+      scheduler?.requestManualWeave?.();
+    } else if (request.action === 'set_mode') {
+      scheduler?.setWeavingMode?.(request.mode);
+    } else if (request.action === 'set_language') {
+      writeMapLanguage(db, request.language, deps.now());
+    } else if (request.action === 'resume') {
+      scheduler?.resumeNow?.();
+    } else if (request.action === 'reweave') {
+      const parsed = parseAddress(request.session);
+      if (parsed.kind !== 'session') throw new ContextAddressError('Expected a session address');
+      const key = mergeTarget(db, resolveSession(db, parsed.session).key);
+      if (reweaveSessionMap(db, deps.now(), key)) {
+        changed = 1;
+        scheduler?.prioritizeSessionMap?.(key);
+        scheduler?.prioritizeTurnHeaders?.(key);
+        scheduler?.requestManualWeave?.();
+      }
+    }
+    const weavingMode = scheduler?.getWeavingMode?.();
+    return {
+      changed,
+      ...mapQueue(db),
+      ...(weavingMode ? { weavingMode } : {}),
+      ...(request.action === 'set_language' ? { mapLanguage: readMapLanguage(db) } : {}),
+    };
   });
 
   server.handle(baseChanges, (_, { push, signal }) => {

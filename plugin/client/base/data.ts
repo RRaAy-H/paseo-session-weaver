@@ -18,7 +18,15 @@ const CLOCK_MS = 60_000;
 const CLOCKED_READS = ['home', 'briefing', 'project'];
 
 const BaseContext = createContext<Surface | null>(null);
+/** Lightweight provider for contexts (like native timeline rows) that share the host query cache without a screen-wide subscription. */
+export const BaseProvider = BaseContext.Provider;
 export const useBase = (): Surface => useContext(BaseContext)!;
+
+/** Overrides `openScreen` for a nested surface (such as Steward's split pane). */
+export function BaseNavigationProvider({ openScreen, children }: Pick<Surface, 'openScreen'> & { children: ReactNode }): ReactElement {
+  const surface = useBase();
+  return createElement(BaseContext.Provider, { value: { ...surface, openScreen } }, children);
+}
 
 /**
  * Whether a `base.changes` event makes the read cached under `queryKey` (`[BASE_KEY, host, read, input]`) stale. The
@@ -31,6 +39,8 @@ export function isStale(change: Change, queryKey: readonly unknown[]): boolean {
   const read = String(queryKey[2]);
   const input = queryKey[3] as { id?: string; project?: string; session?: string; address?: string };
   if (read === 'home' || read === 'briefing' || read === 'areas' || read === 'search' || read === 'workspace') return change.home;
+  if (read === 'overview') return change.home || change.sessions.length > 0;
+  if (read === 'citation.labels') return change.home || change.projects.length > 0 || change.sessions.length > 0;
   if (read === 'project') return change.projects.includes(input.id!);
   if (read === 'sessions' && input.project === undefined) return change.home;
   if (read === 'module' || read === 'sessions' || read === 'project-changes') return change.projects.includes(input.project!);

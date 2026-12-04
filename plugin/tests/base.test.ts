@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-import { readItem, readTurn } from '../../src/context/read.ts';
+import { readItem, readOverview, readTurn } from '../../src/context/read.ts';
 import { getSessionMap, readChapter } from '../../src/context/session-map.ts';
 import { extractSessionExtras } from '../../src/context/session-nodes.ts';
 import { execute } from '../../src/domain/execute.ts';
@@ -10,6 +10,7 @@ import type { OpName } from '../../src/domain/ops.ts';
 import { ChangeFeed } from '../../src/server/change-feed.ts';
 import { collectionHealth } from '../../src/server/coverage.ts';
 import { disabledStatus } from '../../src/understand/status.ts';
+import type { Scheduler } from '../../src/understand/scheduler.ts';
 import { agent, config, event, OTHER_SOURCE, OTHER_TOKEN, PaseoWriter, startCenter, type Center } from '../../tests/helpers/center.ts';
 import { registerBase } from '../server/base.ts';
 import { citationLabels } from '../server/citation-labels.ts';
@@ -19,6 +20,7 @@ let feed: ChangeFeed;
 let writer: PaseoWriter;
 let isRunning: boolean;
 let ids: number;
+let scheduler: Scheduler | null;
 const handle = vi.fn();
 const remote = config.paseoCollectors![OTHER_SOURCE].serverId;
 const KEY = 'claude:abcd1234';
@@ -28,7 +30,8 @@ const deps = { now: () => center.now, newId: (prefix: string) => `${prefix}_${++
 const says = (text: string, ...turns: number[]) => JSON.stringify({ text, turns });
 
 async function call(name: string, input: object = {}) {
-  const [contract, invoke] = handle.mock.calls.find(([rpc]) => rpc.name === 'base.' + name)!;
+  const fullName = name.includes('.') && name.startsWith('board.') ? name : 'base.' + name;
+  const [contract, invoke] = handle.mock.calls.find(([rpc]) => rpc.name === fullName)!;
   return contract.output.parse(await invoke(contract.input.parse(input)));
 }
 function user(op: OpName, args: object) {
@@ -72,9 +75,10 @@ beforeEach(async () => {
   user('link_session', { project, session: KEY });
   user('set_template', { project, template: 'build' });
   handle.mockClear();
+  scheduler = null;
   registerBase({ handle }, {
     center: async () => isRunning ? { db: center.db, feed, sources: { config, startedAt: center.now } } : { reason: 'The center is not ready yet.' },
-    writer: async () => ({ db: center.db, deps }),
+    writer: async () => ({ db: center.db, deps, scheduler }),
     now: () => center.now, whenReady: () => () => {},
   });
 });
@@ -567,4 +571,109 @@ test('base.map-queue enriches coverage and live worker activity when schedulerAc
       lastMappedAt: center.now.toISOString(),
     },
   });
+});
+
+test('board.overview preserves overview order, panel reader unread window, and remote agent targets.', async () => {
+  const sources = { config, startedAt: center.now };
+  const first = (await call('board.overview')).value;
+  expect(first.overview).toEqual(readOverview(center.db, center.now, 'panel', sources, 'en'));
+  expect(first.machines.some((m: { id: string }) => m.id === OTHER_SOURCE)).toBe(true);
+  // Adding a user blocker creates an unread change that markRead clears for subsequent reads.
+  user('set_blocker', { project, text: 'Approve scope', kind: 'user' });
+  expect((await call('board.overview', { markRead: true })).value.overview.changes).toHaveLength(1);
+  expect((await call('board.overview')).value.overview.changes).toEqual([]);
+});
+
+test('board.citation.labels resolves exact records across mixed kinds, follows merges, and caps batch size at 80.', async () => {
+  const { db } = center;
+  db.prepare('UPDATE sessions SET title=? WHERE key=?').run('Review imports', KEY);
+  const named = { now: () => center.now, newId: (prefix: string) => prefix + '_named' };
+  execute(db, named, { op: 'upsert_todo', args: { project, title: 'Ship the collector' }, actor: 'user' });
+  execute(db, named, { op: 'upsert_milestone', args: { project, title: 'First release' }, actor: 'user' });
+  execute(db, named, { op: 'set_blocker', args: { project, text: 'Waiting for approval', kind: 'user' }, actor: 'user' });
+  execute(db, named, { op: 'record_decision', args: { project, text: 'Use SQLite' }, actor: 'user' });
+  db.prepare("INSERT INTO questions (id,prompt) VALUES ('q_named','Ready to publish?')").run();
+  const ev = db.prepare("SELECT id FROM events WHERE op='upsert_todo'").get()!;
+  const chunk = db.prepare('SELECT id FROM chunks LIMIT 1').get()!;
+  const digest = db.prepare("INSERT INTO digests (session_key, json) VALUES (?, '{}')").run(KEY).lastInsertRowid;
+  const expected = {
+    [project]: 'Importer',
+    t_named: 'Ship the collector',
+    m_named: 'First release',
+    b_named: 'Waiting for approval',
+    d_named: 'Use SQLite',
+    q_named: 'Ready to publish?',
+    'question:q_named': 'Ready to publish?',
+    ['event:' + ev.id]: 'Save task · 6 Nov',
+    ['chunk:' + chunk.id + '#L1']: 'Review imports · Excerpt · 6 Nov · L1',
+    ['digest:' + digest]: 'Review imports · Digest',
+    [address]: 'Review imports',
+    [address + '#1']: 'Review imports · Turn 1',
+    [address + '#1.1']: 'Review imports · Turn 1 · Item 1',
+  };
+  expect((await call('board.citation.labels', {
+    refs: [...Object.keys(expected), address + '#2', address + '#1.3', address + '#bad', 't_missing', 'chunk:987654321', '__proto__', project],
+  })).value).toEqual(expected);
+
+  // Follow merged session keys and omit ambiguous short-id prefixes.
+  db.prepare("INSERT INTO sessions(key,title,merged_into) VALUES ('pending:mac:old-alias','Old title',?)").run(KEY);
+  db.prepare("INSERT INTO sessions(key,title) VALUES ('codex:abcd1234-other','Other session')").run();
+  const mergedDigest = db.prepare("INSERT INTO digests (session_key,json) VALUES ('pending:mac:old-alias','{}')").run().lastInsertRowid;
+  expect((await call('board.citation.labels', { refs: [address, address + '#1', 's:old-alias#1.1', 'digest:' + mergedDigest] })).value).toEqual({
+    's:old-alias#1.1': 'Review imports · Turn 1 · Item 1',
+    ['digest:' + mergedDigest]: 'Review imports · Digest',
+  });
+
+  db.prepare("UPDATE projects SET deleted_at=? WHERE id=?").run(center.now.toISOString(), project);
+  expect((await call('board.citation.labels', { refs: [project, 't_named', 'm_named', 'd_named', 'b_named'] })).value).toEqual({});
+  await expect(call('board.citation.labels', { refs: Array(81).fill(address) })).rejects.toThrow();
+});
+
+test('board.sync rejects when analysis is disabled and requests one manual sync when scheduler is wired.', async () => {
+  expect(await call('board.sync', {})).toEqual({ status: 'rejected', code: 'understanding_disabled', message: 'Enable analysis to sync.' });
+  const requestSync = vi.fn();
+  scheduler = { requestSync } as unknown as Scheduler;
+  expect(await call('board.sync', {})).toEqual({ accepted: true });
+  expect(requestSync).toHaveBeenCalledTimes(1);
+});
+
+test('board.session-maps supports backfill, retry, mode/language switching, resume, and reweave.', async () => {
+  const turn = center.db.prepare("INSERT INTO turns(session_key, n, first_key, last_key, tool_calls, tool_failures, has_user) VALUES (?, 1, 'msg:1', 'msg:1', 0, 0, 1)");
+  for (const session of ['codex:session1', 'codex:session2']) {
+    center.db.prepare('INSERT OR IGNORE INTO sessions(key, lifecycle) VALUES (?, ?)').run(session, 'ended');
+    turn.run(session);
+  }
+  let mode: 'auto' | 'on_demand' | 'paused' = 'auto';
+  const requestManualWeave = vi.fn();
+  const resetErrors = vi.fn();
+  const resumeNow = vi.fn();
+  const prioritizeSessionMap = vi.fn();
+  const prioritizeTurnHeaders = vi.fn();
+  scheduler = {
+    getWeavingMode: () => mode,
+    setWeavingMode: (next: 'auto' | 'on_demand' | 'paused') => { mode = next; },
+    requestManualWeave,
+    resetErrors,
+    resumeNow,
+    prioritizeSessionMap,
+    prioritizeTurnHeaders,
+  } as unknown as Scheduler;
+
+  expect(await call('board.session-maps', { action: 'backfill', limit: 1 })).toEqual({ changed: 1, due: 1, stopped: 0, unmapped: 1, weavingMode: 'auto' });
+  expect(await call('board.session-maps', { action: 'backfill', limit: 5 })).toEqual({ changed: 1, due: 2, stopped: 0, unmapped: 0, weavingMode: 'auto' });
+
+  center.db.exec("UPDATE session_maps SET failures=3 WHERE session_key IN ('codex:session1', 'codex:session2')");
+  expect(await call('board.session-maps', { action: 'backfill', limit: 5 })).toEqual({ changed: 0, due: 2, stopped: 2, unmapped: 0, weavingMode: 'auto' });
+  expect(await call('board.session-maps', { action: 'retry' })).toEqual({ changed: 2, due: 2, stopped: 0, unmapped: 0, weavingMode: 'auto' });
+  expect(resetErrors).toHaveBeenCalledTimes(1);
+
+  expect(await call('board.session-maps', { action: 'set_mode', mode: 'on_demand' })).toMatchObject({ changed: 0, weavingMode: 'on_demand' });
+  expect(await call('board.session-maps', { action: 'set_language', language: 'zh' })).toMatchObject({ changed: 0, weavingMode: 'on_demand', mapLanguage: 'zh' });
+  expect(await call('board.session-maps', { action: 'resume' })).toMatchObject({ changed: 0 });
+  expect(resumeNow).toHaveBeenCalledTimes(1);
+
+  expect(await call('board.session-maps', { action: 'reweave', session: address })).toMatchObject({ changed: 1 });
+  expect(prioritizeSessionMap).toHaveBeenCalledWith(KEY);
+  expect(prioritizeTurnHeaders).toHaveBeenCalledWith(KEY);
+  expect(requestManualWeave).toHaveBeenCalled();
 });

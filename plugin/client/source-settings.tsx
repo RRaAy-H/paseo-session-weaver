@@ -1,7 +1,6 @@
 import { useRpc } from '@getpaseo/plugin/client';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { boardOverview } from '../shared/board.ts';
-import { boardSync } from '../shared/board-writes.ts';
+import { boardOverview, boardSync } from '../shared/base.ts';
 import { localTime } from '../../src/shared/board-time.ts';
 import { SettingsAction, SettingsBadge, SettingsRow, SettingsSection, type SettingsTone } from './settings-look.tsx';
 
@@ -15,7 +14,7 @@ const STATES: Record<string, { label: string; tone: SettingsTone }> = {
 export function SourceSettings({ hostId }: { hostId: string }) {
   const read = useRpc(boardOverview);
   const sync = useRpc(boardSync);
-  const status = useQuery({ queryKey: ['task-board', hostId, 'overview', {}], queryFn: () => read({}), refetchInterval: 10_000 });
+  const status = useQuery({ queryKey: ['task-base', hostId, 'overview', {}], queryFn: () => read({}), refetchInterval: 10_000 });
   const refresh = useMutation({ mutationFn: async () => {
     const result = await sync({});
     if ('message' in result) throw new Error(result.message);

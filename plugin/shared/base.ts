@@ -30,8 +30,12 @@ const sourceLabels = z.record(text, text);
 const agent = z.object({ agentId: text, serverId: text });
 const refusal = z.object({ status: z.literal('rejected'), code: text, message: text });
 
+function readContract<I extends z.ZodType, V extends z.ZodType>(name: string, input: I, value: V) {
+  return defineRpc({ name, input, output: z.union([z.object({ reason: text }), z.object({ value })]) });
+}
+
 function read<I extends z.ZodType, V extends z.ZodType>(name: string, input: I, value: V) {
-  return defineRpc({ name: 'base.' + name, input, output: z.union([z.object({ reason: text }), z.object({ value })]) });
+  return readContract('base.' + name, input, value);
 }
 
 const homeLine = z.object({
@@ -272,6 +276,55 @@ export const baseOperate = defineRpc({
 export const baseAreasWrite = defineRpc({ name: 'base.areas.write', input: z.strictObject({ areas: texts }), output: z.union([z.object({ areas: texts }), refusal]) });
 /** Marks the briefing read through `through` (its `through_event_id`), so the next one starts after it. */
 export const baseSeen = defineRpc({ name: 'base.seen', input: z.strictObject({ through: z.int().nonnegative() }), output: z.object({ ok: z.literal(true) }) });
+
+const overviewSummary = z.object({
+  healthySources: z.number(),
+  undigested: z.number(),
+  refusals: z.number(),
+  last_event_id: z.number(),
+  sources: z.object({ id: text, state: text, last_sync: optionalText }).array(),
+  pending: z.looseObject({ text, since: optionalText, ref: text, reminder_key: optionalText }).array(),
+  running: z.object({ address: text, title: text.optional(), machine: text, projects: texts, turn: z.number().nullable(), age_ms: z.number().nullable(), user: text }).array(),
+  changes: z.object({ project_title: text, project_id: text, stages: z.number(), decisions: z.number(), completed_todos: z.number(), new_blockers: z.number(), cleared_blockers: z.number() }).array(),
+});
+/** Sync health, collection machines, and coverage summary. Keeps its `board.overview` wire name for v0.2.x Client Mode compatibility. */
+export const boardOverview = readContract('board.overview', z.object({ markRead: z.boolean().optional() }), z.object({
+  overview: overviewSummary,
+  contentGaps: z.number(),
+  incomplete: z.number(),
+  targets: z.record(text, z.object({ address: optionalText, project: optionalText, projectTitle: optionalText.optional(), agent: agent.nullable() })),
+  at: text,
+  machines: z.object({ id: text, machine: text, state: text, last_sync: optionalText }).array(),
+  excluded: z.number(),
+  usage: z.object({ used: z.number(), limit: z.number(), oldest: optionalText, blocked: z.boolean() }).nullable(),
+}));
+/** Human-readable titles for Steward citation references. Keeps its `board.citation.labels` wire name for v0.2.x compatibility. */
+export const boardCitationLabels = readContract('board.citation.labels', z.object({ refs: z.array(text).max(80) }), z.record(text, text));
+/** Requests an immediate collection/analysis sync. Keeps its `board.sync` wire name for v0.2.x compatibility. */
+export const boardSync = defineRpc({ name: 'board.sync', input: empty, output: z.union([z.object({ accepted: z.literal(true) }), refusal]) });
+/**
+ * Maintenance and controls for session maps (backfill, retry, weaving mode, map language, resume, reweave).
+ * Keeps its `board.session-maps` wire name for v0.2.x Client Mode compatibility.
+ */
+export const boardSessionMaps = defineRpc({
+  name: 'board.session-maps',
+  input: z.discriminatedUnion('action', [
+    z.strictObject({ action: z.literal('backfill'), limit: z.int().min(1).max(500) }),
+    z.strictObject({ action: z.literal('retry') }),
+    z.strictObject({ action: z.literal('set_mode'), mode: weavingMode }),
+    z.strictObject({ action: z.literal('set_language'), language: mapLanguage }),
+    z.strictObject({ action: z.literal('resume') }),
+    z.strictObject({ action: z.literal('reweave'), session: id }),
+  ]),
+  output: z.object({
+    changed: z.int(),
+    due: z.int(),
+    stopped: z.int(),
+    unmapped: z.int(),
+    weavingMode: weavingMode.optional(),
+    mapLanguage: mapLanguage.optional(),
+  }),
+});
 
 /**
  * What to read again. `ready`: everything (the center just became available). Otherwise `home` covers `base.home`,

@@ -2,7 +2,7 @@ import { useAgent, type PluginClientContext, type PluginTimelineItemProps } from
 import { Markdown } from '@getpaseo/plugin/client/ui';
 import { z } from 'zod';
 
-import { BoardProvider } from './board-ui.tsx';
+import { BaseProvider } from './base/data.ts';
 import { StewardAnswer } from './steward-answer.tsx';
 import { stewardCitations } from './steward-citations.ts';
 
@@ -17,9 +17,9 @@ function NativeAnswer({ agentId, item, host, layout, theme, links }: PluginTimel
   const openSource: Links['openScreen'] = input => links.openScreen({
     ...input, params: { ...input.params, stewardAgentId: agentId },
   });
-  return <BoardProvider value={{ host, layout, theme, ...links }}>
+  return <BaseProvider value={{ host, layout, theme, ...links }}>
     <StewardAnswer text={item.data.text} openScreen={openSource} />
-  </BoardProvider>;
+  </BaseProvider>;
 }
 
 export function stewardTimeline(client: PluginClientContext) {

@@ -1,4 +1,4 @@
-import { boardAddressRoute } from './board-address.ts';
+import { boardAddressRoute } from './base/address.ts';
 
 export type Citation = {
   text: string;

@@ -5,8 +5,7 @@ import { useState, type ReactElement } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 
 import { localTime } from '../../../src/shared/board-time.ts';
-import { baseAreas, baseAreasWrite, baseChanges, baseMapQueue } from '../../shared/base.ts';
-import { boardSessionMaps } from '../../shared/board-writes.ts';
+import { baseAreas, baseAreasWrite, baseChanges, baseMapQueue, boardSessionMaps } from '../../shared/base.ts';
 import { SettingsAction, SettingsBadge, SettingsButton, SettingsField, SettingsRow, SettingsSection, type SettingsTone, useSettingsLook } from '../settings-look.tsx';
 
 // The base's part of the settings screen: Areas and Context Weaving & Session Maps controls.

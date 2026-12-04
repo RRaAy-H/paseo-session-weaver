@@ -2,7 +2,6 @@ import type { PluginCleanup } from '@getpaseo/plugin';
 import type { PluginClientContext, PluginScreenProps } from '@getpaseo/plugin/client';
 import type { ComponentType } from 'react';
 
-import { BoardSurface } from '../board-ui.tsx';
 import { SESSION_WEAVER_ICON } from '../brand.ts';
 import { StewardHost, StewardThreads } from '../steward.tsx';
 
@@ -31,11 +30,11 @@ export function registerBaseScreens(
   const screen = (id: string, title: string, Content: ComponentType<Pick<PluginScreenProps, 'params'>>, defaultSteward?: string): PluginCleanup => client.addScreen({
     id, title, Component: (props) => {
       const surface = { ...props, openScreen: client.openScreen, openSettings: client.openSettings };
-      return <BaseSurface surface={surface}><BoardSurface surface={surface}><StewardThreads>
+      return <BaseSurface surface={surface}><StewardThreads>
         <StewardHost active request={props.params.steward ?? defaultSteward} projectId={props.params.projectId} projectTitle={props.params.projectTitle} openSource={client.openScreen}>
           <Content params={props.params} />
         </StewardHost>
-      </StewardThreads></BoardSurface></BaseSurface>;
+      </StewardThreads></BaseSurface>;
     },
   });
   return [

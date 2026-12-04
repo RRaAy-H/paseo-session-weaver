@@ -14,8 +14,6 @@ import {
 } from '../shared/settings.ts';
 import { analysisAgents } from './analysis-agent.ts';
 import { registerBase } from './base.ts';
-import { registerBoardWrites } from './board-writes.ts';
-import { registerBoard } from './board.ts';
 import { CenterRuntime } from './center-runtime.ts';
 import { CollectorManager } from './collector-manager.ts';
 import { agentReads } from './collector/sdk.ts';
@@ -166,8 +164,6 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
 
   const reads = runtime.reads();
   const writer = () => runtime.writeContext();
-  registerBoardWrites(bridge.server, writer);
-  registerBoard(bridge.server, reads);
   registerBase(bridge.server, {
     ...reads,
     writer,

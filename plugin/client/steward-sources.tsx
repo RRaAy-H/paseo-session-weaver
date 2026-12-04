@@ -3,8 +3,8 @@ import type { PluginClientContext } from '@getpaseo/plugin/client';
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
-import { boardAddressRoute } from './board-address.ts';
-import { useBoard } from './board-ui.tsx';
+import { boardAddressRoute } from './base/address.ts';
+import { useBase } from './base/data.ts';
 import { referenceLabel } from './work-sources.ts';
 
 const types = {
@@ -15,7 +15,7 @@ const types = {
 export function StewardSources({ references, labels, openScreen }: {
   references: string[]; labels: Record<string, string>; openScreen: PluginClientContext['openScreen'];
 }) {
-  const { theme: { colors } } = useBoard();
+  const { theme: { colors } } = useBase();
   const [open, setOpen] = useState(false);
   const [selected, select] = useState<string>();
   const groups = new Map<string, string[]>();

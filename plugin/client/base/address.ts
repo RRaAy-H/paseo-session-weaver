@@ -38,3 +38,21 @@ export function sessionMapRoute(address: string): Route<'record'> | undefined {
     throw error;
   }
 }
+
+/** Resolve any Steward/board citation address into a project or record screen route. */
+export function boardAddressRoute(address: string): Route<'project' | 'record'> | undefined {
+  if (/^p_[A-Za-z0-9_-]+$/.test(address)) return projectRoute(address);
+  if (/^q_[A-Za-z0-9_-]+$/.test(address)) address = 'question:' + address;
+  if (/^(?:question:q_[A-Za-z0-9_-]+|event:[1-9]\d*|(?:chunk|digest):[1-9]\d*(?:#L[1-9]\d*(?:-L[1-9]\d*)?)?)$/.test(address)) {
+    return { screenId: SCREENS.record, params: { address } };
+  }
+  if (!address.startsWith('s:')) return;
+  if (parseChapterAddress(address) !== null) return { screenId: SCREENS.record, params: { address } };
+  try {
+    parseAddress(address);
+    return { screenId: SCREENS.record, params: { address } };
+  } catch (error) {
+    if (error instanceof ContextAddressError) return undefined;
+    throw error;
+  }
+}

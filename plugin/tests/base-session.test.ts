@@ -10,7 +10,7 @@ import {
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
 import { baseMapQueue, baseSessionMap } from '../shared/base.ts';
-import { boardSessionMaps } from '../shared/board-writes.ts';
+import { boardSessionMaps } from '../shared/base.ts';
 
 const CLOCK = new Date('2026-12-01T09:30:00Z');
 // Built from local parts, so the expected text holds in any time zone.

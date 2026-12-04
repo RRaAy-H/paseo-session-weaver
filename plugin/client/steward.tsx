@@ -2,12 +2,23 @@ import type { RpcOutput } from '@getpaseo/plugin';
 import { usePaseo, useRpc, type PluginClientContext } from '@getpaseo/plugin/client';
 import { Icon } from '@getpaseo/plugin/client/ui';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
 import { BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { askSteward } from '../shared/models.ts';
-import { Action, BoardNavigationProvider, row, useBoard, Words } from './board-ui.tsx';
-import { StewardAnswer } from './steward-answer.tsx';
+import { BaseNavigationProvider, useBase } from './base/data.ts';
+import { StewardAction, StewardAnswer } from './steward-answer.tsx';
+
+const row = { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' } as const;
+
+function Words({ children, tone = 'normal' }: { children: ReactNode; tone?: 'normal' | 'heading' | 'muted' | 'warning' }): ReactElement {
+  const { theme: { colors } } = useBase();
+  const size = { normal: 15, heading: 18, muted: 13, warning: 14 }[tone];
+  return <Text style={{
+    color: tone === 'muted' ? colors.foregroundMuted : tone === 'warning' ? colors.statusWarning : colors.foreground,
+    fontSize: size, lineHeight: size + 7, fontWeight: tone === 'heading' ? '600' : '400',
+  }}>{children}</Text>;
+}
 
 type Scope = { projectId?: string; projectTitle?: string };
 type Agent = RpcOutput<typeof askSteward>;
@@ -27,7 +38,7 @@ export function StewardThreads({ children }: { children: ReactNode }) {
 export function StewardHost({ children, request, projectId, projectTitle, active, openSource }: Scope & {
   children: ReactNode; request?: string; active: boolean; openSource: PluginClientContext['openScreen'];
 }) {
-  const { layout } = useBoard();
+  const { layout } = useBase();
   const [width, setWidth] = useState(0);
   const [scope, select] = useState<Scope>();
   const [threads, setThreads] = useContext(ThreadContext)!;
@@ -43,7 +54,7 @@ export function StewardHost({ children, request, projectId, projectTitle, active
     <View style={{ flex: 1, minHeight: 0, flexDirection: 'row' }} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
       <View style={{ flex: 1, minWidth: 0, minHeight: 0, display: scope && !split ? 'none' : 'flex' }}>{children}</View>
       {scope && <View style={{ width: split ? Math.min(420, Math.round(width * 0.34)) : '100%', minHeight: 0 }}>
-        <BoardNavigationProvider openScreen={openSource}><StewardPane key={key} active={active} scope={scope} split={split} conversation={threads[key] ?? empty} update={update} close={close} /></BoardNavigationProvider>
+        <BaseNavigationProvider openScreen={openSource}><StewardPane key={key} active={active} scope={scope} split={split} conversation={threads[key] ?? empty} update={update} close={close} /></BaseNavigationProvider>
       </View>}
     </View>
   </OpenSteward.Provider>;
@@ -52,7 +63,7 @@ export function StewardHost({ children, request, projectId, projectTitle, active
 function StewardPane({ active, scope, split, conversation, update, close }: {
   active: boolean; scope: Scope; split: boolean; conversation: Conversation; update(patch: Partial<Conversation>): void; close(): void;
 }) {
-  const { theme: { colors }, navigation, openScreen } = useBoard();
+  const { theme: { colors }, navigation, openScreen } = useBase();
   const api = usePaseo();
   const create = useRpc(askSteward);
   const cache = useQueryClient();
@@ -134,7 +145,7 @@ function StewardPane({ active, scope, split, conversation, update, close }: {
       placeholderTextColor={colors.foregroundMuted} style={{ minHeight: 76, maxHeight: 128, textAlignVertical: 'top', padding: 11,
         color: colors.foreground, borderWidth: 1, borderRadius: 8, borderColor: colors.border, backgroundColor: colors.surface0 }} />
     {error && <Words tone="warning">{error}</Words>}
-    <Action primary label={sending ? 'Sending…' : draft.trim() || agent ? 'Send question' : 'Get a briefing'}
+    <StewardAction primary label={sending ? 'Sending…' : draft.trim() || agent ? 'Send question' : 'Get a briefing'}
       disabled={sending || (!!agent && (!draft.trim() || timeline.data?.status !== 'idle'))} onPress={() => void send()} />
   </View>;
 
@@ -168,10 +179,10 @@ function StewardPane({ active, scope, split, conversation, update, close }: {
             <Words tone={message.role === 'Error' ? 'warning' : 'muted'}>{message.role}</Words>
             {message.role === 'Steward' ? <StewardAnswer text={message.text} openScreen={openScreen} /> : <Words>{message.text}</Words>}
           </View>)}
-          {timeline.isError ? <><Words tone="warning">{timeline.error.message}</Words><Action label="Retry" onPress={() => void timeline.refetch()} /></>
+          {timeline.isError ? <><Words tone="warning">{timeline.error.message}</Words><StewardAction label="Retry" onPress={() => void timeline.refetch()} /></>
             : timeline.data?.permissions ? <Words tone="warning">Open the conversation to review the permission request.</Words>
             : <Words tone="muted">{timeline.isPending ? 'Loading conversation…' : timeline.data.status === 'running' ? 'Steward is working…' : timeline.data.status === 'idle' ? 'Ready for a follow-up.' : timeline.data.status}</Words>}
-          {navigation && <Action label="Open conversation in Paseo" onPress={() => navigation.openAgent(agent)} />}
+          {navigation && <StewardAction label="Open conversation in Paseo" onPress={() => navigation.openAgent(agent)} />}
         </>}
       </ScrollView>
       {agent && <View style={{ padding: 14, borderTopWidth: 1, borderColor: colors.border }}>{composer}</View>}

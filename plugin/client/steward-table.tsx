@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { Pressable, Text, View, type TextStyle } from 'react-native';
 
 import type { Citation } from './steward-citations.ts';
-import { useBoard } from './board-ui.tsx';
+import { useBase } from './base/data.ts';
 import type { AnswerBlock, Inline } from './steward-answer-model.ts';
 
 type Table = Extract<AnswerBlock, { kind: 'table' }>;
@@ -12,7 +12,7 @@ type Rich = (parts: Inline, style?: TextStyle, header?: boolean, lines?: number)
 export function StewardTable({ table, wide, rich, sourceLabel, open }: {
   table: Table; wide: boolean; rich: Rich; sourceLabel(c: Citation): string; open(c: Citation): void;
 }) {
-  const { theme: { colors } } = useBoard();
+  const { theme: { colors } } = useBase();
   const [expandedCell, setExpandedCell] = useState<string>();
   const [openRow, setOpen] = useState<number | null>(0);
   const columns = table.rows.reduce((n, cells) => Math.max(n, cells.length), table.headers.length);

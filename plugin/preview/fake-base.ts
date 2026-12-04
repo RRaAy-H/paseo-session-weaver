@@ -6,9 +6,8 @@ import { listLabel, MODULES, modulesOf, positionOf, slotLabel, slotOf, type Temp
 import { PRIORITIES, type Priority, type Stage } from '../../src/shared/vocab.ts';
 import {
   baseAreas, baseAreasWrite, baseBriefing, baseHome, baseMapQueue, baseModule, baseOperate, baseProject, baseProjectChanges, baseRecord, baseSearch, baseSeen, baseSessionMap,
-  baseSessions,
+  baseSessions, boardSessionMaps,
 } from '../shared/base.ts';
-import { boardSessionMaps } from '../shared/board-writes.ts';
 import { onboardingAct, onboardingStatus } from '../shared/onboarding.ts';
 
 import { chaptersOf, CJK, excerptRecord, sessionMapOf, sessionRecord, type Session } from './fake-sessions.ts';

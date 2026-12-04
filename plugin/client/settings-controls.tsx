@@ -61,7 +61,6 @@ function useInvalidateCenterQueries() {
   const queryClient = useQueryClient();
   return () => {
     void queryClient.invalidateQueries({ queryKey: ['task-manager-center-status'] });
-    void queryClient.invalidateQueries({ queryKey: ['task-board'] });
     void queryClient.invalidateQueries({ queryKey: ['task-base'] });
     void queryClient.invalidateQueries({ queryKey: ['task-manager-areas'] });
     void queryClient.invalidateQueries({ queryKey: ['task-manager-map-queue'] });

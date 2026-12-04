@@ -1,4 +1,4 @@
-import { boardAddressRoute } from './board-address.ts';
+import { boardAddressRoute } from './base/address.ts';
 import { stewardCitations, type Citation } from './steward-citations.ts';
 
 type Span = { text: string; citation?: Citation; style?: 'strong' | 'code' };

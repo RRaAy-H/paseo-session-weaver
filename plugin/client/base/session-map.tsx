@@ -8,8 +8,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
-import { baseSessionMap } from '../../shared/base.ts';
-import { boardSessionMaps } from '../../shared/board-writes.ts';
+import { baseSessionMap, boardSessionMaps } from '../../shared/base.ts';
 
 import { projectRoute, recordRoute, SCREENS } from './address.ts';
 import { BaseSurface, useBase, useBaseQuery } from './data.ts';

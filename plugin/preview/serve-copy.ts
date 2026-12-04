@@ -12,11 +12,9 @@ import { createServer } from 'vite';
 import { defaultDeps } from '../../src/domain/types.ts';
 import { ChangeFeed } from '../../src/server/change-feed.ts';
 import { openDb } from '../../src/server/db.ts';
-import { createMergePreviews } from '../../src/server/merge-routes.ts';
 import { disabledStatus } from '../../src/understand/status.ts';
 import { registerBase } from '../server/base.ts';
-import { registerBoardWrites } from '../server/board-writes.ts';
-import { boardSessionMaps } from '../shared/board-writes.ts';
+import { boardCitationLabels, boardOverview, boardSessionMaps, boardSync } from '../shared/base.ts';
 
 // The preview on real data: the plugin's own handlers (`registerBase`, and the Session maps write the settings use)
 // over a COPY of a center's database, behind a local server the preview's Vite server proxies to.
@@ -62,9 +60,9 @@ const plugin: Pick<PluginServerContext, 'handle'> = {
     served.set(contract.name, { contract, serve });
   },
 };
-registerBase(plugin, { center: async () => ({ db, feed, sources }), writer: async () => ({ db, deps }), now: () => new Date(), whenReady: () => () => {} });
-registerBoardWrites(plugin, async () => ({ db, deps, previews: createMergePreviews(db, deps, null), scheduler: null, sources }));
-const isAnswered = (method: string): boolean => method.startsWith('base.') || method === boardSessionMaps.name;
+registerBase(plugin, { center: async () => ({ db, feed, sources }), writer: async () => ({ db, deps, scheduler: null }), now: () => new Date(), whenReady: () => () => {} });
+const PREVIEW_EXTRA_METHODS = new Set<string>([boardSessionMaps.name, boardOverview.name, boardCitationLabels.name, boardSync.name]);
+const isAnswered = (method: string): boolean => method.startsWith('base.') || PREVIEW_EXTRA_METHODS.has(method);
 // What Paseo's agent list would give: every agent of a Paseo host the copy has collected, the latest seen first.
 const agents = db.prepare(`SELECT o.external_id AS agentId, s.server_id AS serverId, coalesce(o.cwd, 'workspace-none') AS workspaceId,
   coalesce(nullif(session.title, ''), o.external_id) AS title FROM session_sources o JOIN ingest_sources s USING(source_id)

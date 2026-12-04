@@ -8,8 +8,7 @@ import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import manifest from '../paseo-plugin.json' with { type: 'json' };
 import pkg from '../package.json' with { type: 'json' };
 import overview from '../OVERVIEW.md';
-import { baseAreas, baseMapQueue } from '../shared/base.ts';
-import { boardOverview } from '../shared/board.ts';
+import { baseAreas, baseMapQueue, boardOverview } from '../shared/base.ts';
 import { modelSettings } from '../shared/models.ts';
 import { onboardingAct, setupEntryState } from '../shared/onboarding.ts';
 import { catalogOverview, centerStatus, settings } from '../shared/settings.ts';
@@ -364,7 +363,7 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
   const remoteUrl = centerQuery.data?.remoteUrl ?? '';
 
   const overviewQuery = useQuery({
-    queryKey: ['task-board', props.host.id, 'overview', {}],
+    queryKey: ['task-base', props.host.id, 'overview', {}],
     queryFn: () => readOverview({}),
     enabled: category === 'general' || category === 'sources',
     staleTime: 10_000,

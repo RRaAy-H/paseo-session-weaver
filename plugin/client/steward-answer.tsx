@@ -1,11 +1,11 @@
 import { Icon } from '@getpaseo/plugin/client/ui';
 import { useRpc, type PluginClientContext } from '@getpaseo/plugin/client';
 import { useQueries } from '@tanstack/react-query';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { Platform, Pressable, Text, View, type TextStyle } from 'react-native';
 
-import { boardCitationLabels } from '../shared/board.ts';
-import { Action, Card, useBoard } from './board-ui.tsx';
+import { boardCitationLabels } from '../shared/base.ts';
+import { useBase } from './base/data.ts';
 import { answerSections, parseStewardAnswer, rawCitation, type AnswerBlock, type Inline } from './steward-answer-model.ts';
 import type { Citation } from './steward-citations.ts';
 import { StewardTable } from './steward-table.tsx';
@@ -14,8 +14,26 @@ import { StewardSources } from './steward-sources.tsx';
 type OpenScreen = PluginClientContext['openScreen'];
 const mono = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
+export function StewardAction({ label, onPress, selected = false, disabled = false, primary = false }: {
+  primary?: boolean; disabled?: boolean; label: string; onPress(): void; selected?: boolean;
+}): ReactElement {
+  const { theme: { colors } } = useBase();
+  return <Pressable accessibilityRole="button" accessibilityState={{ selected, disabled }} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => ({
+      opacity: disabled ? 0.45 : pressed ? 0.75 : 1, maxWidth: '100%', alignSelf: 'flex-start', borderRadius: 6,
+      paddingHorizontal: 10, paddingVertical: 9, backgroundColor: selected || primary ? colors.accent : colors.surface2,
+    })}>
+    <Text style={{ color: selected || primary ? colors.accentForeground : colors.foreground, fontSize: 14 }}>{label}</Text>
+  </Pressable>;
+}
+
+function StewardCard({ children }: { children: ReactNode }): ReactElement {
+  const { theme: { colors } } = useBase();
+  return <View style={{ gap: 6, padding: 14, borderWidth: 1, borderColor: colors.border, borderRadius: 9, backgroundColor: colors.surface1 }}>{children}</View>;
+}
+
 export function StewardAnswer({ text, openScreen }: { text: string; openScreen: OpenScreen }) {
-  const { host, theme: { colors } } = useBoard();
+  const { host, theme: { colors } } = useBase();
   const [original, setOriginal] = useState(false);
   const model = useMemo(() => parseStewardAnswer(text), [text]);
   const document = useMemo(() => answerSections(model.blocks), [model]);
@@ -23,7 +41,7 @@ export function StewardAnswer({ text, openScreen }: { text: string; openScreen: 
   const [wide, setWide] = useState(false);
   const read = useRpc(boardCitationLabels);
   const titles = useQueries({ queries: model.batches.map(refs => ({
-    queryKey: ['task-board', host.id, boardCitationLabels.name.slice('board.'.length), { refs }],
+    queryKey: ['task-base', host.id, 'citation.labels', { refs }],
     queryFn: () => read({ refs }), staleTime: 60_000, retry: false, enabled: !original,
   })) });
   const labels: Record<string, string> = { ...model.namedLabels };
@@ -75,7 +93,7 @@ export function StewardAnswer({ text, openScreen }: { text: string; openScreen: 
       }
       case 'chart': {
         const largest = block.bars.reduce((max, bar) => Math.max(max, bar.count), 1);
-        return <Card>{block.bars.map(({ source, count }, i) =>
+        return <StewardCard>{block.bars.map(({ source, count }, i) =>
           <Pressable key={i} accessibilityRole="link" accessibilityLabel={sourceLabel(source) + ', ' + count} accessibilityHint={source.address}
             onPress={() => openScreen(source.route)} style={({ pressed }) => ({ gap: 5, paddingVertical: 6, opacity: pressed ? 0.75 : 1 })}>
             <View style={{ flexDirection: 'row', gap: 12, justifyContent: 'space-between' }}>
@@ -85,7 +103,7 @@ export function StewardAnswer({ text, openScreen }: { text: string; openScreen: 
             <View style={{ height: 5, borderRadius: 3, backgroundColor: colors.surface2, overflow: 'hidden' }}>
               <View style={{ height: '100%', width: `${100 * count / largest}%`, backgroundColor: colors.accent }} />
             </View>
-          </Pressable>)}</Card>;
+          </Pressable>)}</StewardCard>;
       }
     }
   }
@@ -114,6 +132,6 @@ export function StewardAnswer({ text, openScreen }: { text: string; openScreen: 
       </> : model.blocks.map((block, i) => <Fragment key={i}>
         {i === 0 && block.kind !== 'paragraph' && sources}{blockView(block)}{i === 0 && block.kind === 'paragraph' && sources}
       </Fragment>)}
-    {formatted && <Action label={original ? 'Show formatted answer' : 'Show original text'} onPress={() => setOriginal(!original)} />}
+    {formatted && <StewardAction label={original ? 'Show formatted answer' : 'Show original text'} onPress={() => setOriginal(!original)} />}
   </View>;
 }

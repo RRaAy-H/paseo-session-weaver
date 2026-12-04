@@ -152,7 +152,6 @@ function useInvalidateCenter() {
   const cache = useQueryClient();
   return () => {
     void cache.invalidateQueries({ queryKey: ['task-manager-center-status'] });
-    void cache.invalidateQueries({ queryKey: ['task-board'] });
     void cache.invalidateQueries({ queryKey: ['task-base'] });
     void cache.invalidateQueries({ queryKey: ['task-manager-areas'] });
     void cache.invalidateQueries({ queryKey: ['task-manager-map-queue'] });

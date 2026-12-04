@@ -425,7 +425,7 @@ export type PluginRpcBridgeOptions = {
 };
 
 export type PluginRpcBridge = {
-  /** Proxy `server.handle` passed to registerBase / registerBoard / registerBoardWrites so calls work locally or remotely. */
+  /** Proxy `server.handle` passed to registerBase so calls work locally or remotely. */
   server: Pick<PluginServerContext, 'handle'>;
   /** RPC method names configured or detected to fall back to `{ reason }` when the remote center is unreachable. */
   readonly reasonFallbackRpcs: ReadonlySet<string>;
@@ -631,7 +631,7 @@ export function createPluginRpcBridge(
                 safeEnqueue(`data: ${JSON.stringify(event)}\n\n`);
               },
             };
-            // Handlers like baseChanges / boardChanges return void and stay active until signal aborts.
+            // Handlers like baseChanges return void and stay active until signal aborts.
             Promise.resolve(handler({}, subContext)).catch(() => cleanup());
             if (controller.signal.aborted) cleanup();
           },
