@@ -36,6 +36,8 @@ import { SourceSettings } from './source-settings.tsx';
 declare const TASK_MANAGER_REVISION: string | null;
 type Colors = PluginTheme['colors'];
 
+const SETTINGS_SUMMARY_STALE_MS = 10_000;
+
 export { SETTINGS_CATEGORIES, resolveSettingsCategory, type SettingsCategory };
 
 // The gallery supplies media and resolves relative links. Inside settings, links need a full URL.
@@ -346,14 +348,14 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
     queryKey: queryKeys.base(props.host.id, 'overview', {}),
     queryFn: () => readOverview({}),
     enabled: category === 'general' || category === 'sources',
-    staleTime: 10_000,
+    staleTime: SETTINGS_SUMMARY_STALE_MS,
     retry: false,
   });
   const queueQuery = useQuery({
     queryKey: queryKeys.base(props.host.id, 'map-queue', {}),
     queryFn: () => readQueue({}),
     enabled: category === 'projects' || !nativeCategory,
-    staleTime: 10_000,
+    staleTime: SETTINGS_SUMMARY_STALE_MS,
     retry: false,
   });
   const areasQuery = useQuery({
@@ -365,7 +367,7 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
   });
   const { state: modelsData } = useModelProviders({
     hostId: props.host.id,
-    enabled: !isRemoteMode && centerQuery.data?.running === true && (category === 'models' || category === 'general'),
+    enabled: !isRemoteMode && centerQuery.data?.running === true && (category === 'models' || !nativeCategory),
     loadCatalog: false,
   });
 

@@ -10,6 +10,7 @@ import {
 import { Platform } from 'react-native';
 
 import { baseRecord } from '../../shared/base.ts';
+import { BASE_QUERY_PREFIX } from '../center-state.ts';
 
 import { recordRoute } from './address.ts';
 import { useBase } from './data.ts';
@@ -1158,6 +1159,10 @@ export function createWebChatDomAdapter(env?: ChatDomEnv): ChatDomAdapter {
       }
 
       const originalScrollTop = scroller.scrollTop;
+      const originalScrollHeight = scroller.scrollHeight;
+      const adjustedOriginalTop = (): number => (
+        originalScrollTop + Math.max(0, scroller.scrollHeight - originalScrollHeight)
+      );
       const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
       const canPaginateUp = chat.querySelector(OLDER_SLOT_SELECTOR) !== null || maxScroll > MIN_PAGINATABLE_SCROLL_PX;
       if (!canPaginateUp) return { status: 'not_found', reason: 'not_in_chat' };
@@ -1229,12 +1234,13 @@ export function createWebChatDomAdapter(env?: ChatDomEnv): ChatDomAdapter {
         }
       }
 
-      // Pass 4: Sweep downward from originalScrollTop in case the user was reading older history and clicked a newer node.
+      // Pass 4: Sweep downward from adjustedOriginalTop in case the user was reading older history and clicked a newer node.
       const finalMax = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      if (originalScrollTop < finalMax - scroller.clientHeight * DOWNWARD_SWEEP_MARGIN_RATIO) {
+      const resumeTop = adjustedOriginalTop();
+      if (resumeTop < finalMax - scroller.clientHeight * DOWNWARD_SWEEP_MARGIN_RATIO) {
         const localDown = await sweepRange({
           chat, scroller, anchors, turnRatio,
-          fromTop: originalScrollTop,
+          fromTop: resumeTop,
           toTop: finalMax,
           maxSteps: MAX_LOCAL_SWEEP_STEPS,
           signal,
@@ -1247,7 +1253,7 @@ export function createWebChatDomAdapter(env?: ChatDomEnv): ChatDomAdapter {
         }
       }
 
-      if (!signal.aborted) setScrollTopWithIntent(scroller, originalScrollTop, activeEnv);
+      if (!signal.aborted) setScrollTopWithIntent(scroller, adjustedOriginalTop(), activeEnv);
       return { status: 'not_found', reason: 'not_in_chat' };
     },
   };
@@ -1263,35 +1269,6 @@ export function resolveChatDomAdapter(override?: ChatDomAdapter): ChatDomAdapter
   const adapter = createWebChatDomAdapter();
   if (adapter.isSupported) cachedWebAdapter = adapter;
   return adapter;
-}
-
-/** Detects which workspace agent is currently active via Paseo's web DOM (no-op returning `null` on native RN). */
-export function detectActiveAgentInDom(
-  agentIds: readonly string[],
-  pillElements: ReadonlyArray<{ agentId: string; element: HostViewHandle }>,
-  panelElement: HostViewHandle,
-  env?: ChatDomEnv,
-): string | null {
-  const adapter = env ? createWebChatDomAdapter(env) : resolveChatDomAdapter();
-  return adapter.detectActiveAgent(agentIds, pillElements, panelElement);
-}
-
-/** Observes visibility transitions of a mounted composer pill on web (no-op on native RN). */
-export function observePillVisibility(element: HostViewHandle, onChange: () => void, env?: ChatDomEnv): () => void {
-  const adapter = env ? createWebChatDomAdapter(env) : resolveChatDomAdapter();
-  return adapter.observePillVisibility(element, onChange);
-}
-
-/** Subscribes to passive web focus/navigation events while the workspace Session Map panel is mounted. */
-export function subscribeActiveAgentDomEvents(onChange: () => void, env?: ChatDomEnv): () => void {
-  const adapter = env ? createWebChatDomAdapter(env) : resolveChatDomAdapter();
-  return adapter.subscribeActiveAgentEvents(onChange);
-}
-
-/** Locates an item/turn in the adjacent Paseo chat scroll container and scrolls smoothly to it. */
-export function jumpToTurnInChat(input: JumpToTurnInput, adapter?: ChatDomAdapter): Promise<TurnJumpOutcome> {
-  const resolved = adapter ?? (input.env ? createWebChatDomAdapter(input.env) : resolveChatDomAdapter());
-  return resolved.jumpToTurn(input);
 }
 
 export type JumpNotice = {
@@ -1389,18 +1366,31 @@ export function useActiveWorkspaceAgent(input: {
 } {
   const { workspaceId, tracker, panelRef, focusedAgentId, adapter } = input;
   const trackerVersion = useSyncExternalStore(tracker.subscribe, tracker.getVersion, tracker.getVersion);
-  const [domTick, setDomTick] = useState(0);
-
+  const resolvedAdapter = resolveChatDomAdapter(adapter);
   const agents = useMemo(() => tracker.agentsIn(workspaceId), [tracker, workspaceId, trackerVersion]);
 
-  useEffect(() => {
-    return resolveChatDomAdapter(adapter).subscribeActiveAgentEvents(() => setDomTick((tick) => tick + 1));
-  }, [adapter]);
+  const [domAgentId, setDomAgentId] = useState<string | null>(() => (
+    resolvedAdapter.detectActiveAgent(agents, tracker.pillElementsIn(workspaceId), panelRef.current)
+  ));
+  const latestRef = useRef({ resolvedAdapter, agents, tracker, workspaceId, panelRef });
+  latestRef.current = { resolvedAdapter, agents, tracker, workspaceId, panelRef };
 
-  const domAgentId = useMemo(
-    () => resolveChatDomAdapter(adapter).detectActiveAgent(agents, tracker.pillElementsIn(workspaceId), panelRef.current),
-    [adapter, agents, tracker, workspaceId, panelRef, trackerVersion, domTick],
-  );
+  useEffect(() => {
+    const next = resolvedAdapter.detectActiveAgent(agents, tracker.pillElementsIn(workspaceId), panelRef.current);
+    setDomAgentId(next);
+  }, [resolvedAdapter, agents, tracker, workspaceId, panelRef, trackerVersion]);
+
+  useEffect(() => {
+    return resolvedAdapter.subscribeActiveAgentEvents(() => {
+      const latest = latestRef.current;
+      const next = latest.resolvedAdapter.detectActiveAgent(
+        latest.agents,
+        latest.tracker.pillElementsIn(latest.workspaceId),
+        latest.panelRef.current,
+      );
+      setDomAgentId(next);
+    });
+  }, [resolvedAdapter]);
 
   const detectedAgentId = focusedAgentId ?? domAgentId;
   useEffect(() => {
@@ -1515,7 +1505,7 @@ export function useChatJump(
         let fetched: Awaited<ReturnType<typeof readRecord>>;
         try {
           fetched = await cache.fetchQuery({
-            queryKey: ['task-base', host.id, 'record', { address }],
+            queryKey: [BASE_QUERY_PREFIX, host.id, 'record', { address }],
             queryFn: () => readRecord({ address }),
             staleTime: Infinity,
           });

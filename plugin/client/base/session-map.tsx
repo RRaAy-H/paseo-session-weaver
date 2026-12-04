@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, t
 import { Pressable, Text, View } from 'react-native';
 
 import { baseSessionMap, boardSessionMaps } from '../../shared/base.ts';
+import { BASE_QUERY_PREFIX } from '../center-state.ts';
 
 import { projectRoute, recordRoute, SCREENS } from './address.ts';
 import { BaseSurface, useBase, useBaseQuery } from './data.ts';
@@ -22,7 +23,7 @@ import {
   IDLE_REWEAVE_STATE, liveRoadmapChildren, railDotOpacity, railTitleOpacity, REWEAVE_POLL_INTERVAL_MS, reweaveNoteOf,
   roadmapChildren, shortTurnSpan, startReweave, turnOf,
   type Chapter, type ChapterTopic, type ReweaveNote, type ReweaveState, type RoadmapChild, type RoadmapChildKind,
-  type SessionMap, type TurnGroup,
+  type SessionMap, type SessionNode, type TurnGroup, type TurnHeader,
 } from './session-map-model.ts';
 import {
   Button, Frame, HeaderBar, LinkButton, Loaded, Screen, ScrollTarget, SESSION_STATE_LABELS, SessionMark, SourceChip,
@@ -35,6 +36,9 @@ import {
 const PANEL_ID = 'session-map';
 const PILL_ID = 'session-map';
 const EMPTY_CHAPTERS: readonly Chapter[] = [];
+const EMPTY_NODES: readonly SessionNode[] = [];
+const EMPTY_TURN_HEADERS: readonly TurnHeader[] = [];
+const EMPTY_TURN_GROUPS: readonly TurnGroup[] = [];
 const FILTERED_MIN_DOT_OPACITY = 0.88;
 const FILTERED_MIN_TITLE_OPACITY = 0.94;
 const ACTIVE_MIN_TITLE_OPACITY = 0.92;
@@ -198,21 +202,41 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
   const [reweaveState, setReweaveState] = useState<ReweaveState>(IDLE_REWEAVE_STATE);
 
   const chapters = map?.chapters ?? EMPTY_CHAPTERS;
-  const sessionNodes = map?.nodes ?? [];
-  const chapterGroups = map ? map.chapters.map((chapter) => ({ chapter, children: roadmapChildren(chapter, sessionNodes) })) : [];
+  const sessionNodes = map?.nodes ?? EMPTY_NODES;
+  const chapterGroups = useMemo(
+    () => (map ? map.chapters.map((chapter) => ({ chapter, children: roadmapChildren(chapter, sessionNodes) })) : []),
+    [map, sessionNodes],
+  );
   const topics = useMemo(() => collectChapterTopics(chapters), [chapters]);
-  const liveChildren = liveRoadmapChildren(sessionNodes);
-  const allShown: RoadmapChild[] = [...chapterGroups.flatMap((group) => group.children), ...liveChildren];
+  const liveChildren = useMemo(() => liveRoadmapChildren(sessionNodes), [sessionNodes]);
+  const allShown = useMemo<RoadmapChild[]>(
+    () => [...chapterGroups.flatMap((group) => group.children), ...liveChildren],
+    [chapterGroups, liveChildren],
+  );
   const currentSignature = useMemo(() => chaptersSignature(chapters), [chapters]);
   const reweaveNote = reweaveNoteOf(reweaveState);
 
   const chaptersRef = useRef(chapters);
   chaptersRef.current = chapters;
+  const currentSessionRef = useRef(map?.session);
+  currentSessionRef.current = map?.session;
+
+  const reweave = useMutation({
+    mutationFn: (session: string) => sessionMaps({ action: 'reweave', session }),
+    onSuccess(result, session) {
+      if (session !== currentSessionRef.current) return;
+      setSelectedTopic(null);
+      setReweaveState(startReweave(result.weavingMode, chaptersSignature(chaptersRef.current), Date.now()));
+      void cache.invalidateQueries({ queryKey: [BASE_QUERY_PREFIX, host.id, 'session-map'] });
+    },
+  });
+  const resetReweave = reweave.reset;
 
   useEffect(() => {
     setSelectedTopic(null);
     setReweaveState(IDLE_REWEAVE_STATE);
-  }, [map?.session]);
+    resetReweave();
+  }, [map?.session, resetReweave]);
 
   useEffect(() => {
     if (selectedTopic !== null && !topics.some((topic) => topic.key === selectedTopic)) {
@@ -233,28 +257,18 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
         setReweaveState(next);
         return;
       }
-      void cache.invalidateQueries({ queryKey: ['task-base', host.id, 'session-map'] });
+      void cache.invalidateQueries({ queryKey: [BASE_QUERY_PREFIX, host.id, 'session-map'] });
     }, REWEAVE_POLL_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [reweaveState, cache, host.id]);
-
-  const reweave = useMutation({
-    mutationFn: () => {
-      if (!map) throw new Error('No session map loaded.');
-      return sessionMaps({ action: 'reweave', session: map.session });
-    },
-    onSuccess(result) {
-      setSelectedTopic(null);
-      setReweaveState(startReweave(result.weavingMode, currentSignature, Date.now()));
-      void cache.invalidateQueries({ queryKey: ['task-base', host.id, 'session-map'] });
-    },
-  });
 
   const reweaveCtrl: ReweaveController = {
     isBusy: reweave.isPending || reweaveNote === 'weaving',
     note: reweaveNote,
     error: reweave.isError ? reweave.error.message : undefined,
-    trigger: () => reweave.mutate(),
+    trigger: () => {
+      if (map) reweave.mutate(map.session);
+    },
   };
 
   const hasOutline = Boolean(map && (chapterGroups.length > 0 || liveChildren.length > 0));
@@ -807,6 +821,20 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
   const [expandedTurns, setExpandedTurns] = useState<Record<string, boolean>>({});
   const canFilterTopics = topics.length >= 2;
 
+  const turnHeaders = map.turn_headers ?? EMPTY_TURN_HEADERS;
+  const visibleChapterGroups = useMemo(
+    () => filterChaptersByTopic(chapterGroups, selectedTopic),
+    [chapterGroups, selectedTopic],
+  );
+  const chapterTurnGroups = useMemo(
+    () => visibleChapterGroups.map(({ children }) => groupByTurn(children, turnHeaders)),
+    [visibleChapterGroups, turnHeaders],
+  );
+  const liveTurnGroups = useMemo(
+    () => groupByTurn(liveChildren, turnHeaders),
+    [liveChildren, turnHeaders],
+  );
+
   if (chapterGroups.length === 0 && liveChildren.length === 0) {
     if (reweaveNote === 'weaving') {
       return <Empty title="Weaving session map…" text="Building fresh chapters for this session. They appear here automatically as soon as weaving completes." />;
@@ -815,9 +843,7 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
       action={<Button label="Open settings" kind="line" onPress={() => openSettings('projects')} />} />;
   }
 
-  const visibleChapterGroups = filterChaptersByTopic(chapterGroups, selectedTopic);
   const isTopicFiltered = selectedTopic !== null;
-  const turnHeaders = map.turn_headers ?? [];
   const hasLiveSection = liveChildren.length > 0 && !isTopicFiltered;
   const totalTimelineNodes = visibleChapterGroups.length + (hasLiveSection ? 1 : 0);
   const currentChapterKey = hasLiveSection
@@ -826,12 +852,9 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
       ? `chapter/${visibleChapterGroups[visibleChapterGroups.length - 1]!.chapter.position}`
       : '';
 
-  const latestChildren = hasLiveSection
-    ? liveChildren
-    : visibleChapterGroups.length > 0
-      ? visibleChapterGroups[visibleChapterGroups.length - 1]!.children
-      : [];
-  const latestTurnGroups = groupByTurn(latestChildren, turnHeaders);
+  const latestTurnGroups = hasLiveSection
+    ? liveTurnGroups
+    : chapterTurnGroups[chapterTurnGroups.length - 1] ?? EMPTY_TURN_GROUPS;
   const defaultOpenTurnKey = latestTurnGroups.length > 0
     ? `${currentChapterKey}/${latestTurnGroups[latestTurnGroups.length - 1]!.key}`
     : undefined;
@@ -848,7 +871,7 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
     <View style={{ marginBottom: 10 }}>
       <RoadmapLegend items={allShown} />
     </View>
-    {visibleChapterGroups.map(({ chapter, children }, index) => {
+    {visibleChapterGroups.map(({ chapter }, index) => {
       const chapterKey = `chapter/${chapter.position}`;
       const isLast = !hasLiveSection && index === visibleChapterGroups.length - 1;
       const isCurrentNode = chapterKey === currentChapterKey;
@@ -860,7 +883,7 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
       const node = <ChapterNode key={chapter.position} chapter={chapter} topic={topic} canFilterTopics={canFilterTopics}
         isTopicSelected={topic !== undefined && selectedTopic === topic.key} onToggleTopic={toggleTopic}
         chapterKey={chapterKey}
-        turnGroups={groupByTurn(children, turnHeaders)}
+        turnGroups={chapterTurnGroups[index] ?? EMPTY_TURN_GROUPS}
         isFirst={index === 0} isLast={isLast} isCurrent={isCurrentNode} dotOpacity={dotOpacity} titleOpacity={titleOpacity}
         isOpen={isChapterOpen(chapterKey)} onToggle={() => toggleChapter(chapterKey)}
         isTurnOpen={isTurnOpen} onToggleTurn={toggleTurn}
@@ -868,7 +891,7 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
       return isLast ? <ScrollTarget key={chapter.position}>{node}</ScrollTarget> : node;
     })}
     {hasLiveSection && <ScrollTarget>
-      <LiveChapterNode turnGroups={groupByTurn(liveChildren, turnHeaders)} isFirst={visibleChapterGroups.length === 0}
+      <LiveChapterNode turnGroups={liveTurnGroups} isFirst={visibleChapterGroups.length === 0}
         isOpen={isChapterOpen('live')} onToggle={() => toggleChapter('live')}
         isTurnOpen={isTurnOpen} onToggleTurn={toggleTurn}
         jump={jump} standalone={standalone} />

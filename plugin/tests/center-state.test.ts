@@ -1,9 +1,11 @@
+import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
 import { isStale } from '../client/base/data.ts';
 import {
   BASE_QUERY_PREFIX, buildRemoteDraftPayload, canSubmitRemoteDraft, invalidateCenterQueries,
-  isLoopbackListen, providerCatalogSignature, queryKeys, type ModelProviderState,
+  isLoopbackListen, providerCatalogSignature, providerProbeVersion, queryKeys, sanitizeRemoteCache,
+  shouldCacheRemoteAction, type ModelProviderState, type RemoteCenterData,
 } from '../client/center-state.ts';
 
 function provider(overrides: Partial<ModelProviderState> = {}): ModelProviderState {
@@ -13,6 +15,24 @@ function provider(overrides: Partial<ModelProviderState> = {}): ModelProviderSta
     ready: true,
     account: 'login',
     stored: {},
+    ...overrides,
+  };
+}
+
+function remoteSnapshot(overrides: Partial<RemoteCenterData> = {}): RemoteCenterData {
+  return {
+    mode: 'remote',
+    remoteUrl: 'http://mac-mini:7718',
+    hasRemoteToken: true,
+    remoteTokenLast4: '9a8b',
+    remoteConnected: true,
+    remoteServerId: 'srv_primary',
+    remoteError: '',
+    remoteCollectionMode: 'push',
+    localListen: '0.0.0.0',
+    localPort: 7718,
+    localTokenLast4: '4c3d',
+    suggestedLocalUrl: 'http://100.64.0.2:7718',
     ...overrides,
   };
 }
@@ -36,7 +56,7 @@ describe('center-state canonical query keys and cache alignment', () => {
     expect(isStale('ready', mapQueueKey)).toBe(true);
   });
 
-  it('invalidates all center-dependent prefixes in one call', () => {
+  it('invalidates all center-dependent prefixes in one call including modelCatalog and providerProbe', () => {
     const invalidateQueries = vi.fn().mockResolvedValue(undefined);
     invalidateCenterQueries({ invalidateQueries });
 
@@ -44,16 +64,93 @@ describe('center-state canonical query keys and cache alignment', () => {
       { queryKey: queryKeys.centerStatusPrefix },
       { queryKey: queryKeys.basePrefix },
       { queryKey: queryKeys.modelsPrefix },
+      { queryKey: queryKeys.modelCatalogPrefix },
+      { queryKey: queryKeys.providerProbePrefix },
       { queryKey: queryKeys.remoteConfigPrefix },
     ]);
   });
 
-  it('produces host-scoped keys when hostId is provided and prefix keys when omitted', () => {
+  it('skips skipKey during invalidateCenterQueries to prevent self-refetch double-RPC while invalidating other hosts and prefixes', () => {
+    const client = new QueryClient();
+    const srv1Remote = queryKeys.remoteConfig('srv_1');
+    const srv2Remote = queryKeys.remoteConfig('srv_2');
+    const srv1Status = queryKeys.centerStatus('srv_1');
+    const srv1Models = queryKeys.models('srv_1');
+    const srv1Catalog = queryKeys.modelCatalog('srv_1', 'sig-1');
+    const srv1Probe = queryKeys.providerProbe('srv_1', 'openai', 'v1');
+    const srv1Home = queryKeys.base('srv_1', 'home', {});
+
+    for (const key of [srv1Remote, srv2Remote, srv1Status, srv1Models, srv1Catalog, srv1Probe, srv1Home]) {
+      client.setQueryData(key, { ok: true });
+    }
+
+    invalidateCenterQueries(client, { skipKey: srv1Remote });
+
+    expect(client.getQueryState(srv1Remote)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(srv2Remote)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(srv1Status)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(srv1Models)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(srv1Catalog)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(srv1Probe)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(srv1Home)?.isInvalidated).toBe(true);
+    client.clear();
+  });
+
+  it('produces host-scoped keys for status, models, catalog, probe, and host directory', () => {
     expect(queryKeys.centerStatus('srv_1')).toEqual(['task-manager-center-status', 'srv_1']);
     expect(queryKeys.centerStatus()).toEqual(['task-manager-center-status']);
     expect(queryKeys.models('srv_1')).toEqual(['task-manager-models-ready', 'srv_1']);
     expect(queryKeys.models()).toEqual(['task-manager-models-ready']);
-    expect(queryKeys.providerProbe('paseo', 'wizard')).toEqual(['task-manager-probe', 'paseo', 'wizard']);
+
+    expect(queryKeys.modelCatalog('host-a', 'sig')).toEqual(['task-manager-model-catalog', 'host-a', 'sig']);
+    expect(queryKeys.modelCatalog('host-b', 'sig')).toEqual(['task-manager-model-catalog', 'host-b', 'sig']);
+    expect(queryKeys.modelCatalog('host-a', 'sig')).not.toEqual(queryKeys.modelCatalog('host-b', 'sig'));
+
+    expect(queryKeys.providerProbe('host-a', 'paseo', 'v1')).toEqual(['task-manager-probe', 'host-a', 'paseo', 'v1']);
+    expect(queryKeys.providerProbe('host-b', 'paseo', 'v1')).toEqual(['task-manager-probe', 'host-b', 'paseo', 'v1']);
+    expect(queryKeys.providerProbe('host-a', 'paseo', 'v1')).not.toEqual(queryKeys.providerProbe('host-b', 'paseo', 'v1'));
+
+    expect(queryKeys.hostDirectory('srv_1')).toEqual(['task-manager-host-directory', 'srv_1']);
+    expect(queryKeys.importProgress('srv_1')).toEqual(['task-manager-import-progress', 'srv_1']);
+  });
+});
+
+describe('remote cache write policy and secret sanitization', () => {
+  it('never caches draft test probes or secret-revealing actions, and caches persisted transitions plus draft-less tests', () => {
+    expect(shouldCacheRemoteAction({ action: 'save', pairingCode: 'sw-pair://live' })).toBe(true);
+    expect(shouldCacheRemoteAction({ action: 'clear' })).toBe(true);
+    expect(shouldCacheRemoteAction({ action: 'set_network', allowNetwork: true })).toBe(true);
+    expect(shouldCacheRemoteAction({ action: 'get' })).toBe(true);
+    expect(shouldCacheRemoteAction({ action: 'test' })).toBe(true);
+
+    // Draft connection tests must never overwrite live connection state in cache.
+    expect(shouldCacheRemoteAction({ action: 'test', pairingCode: 'sw-pair://broken' })).toBe(false);
+    expect(shouldCacheRemoteAction({ action: 'test', url: 'http://broken:7718', token: 'tok_bad' })).toBe(false);
+    expect(shouldCacheRemoteAction({ action: 'test', url: 'http://broken:7718', token: undefined })).toBe(false);
+    expect(shouldCacheRemoteAction({ action: 'test', token: 'tok_only' })).toBe(false);
+
+    // Secret-revealing actions must never persist plaintext secrets in React Query cache.
+    expect(shouldCacheRemoteAction({ action: 'reveal_pairing' })).toBe(false);
+    expect(shouldCacheRemoteAction({ action: 'reveal_local_token' })).toBe(false);
+  });
+
+  it('strips plaintext localToken and pairingCode before caching remote snapshots', () => {
+    const clean = remoteSnapshot();
+    expect(sanitizeRemoteCache(clean)).toBe(clean);
+
+    const withSecrets = remoteSnapshot({
+      localToken: 'sw_secret_token_plaintext',
+      pairingCode: 'sw-pair://secret-payload',
+    });
+    const sanitized = sanitizeRemoteCache(withSecrets);
+    expect(sanitized).toEqual(clean);
+    expect('localToken' in sanitized).toBe(false);
+    expect('pairingCode' in sanitized).toBe(false);
+
+    const withNullSecrets = remoteSnapshot({ localToken: null, pairingCode: null });
+    const strippedNulls = sanitizeRemoteCache(withNullSecrets);
+    expect('localToken' in strippedNulls).toBe(false);
+    expect('pairingCode' in strippedNulls).toBe(false);
   });
 });
 
@@ -106,5 +203,11 @@ describe('providerCatalogSignature', () => {
     expect(providerCatalogSignature([provider({ stored: { api_key: '1234' } }), base[1]])).not.toBe(providerCatalogSignature(base));
     expect(providerCatalogSignature([provider({ baseUrl: 'https://example.com/v1' }), base[1]])).not.toBe(providerCatalogSignature(base));
     expect(providerCatalogSignature([provider({ enabled: false }), base[1]])).not.toBe(providerCatalogSignature(base));
+
+    const v0 = providerProbeVersion(provider());
+    expect(providerProbeVersion(provider({ account: 'api_key' }))).not.toBe(v0);
+    expect(providerProbeVersion(provider({ baseUrl: 'https://api.example.com/v1' }))).not.toBe(v0);
+    expect(providerProbeVersion(provider({ stored: { api_key: '9999' } }))).not.toBe(v0);
+    expect(providerProbeVersion(provider({ stored: { oauth_token: '8888' } }))).not.toBe(v0);
   });
 });

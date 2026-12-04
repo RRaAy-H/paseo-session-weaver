@@ -5,6 +5,8 @@ import { localTime } from '../../src/shared/board-time.ts';
 import { queryKeys } from './center-state.ts';
 import { SettingsAction, SettingsBadge, SettingsRow, SettingsSection, type SettingsTone } from './settings-look.tsx';
 
+const SOURCE_POLL_MS = 10_000;
+
 const STATES: Record<string, { label: string; tone: SettingsTone }> = {
   ok: { label: 'Online', tone: 'success' },
   offline: { label: 'Offline', tone: 'warning' },
@@ -15,7 +17,7 @@ const STATES: Record<string, { label: string; tone: SettingsTone }> = {
 export function SourceSettings({ hostId }: { hostId: string }) {
   const read = useRpc(boardOverview);
   const sync = useRpc(boardSync);
-  const status = useQuery({ queryKey: queryKeys.base(hostId, 'overview', {}), queryFn: () => read({}), refetchInterval: 10_000 });
+  const status = useQuery({ queryKey: queryKeys.base(hostId, 'overview', {}), queryFn: () => read({}), refetchInterval: SOURCE_POLL_MS });
   const refresh = useMutation({ mutationFn: async () => {
     const result = await sync({});
     if ('message' in result) throw new Error(result.message);

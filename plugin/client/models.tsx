@@ -8,7 +8,7 @@ import {
   type AnthropicAccount, type CatalogModel, type ModelProvider, type ModelSelection, type SecretSlot,
 } from '../../src/shared/model-settings.ts';
 import {
-  MODELS_POLL_MS, useModelProviders, useProviderProbe,
+  MODELS_POLL_MS, providerProbeVersion, useModelProviders, useProviderProbe,
   type ModelCatalogEntry, type ModelChange, type ModelProviderState,
 } from './center-state.ts';
 import { SettingsAction, SettingsField, SettingsRow, SettingsSection, SettingsToggle, useSettingsLook } from './settings-look.tsx';
@@ -64,8 +64,8 @@ function SecretField({ slot, label, hint, savedHint, provider, saving, save }: {
 }
 
 /** The test of one provider: one of its models calls a tool and returns a checked result. */
-function Test({ provider, version }: { provider: ModelProvider; version: string }) {
-  const { started, probe, start, isRunning } = useProviderProbe(provider, version);
+function Test({ hostId, provider, version }: { hostId?: string; provider: ModelProvider; version: string }) {
+  const { started, probe, start, isRunning } = useProviderProbe(hostId, provider, version);
   return <SettingsAction label={'Test ' + PROVIDERS[provider].name} actionLabel="Test"
     hint={start.error?.message || (started ? probe.data?.message : undefined) || 'Calls one of its models, uses a tool and checks the result.'}
     disabled={isRunning} onPress={() => start.mutate()} />;
@@ -89,7 +89,7 @@ function AccessMethod({ method, account, saving, save }: { method: AnthropicAcco
 }
 
 /** A provider on one line: its name, how it is doing, and its switch. Opening the row shows how to get in and the test. */
-function Provider({ provider, catalog, saving, save }: { provider: ProviderState; catalog?: Catalog; saving: boolean; save: Save }) {
+function Provider({ hostId, provider, catalog, saving, save }: { hostId?: string; provider: ProviderState; catalog?: Catalog; saving: boolean; save: Save }) {
   const { colors, compact, font } = useSettingsLook();
   const [open, setOpen] = useState(false);
   const id = provider.provider;
@@ -126,7 +126,7 @@ function Provider({ provider, catalog, saving, save }: { provider: ProviderState
     <SecretField key="key" slot={id} label="API key" provider={provider} saving={saving} save={save}
       hint="Billed to this key." savedHint="Saved. Paste another key to replace it, or remove it." />);
   if (provider.ready) details.push(
-    <Test key="test" provider={id} version={[provider.account, provider.baseUrl, provider.stored.api_key, provider.stored.oauth_token].join(':')} />);
+    <Test key="test" hostId={hostId} provider={id} version={providerProbeVersion(provider)} />);
   return <>
     <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 16, borderBottomWidth: open ? 0 : 1, borderColor: colors.border, backgroundColor: open ? colors.surface0 : undefined }}>
       <Pressable accessibilityRole="button" accessibilityLabel={name} aria-expanded={open} onPress={() => setOpen(!open)}
@@ -265,7 +265,7 @@ export function ModelSettings({ wide, hostId }: { wide: boolean; hostId?: string
 
   return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 24 : 18 }}>
     {state && <View style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Providers">
-      {state.providers.map(provider => <Provider key={provider.provider} provider={provider} catalog={catalogFor(provider.provider)} saving={saving} save={save} />)}
+      {state.providers.map(provider => <Provider key={provider.provider} hostId={hostId} provider={provider} catalog={catalogFor(provider.provider)} saving={saving} save={save} />)}
       {error?.where === 'providers' && <SettingsRow label={error.text} />}
     </SettingsSection></View>}
     <View style={{ width: wide && state ? '44%' : undefined, maxWidth: wide && state ? 640 : undefined, minWidth: 0 }}><SettingsSection title="Analysis models">

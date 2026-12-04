@@ -486,7 +486,7 @@ export function createFakeBase(clock: Date): FakeBase {
       return structuredClone(handlers[method](input as never));
     },
     subscribe(method, _input, observer) {
-      // Only the base announces changes here; the old board's subscription is accepted and stays silent.
+      // Only base.changes is emitted in the preview; other subscriptions stay silent.
       if (method !== 'base.changes') return () => {};
       listeners.add(observer.event);
       queueMicrotask(() => observer.event('ready'));

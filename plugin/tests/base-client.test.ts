@@ -3,7 +3,7 @@ import { expect, test } from 'vitest';
 import { healthOf } from '../../src/domain/modules/read.ts';
 import { TEMPLATE_IDS } from '../../src/domain/modules/templates.ts';
 import { boardAddressRoute, projectRoute, recordRoute, sessionMapRoute } from '../client/base/address.ts';
-import { isStale } from '../client/base/data.ts';
+import { baseReadName, isStale } from '../client/base/data.ts';
 import { ago, layoutFor } from '../client/base/layout.ts';
 import { checkFixtures, createFakeBase } from '../preview/fake-base.ts';
 import { baseHome, baseModule, baseOperate, baseProject } from '../shared/base.ts';
@@ -162,4 +162,14 @@ test('overview and citation.labels refresh on relevant base.changes events, and 
   expect(boardAddressRoute('q_abc')).toEqual({ screenId: 'base-record', params: { address: 'question:q_abc' } });
   expect(boardAddressRoute('s:ab12#c3')).toEqual({ screenId: 'base-record', params: { address: 's:ab12#c3' } });
   expect(boardAddressRoute('invalid')).toBeUndefined();
+});
+
+test('baseReadName normalizes both base.* and board.* contract names for canonical query keys', () => {
+  expect(baseReadName('board.overview')).toBe('overview');
+  expect(baseReadName('board.citation.labels')).toBe('citation.labels');
+  expect(baseReadName('base.home')).toBe('home');
+  expect(baseReadName('base.session-map')).toBe('session-map');
+
+  expect(isStale(change({ sessions: ['s:ab12'] }), key(baseReadName('board.overview'), {}))).toBe(true);
+  expect(isStale(change({ projects: ['p_1'] }), key(baseReadName('board.citation.labels'), { refs: ['p_1'] }))).toBe(true);
 });

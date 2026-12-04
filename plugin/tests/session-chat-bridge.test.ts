@@ -138,26 +138,16 @@ type SessionChatBridgeExports = {
   NATIVE_CHAT_DOM_ADAPTER: ChatDomAdapter;
   createWebChatDomAdapter(env?: ChatDomEnv): ChatDomAdapter;
   resolveChatDomAdapter(override?: ChatDomAdapter): ChatDomAdapter;
-  detectActiveAgentInDom(
-    agentIds: readonly string[],
-    pillElements: ReadonlyArray<{ agentId: string; element: HostViewHandle }>,
-    panelElement: HostViewHandle,
-    env?: ChatDomEnv,
-  ): string | null;
-  observePillVisibility(element: HostViewHandle, onChange: () => void, env?: ChatDomEnv): () => void;
-  subscribeActiveAgentDomEvents(onChange: () => void, env?: ChatDomEnv): () => void;
   findChatScrollContainer(panelElement: HostViewHandle, agentAnchorElement: HostViewHandle | undefined, env: ChatDomEnv): ChatDomElement | null;
   findBestMatchInChat(chat: ChatDomElement, anchors: readonly TurnAnchor[], turnRatio: number, env: ChatDomEnv): { element: ChatDomElement; matchedText: string } | null;
-  jumpToTurnInChat(input: JumpToTurnInput, adapter?: ChatDomAdapter): Promise<TurnJumpOutcome>;
 };
 
 // Keep react-native client imports out of server tsconfig (whose NodeJS.Timeout conflicts with react-native's global timer types).
 const bridgePath = ['..', 'client', 'base', 'session-chat-bridge.ts'].join('/');
 const {
   buildDirectAnchors, buildTurnAnchors, compactForMatch, createWebChatDomAdapter, createWorkspaceAgentTracker,
-  detectActiveAgentInDom, effectiveAnchorWeight, findBestMatchInChat, findChatScrollContainer, followAgents,
-  jumpToTurnInChat, NATIVE_CHAT_DOM_ADAPTER, normalizeForMatch, observePillVisibility, resolveChatDomAdapter,
-  subscribeActiveAgentDomEvents,
+  effectiveAnchorWeight, findBestMatchInChat, findChatScrollContainer, followAgents,
+  NATIVE_CHAT_DOM_ADAPTER, normalizeForMatch, resolveChatDomAdapter,
 } = (await import(/* @vite-ignore */ bridgePath)) as SessionChatBridgeExports;
 
 type MockElementInit = {
@@ -453,7 +443,7 @@ beforeEach(() => {
   platformState.OS = 'web';
 });
 
-describe('detectActiveAgentInDom & ChatDomAdapter platform seam', () => {
+describe('ChatDomAdapter platform seam (web & native)', () => {
   test('detects the single visible agent tab in a multi-tab workspace and follows tab switches', () => {
     const root = new MockElement();
     const tab1 = buildAgentPane({ visible: false });
@@ -461,16 +451,17 @@ describe('detectActiveAgentInDom & ChatDomAdapter platform seam', () => {
     const panel = new MockElement();
     root.append(tab1.pane, tab2.pane, panel);
     const mock = createMockDomEnv({ root });
+    const adapter = createWebChatDomAdapter(mock.env);
 
     const pills = [
       { agentId: 'agent-alpha', element: tab1.pill },
       { agentId: 'agent-beta', element: tab2.pill },
     ];
-    expect(detectActiveAgentInDom(['agent-alpha', 'agent-beta'], pills, panel, mock.env)).toBe('agent-beta');
+    expect(adapter.detectActiveAgent(['agent-alpha', 'agent-beta'], pills, panel)).toBe('agent-beta');
 
     tab2.pill.visible = false;
     tab1.pill.visible = true;
-    expect(detectActiveAgentInDom(['agent-alpha', 'agent-beta'], pills, panel, mock.env)).toBe('agent-alpha');
+    expect(adapter.detectActiveAgent(['agent-alpha', 'agent-beta'], pills, panel)).toBe('agent-alpha');
   });
 
   test('detects focused pane header/composer in split-view workspaces and ignores focus inside the Session Map panel', () => {
@@ -482,6 +473,7 @@ describe('detectActiveAgentInDom & ChatDomAdapter platform seam', () => {
     panel.append(panelButton);
     root.append(left.pane, right.pane, panel);
     const mock = createMockDomEnv({ root });
+    const adapter = createWebChatDomAdapter(mock.env);
 
     const pills = [
       { agentId: 'agent-left', element: left.pill },
@@ -489,10 +481,10 @@ describe('detectActiveAgentInDom & ChatDomAdapter platform seam', () => {
     ];
 
     mock.setActiveElement(right.headerButton);
-    expect(detectActiveAgentInDom(['agent-left', 'agent-right'], pills, panel, mock.env)).toBe('agent-right');
+    expect(adapter.detectActiveAgent(['agent-left', 'agent-right'], pills, panel)).toBe('agent-right');
 
     mock.setActiveElement(panelButton);
-    expect(detectActiveAgentInDom(['agent-left', 'agent-right'], pills, panel, mock.env)).toBeNull();
+    expect(adapter.detectActiveAgent(['agent-left', 'agent-right'], pills, panel)).toBeNull();
   });
 
   test('falls back to whole-segment URL matching for sidebar navigation and rejects partial substrings or short IDs', () => {
@@ -501,40 +493,41 @@ describe('detectActiveAgentInDom & ChatDomAdapter platform seam', () => {
     const right = buildAgentPane({ visible: true });
     root.append(left.pane, right.pane);
     const mock = createMockDomEnv({ root, href: 'https://app.paseo.dev/workspaces/w1/agents/agent-beta' });
+    const adapter = createWebChatDomAdapter(mock.env);
 
     const pills = [
       { agentId: 'agent-alpha', element: left.pill },
       { agentId: 'agent-beta', element: right.pill },
     ];
-    expect(detectActiveAgentInDom(['agent-alpha', 'agent-beta'], pills, null, mock.env)).toBe('agent-beta');
+    expect(adapter.detectActiveAgent(['agent-alpha', 'agent-beta'], pills, null)).toBe('agent-beta');
 
     mock.setHref('https://app.paseo.dev/?p.agent=agent-alpha&tab=map');
-    expect(detectActiveAgentInDom(['agent-alpha', 'agent-beta'], pills, null, mock.env)).toBe('agent-alpha');
+    expect(adapter.detectActiveAgent(['agent-alpha', 'agent-beta'], pills, null)).toBe('agent-alpha');
 
     mock.setHref('https://app.paseo.dev/agents/agent-alpha-extended');
-    expect(detectActiveAgentInDom(['agent-alpha', 'agent-beta'], pills, null, mock.env)).toBeNull();
+    expect(adapter.detectActiveAgent(['agent-alpha', 'agent-beta'], pills, null)).toBeNull();
 
     mock.setHref('https://app.paseo.dev/a1');
-    expect(detectActiveAgentInDom(['a1'], [], null, mock.env)).toBeNull();
+    expect(adapter.detectActiveAgent(['a1'], [], null)).toBeNull();
   });
 
   test('returns clean no-op behavior on empty inputs and non-web native React Native platforms', async () => {
     const root = new MockElement();
     const mock = createMockDomEnv({ root });
-    expect(detectActiveAgentInDom([], [], null, mock.env)).toBeNull();
+    expect(createWebChatDomAdapter(mock.env).detectActiveAgent([], [], null)).toBeNull();
 
     platformState.OS = 'ios';
     const nativeAdapter = resolveChatDomAdapter();
     expect(nativeAdapter).toBe(NATIVE_CHAT_DOM_ADAPTER);
     expect(nativeAdapter.isSupported).toBe(false);
-    expect(detectActiveAgentInDom(['agent-alpha'], [], null)).toBeNull();
+    expect(nativeAdapter.detectActiveAgent(['agent-alpha'], [], null)).toBeNull();
 
-    const stopPill = observePillVisibility(new MockElement(), () => { throw new Error('must not fire'); });
-    const stopEvents = subscribeActiveAgentDomEvents(() => { throw new Error('must not fire'); });
+    const stopPill = nativeAdapter.observePillVisibility(new MockElement(), () => { throw new Error('must not fire'); });
+    const stopEvents = nativeAdapter.subscribeActiveAgentEvents(() => { throw new Error('must not fire'); });
     stopPill();
     stopEvents();
 
-    const outcome = await jumpToTurnInChat({
+    const outcome = await nativeAdapter.jumpToTurn({
       panelElement: null,
       anchors: buildDirectAnchors(['Find this message in chat']),
       turnRatio: 0.5,
@@ -543,14 +536,15 @@ describe('detectActiveAgentInDom & ChatDomAdapter platform seam', () => {
     expect(outcome).toEqual({ status: 'not_found', reason: 'no_chat' });
   });
 
-  test('observePillVisibility deduplicates transitions and subscribeActiveAgentDomEvents cancels queued microtasks on dispose', async () => {
+  test('observePillVisibility deduplicates transitions and subscribeActiveAgentEvents cancels queued microtasks on dispose', async () => {
     const root = new MockElement();
     const pill = new MockElement();
     root.append(pill);
     const mock = createMockDomEnv({ root });
+    const adapter = createWebChatDomAdapter(mock.env);
 
     let pillHits = 0;
-    const stopPill = observePillVisibility(pill, () => { pillHits += 1; }, mock.env);
+    const stopPill = adapter.observePillVisibility(pill, () => { pillHits += 1; });
     mock.emitIntersection(pill, true);
     mock.emitIntersection(pill, true);
     mock.emitIntersection(pill, false);
@@ -559,7 +553,7 @@ describe('detectActiveAgentInDom & ChatDomAdapter platform seam', () => {
     expect(mock.intersectionObserverCount(pill)).toBe(0);
 
     let domHits = 0;
-    const stopDom = subscribeActiveAgentDomEvents(() => { domHits += 1; }, mock.env);
+    const stopDom = adapter.subscribeActiveAgentEvents(() => { domHits += 1; });
     mock.emitDocEvent('focusin');
     mock.emitDocEvent('pointerdown');
     mock.emitNavigation();
@@ -576,7 +570,7 @@ describe('detectActiveAgentInDom & ChatDomAdapter platform seam', () => {
   });
 });
 
-describe('jumpToTurnInChat virtualized scroll walker', () => {
+describe('ChatDomAdapter.jumpToTurn virtualized scroll walker', () => {
   test('Pass 0: matches visible text immediately with zero scroll jitter and disambiguates duplicates by turnRatio', async () => {
     const root = new MockElement();
     const pane = buildAgentPane();
@@ -591,13 +585,12 @@ describe('jumpToTurnInChat virtualized scroll walker', () => {
     const mock = createMockDomEnv({ root });
 
     const anchors = buildDirectAnchors(['Deploy production database migration cleanly'], 'user');
-    const outcome = await jumpToTurnInChat({
+    const outcome = await createWebChatDomAdapter(mock.env).jumpToTurn({
       panelElement: null,
       agentAnchorElement: pane.pill,
       anchors,
       turnRatio: 0.95,
       signal: new AbortController().signal,
-      env: mock.env,
     });
 
     expect(outcome).toEqual({ status: 'jumped', matchedText: 'deploy production database migration cleanly' });
@@ -628,13 +621,12 @@ describe('jumpToTurnInChat virtualized scroll walker', () => {
 
     const mock = createMockDomEnv({ root, onScroll: renderVirtualWindow });
     const anchors = buildDirectAnchors(['Fix websocket reconnect backoff jitter bug'], 'user');
-    const outcome = await jumpToTurnInChat({
+    const outcome = await createWebChatDomAdapter(mock.env).jumpToTurn({
       panelElement: null,
       agentAnchorElement: pane.pill,
       anchors,
       turnRatio: 0.85,
       signal: new AbortController().signal,
-      env: mock.env,
     });
 
     expect(outcome).toEqual({ status: 'jumped', matchedText: 'fix websocket reconnect backoff jitter bug' });
@@ -700,13 +692,12 @@ describe('jumpToTurnInChat virtualized scroll walker', () => {
     });
 
     const anchors = buildDirectAnchors(['Initial schema migration plan for offline sync'], 'assistant');
-    const outcome = await jumpToTurnInChat({
+    const outcome = await createWebChatDomAdapter(mock.env).jumpToTurn({
       panelElement: null,
       agentAnchorElement: pane.pill,
       anchors,
       turnRatio: 0.1,
       signal: new AbortController().signal,
-      env: mock.env,
     });
 
     expect(outcome).toEqual({ status: 'jumped', matchedText: 'initial schema migration plan for offline sync' });
@@ -740,13 +731,12 @@ describe('jumpToTurnInChat virtualized scroll walker', () => {
     pane.chat.append(olderSlot, new MockElement({ tag: 'p', text: 'Current bottom message' }));
 
     const mock = createMockDomEnv({ root });
-    const outcome = await jumpToTurnInChat({
+    const outcome = await createWebChatDomAdapter(mock.env).jumpToTurn({
       panelElement: null,
       agentAnchorElement: pane.pill,
       anchors: buildDirectAnchors(['Recovered older history turn after retry click'], 'assistant'),
       turnRatio: 0.1,
       signal: new AbortController().signal,
-      env: mock.env,
     });
 
     expect(clicks).toBeGreaterThanOrEqual(1);
@@ -775,17 +765,89 @@ describe('jumpToTurnInChat virtualized scroll walker', () => {
 
     const mock = createMockDomEnv({ root, onScroll: renderRows });
     const anchors = buildDirectAnchors(['Final release checklist all green'], 'assistant');
-    const outcome = await jumpToTurnInChat({
+    const outcome = await createWebChatDomAdapter(mock.env).jumpToTurn({
       panelElement: null,
       agentAnchorElement: pane.pill,
       anchors,
       turnRatio: 0.2,
       signal: new AbortController().signal,
-      env: mock.env,
     });
 
     expect(outcome).toEqual({ status: 'jumped', matchedText: 'final release checklist all green' });
     expect(recentRow.scrollIntoViewCalls).toHaveLength(1);
+  });
+
+  test('Pass 4 & not_found adjust scrollTop by prepended scrollHeight delta after Pass 3 loads older history', async () => {
+    const prependedDelta = 1200;
+    const originalTop = 200;
+    const adjustedTop = originalTop + prependedDelta;
+
+    const runScenario = async (mountRecentTarget: boolean) => {
+      const root = new MockElement();
+      const pane = buildAgentPane();
+      pane.chat.clientHeight = 400;
+      pane.chat.scrollHeight = 1400;
+      pane.chat.scrollTop = originalTop;
+      root.append(pane.pane);
+
+      const olderSlot = new MockElement({ testId: 'older-history-slot' });
+      let olderPageLoaded = false;
+      const recentTarget = new MockElement({ tag: 'p', text: 'Post-pagination newer summary message below fold' });
+
+      const renderRows = (scroller: MockElement): void => {
+        scroller.clearChildren();
+        scroller.append(olderSlot);
+        if (mountRecentTarget && olderPageLoaded && scroller.scrollTop >= adjustedTop + 400) {
+          scroller.append(recentTarget);
+        } else {
+          scroller.append(new MockElement({
+            tag: 'p',
+            historyRowId: olderPageLoaded ? 'row-prepended' : 'row-initial',
+            dataIndex: '0',
+            text: `Window at ${scroller.scrollTop}`,
+          }));
+        }
+      };
+      renderRows(pane.chat);
+
+      const mock = createMockDomEnv({
+        root,
+        onScroll: renderRows,
+        onUpwardWheel: (el) => {
+          if (el.scrollTop <= 1 && !olderPageLoaded) {
+            olderPageLoaded = true;
+            pane.chat.scrollHeight += prependedDelta;
+            pane.chat.scrollTop = prependedDelta;
+            renderRows(pane.chat);
+          }
+        },
+      });
+
+      const outcome = await createWebChatDomAdapter(mock.env).jumpToTurn({
+        panelElement: null,
+        agentAnchorElement: pane.pill,
+        anchors: buildDirectAnchors(['Post-pagination newer summary message below fold'], 'assistant'),
+        turnRatio: 0.15,
+        signal: new AbortController().signal,
+      });
+
+      return { outcome, pane, mock, recentTarget };
+    };
+
+    // Case 1: Target sits below the user's original viewport after Pass 3 grew scrollHeight by +1200px.
+    // Pass 4 must start directly at adjustedTop (1400) rather than wasting sweeps from stale originalTop (200).
+    const found = await runScenario(true);
+    expect(found.outcome).toEqual({ status: 'jumped', matchedText: 'post-pagination newer summary message below fold' });
+    expect(found.recentTarget.scrollIntoViewCalls).toHaveLength(1);
+    const lastZeroIndex = found.mock.scrollEvents.lastIndexOf(0);
+    expect(lastZeroIndex).toBeGreaterThan(-1);
+    const pass4Scrolls = found.mock.scrollEvents.slice(lastZeroIndex + 1);
+    expect(pass4Scrolls[0]).toBe(adjustedTop);
+
+    // Case 2: Target is completely absent — not_found must restore scrollTop to adjustedTop (1400), not stale 200.
+    const missing = await runScenario(false);
+    expect(missing.outcome).toEqual({ status: 'not_found', reason: 'not_in_chat' });
+    expect(missing.pane.chat.scrollTop).toBe(adjustedTop);
   });
 
   test('aborts immediately when signal is pre-aborted or aborted mid-walk', async () => {
@@ -800,13 +862,12 @@ describe('jumpToTurnInChat virtualized scroll walker', () => {
     const preAborted = new AbortController();
     preAborted.abort();
     const mock1 = createMockDomEnv({ root });
-    const preResult = await jumpToTurnInChat({
+    const preResult = await createWebChatDomAdapter(mock1.env).jumpToTurn({
       panelElement: null,
       agentAnchorElement: pane.pill,
       anchors: buildDirectAnchors(['Missing target text']),
       turnRatio: 0.3,
       signal: preAborted.signal,
-      env: mock1.env,
     });
     expect(preResult).toEqual({ status: 'aborted' });
     expect(mock1.scrollEvents).toEqual([]);
@@ -820,13 +881,12 @@ describe('jumpToTurnInChat virtualized scroll walker', () => {
         if (scrolls === 2) midAbort.abort();
       },
     });
-    const midResult = await jumpToTurnInChat({
+    const midResult = await createWebChatDomAdapter(mock2.env).jumpToTurn({
       panelElement: null,
       agentAnchorElement: pane.pill,
       anchors: buildDirectAnchors(['Never mounted target text']),
       turnRatio: 0.5,
       signal: midAbort.signal,
-      env: mock2.env,
     });
     expect(midResult).toEqual({ status: 'aborted' });
     expect(scrolls).toBe(2);
@@ -835,12 +895,11 @@ describe('jumpToTurnInChat virtualized scroll walker', () => {
   test('terminates gracefully when target is missing, restoring original scrollTop, and handles no_chat / no_record', async () => {
     const emptyRoot = new MockElement();
     const emptyMock = createMockDomEnv({ root: emptyRoot });
-    expect(await jumpToTurnInChat({
+    expect(await createWebChatDomAdapter(emptyMock.env).jumpToTurn({
       panelElement: null,
       anchors: buildDirectAnchors(['Anything']),
       turnRatio: 0.5,
       signal: new AbortController().signal,
-      env: emptyMock.env,
     })).toEqual({ status: 'not_found', reason: 'no_chat' });
 
     const root = new MockElement();
@@ -851,23 +910,22 @@ describe('jumpToTurnInChat virtualized scroll walker', () => {
     pane.chat.append(new MockElement({ tag: 'p', text: 'Only existing message in chat' }));
     root.append(pane.pane);
     const mock = createMockDomEnv({ root });
+    const adapter = createWebChatDomAdapter(mock.env);
 
-    expect(await jumpToTurnInChat({
+    expect(await adapter.jumpToTurn({
       panelElement: null,
       agentAnchorElement: pane.pill,
       anchors: [],
       turnRatio: 0.5,
       signal: new AbortController().signal,
-      env: mock.env,
     })).toEqual({ status: 'not_found', reason: 'no_record' });
 
-    const notFound = await jumpToTurnInChat({
+    const notFound = await adapter.jumpToTurn({
       panelElement: null,
       agentAnchorElement: pane.pill,
       anchors: buildDirectAnchors(['Completely absent turn phrase']),
       turnRatio: 0.5,
       signal: new AbortController().signal,
-      env: mock.env,
     });
     expect(notFound).toEqual({ status: 'not_found', reason: 'not_in_chat' });
     expect(pane.chat.scrollTop).toBe(640);

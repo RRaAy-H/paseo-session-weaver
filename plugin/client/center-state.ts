@@ -45,23 +45,63 @@ export const queryKeys = {
   remoteConfig: (hostId?: string) => (hostId ? ['task-manager-remote-config', hostId] : ['task-manager-remote-config']) as readonly string[],
   modelsPrefix: ['task-manager-models-ready'] as const,
   models: (hostId?: string) => (hostId ? ['task-manager-models-ready', hostId] : ['task-manager-models-ready']) as readonly string[],
-  modelCatalog: (signature: string | undefined) => ['task-manager-model-catalog', signature] as const,
-  providerProbe: (provider: ModelProvider, scope: string) => ['task-manager-probe', provider, scope] as const,
+  modelCatalogPrefix: ['task-manager-model-catalog'] as const,
+  modelCatalog: (hostId: string | undefined, signature: string | undefined) => ['task-manager-model-catalog', hostId, signature] as const,
+  providerProbePrefix: ['task-manager-probe'] as const,
+  providerProbe: (hostId: string | undefined, provider: ModelProvider, scope: string) => ['task-manager-probe', hostId, provider, scope] as const,
+  hostDirectory: (hostId?: string) => (hostId ? ['task-manager-host-directory', hostId] : ['task-manager-host-directory']) as readonly string[],
+  importProgress: (hostId?: string) => (hostId ? ['task-manager-import-progress', hostId] : ['task-manager-import-progress']) as readonly string[],
   onboarding: (hostId: string) => ['task-manager-onboarding', hostId] as const,
   catalogOverview: (hostId: string) => ['task-manager-catalog-overview', hostId] as const,
 };
 
-/** Invalidates all center-dependent caches after mode, network, or recovery transitions. */
-export function invalidateCenterQueries(cache: Pick<QueryClient, 'invalidateQueries'>): void {
-  void cache.invalidateQueries({ queryKey: queryKeys.centerStatusPrefix });
-  void cache.invalidateQueries({ queryKey: queryKeys.basePrefix });
-  void cache.invalidateQueries({ queryKey: queryKeys.modelsPrefix });
-  void cache.invalidateQueries({ queryKey: queryKeys.remoteConfigPrefix });
+function sameQueryKey(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((part, idx) => Object.is(part, b[idx]));
 }
 
-export function useInvalidateCenter(): () => void {
-  const cache = useQueryClient();
-  return useCallback(() => invalidateCenterQueries(cache), [cache]);
+/**
+ * Invalidates all center-dependent caches after mode, network, or recovery transitions.
+ * Pass `skipKey` when the caller just wrote the latest snapshot for that key via `setQueryData`.
+ */
+export function invalidateCenterQueries(
+  cache: Pick<QueryClient, 'invalidateQueries'>,
+  options: { skipKey?: readonly unknown[] } = {},
+): void {
+  const { skipKey } = options;
+  const prefixes: ReadonlyArray<readonly unknown[]> = [
+    queryKeys.centerStatusPrefix,
+    queryKeys.basePrefix,
+    queryKeys.modelsPrefix,
+    queryKeys.modelCatalogPrefix,
+    queryKeys.providerProbePrefix,
+    queryKeys.remoteConfigPrefix,
+  ];
+  for (const queryKey of prefixes) {
+    if (skipKey && skipKey[0] === queryKey[0]) {
+      void cache.invalidateQueries({ queryKey, predicate: (query) => !sameQueryKey(query.queryKey, skipKey) });
+    } else {
+      void cache.invalidateQueries({ queryKey });
+    }
+  }
+}
+
+/**
+ * Whether a `center.remote` RPC response represents persisted host state safe to write into React Query cache.
+ * Draft `test(payload)` probes and secret-revealing actions must never overwrite or pollute the live cache.
+ */
+export function shouldCacheRemoteAction(input: RpcInput<typeof remoteCenterConfig>): boolean {
+  if (input.action === 'reveal_pairing' || input.action === 'reveal_local_token') return false;
+  if (input.action === 'test') {
+    return input.pairingCode === undefined && input.url === undefined && input.token === undefined;
+  }
+  return true;
+}
+
+/** Strips plaintext pairing code and bearer token fields before storing a `center.remote` snapshot in cache. */
+export function sanitizeRemoteCache(next: RemoteCenterData): RemoteCenterData {
+  if (!('localToken' in next) && !('pairingCode' in next)) return next;
+  const { localToken: _localToken, pairingCode: _pairingCode, ...safe } = next;
+  return safe;
 }
 
 export function isLoopbackListen(listen: string | null | undefined): boolean {
@@ -83,10 +123,15 @@ export function canSubmitRemoteDraft(draft: RemoteDraft & { isConnectedClient: b
   return Boolean(draft.pairingCode.trim());
 }
 
+/** Stable credential version string for one provider so probes reset immediately on credential/endpoint edits. */
+export function providerProbeVersion(provider: Pick<ModelProviderState, 'account' | 'baseUrl' | 'stored'>): string {
+  return [provider.account, provider.baseUrl, provider.stored.api_key, provider.stored.oauth_token].join(':');
+}
+
 /** Stable cache key signature that changes whenever a provider's credentials or endpoint change. */
 export function providerCatalogSignature(providers: ReadonlyArray<ModelProviderState>): string {
   return providers
-    .map((p) => [p.provider, p.enabled, p.account, p.baseUrl, p.stored.api_key, p.stored.oauth_token].join(':'))
+    .map((p) => [p.provider, p.enabled, providerProbeVersion(p)].join(':'))
     .join('|');
 }
 
@@ -96,7 +141,7 @@ export function useCenterStatus(
 ) {
   const read = useRpc(centerStatus);
   const cache = useQueryClient();
-  const key = queryKeys.centerStatus(hostId);
+  const key = useMemo(() => queryKeys.centerStatus(hostId), [hostId]);
   const query = useQuery({
     queryKey: key,
     queryFn: () => read({}),
@@ -109,7 +154,7 @@ export function useCenterStatus(
     mutationFn: (action: 'retry' | 'fresh') => read({ action }),
     onSuccess: (next) => {
       cache.setQueryData(key, next);
-      invalidateCenterQueries(cache);
+      invalidateCenterQueries(cache, { skipKey: key });
     },
   });
   return { ...query, recover };
@@ -117,10 +162,11 @@ export function useCenterStatus(
 
 export function useRemoteConnection(options: {
   hostId?: string;
+  enabled?: boolean;
   onConnected?(next: RemoteCenterData): void;
   onSwitchedToHost?(next: RemoteCenterData): void;
 } = {}) {
-  const { hostId, onConnected, onSwitchedToHost } = options;
+  const { hostId, enabled = true, onConnected, onSwitchedToHost } = options;
   const remoteRpc = useRpc(remoteCenterConfig);
   const cache = useQueryClient();
   const key = useMemo(() => queryKeys.remoteConfig(hostId), [hostId]);
@@ -128,7 +174,8 @@ export function useRemoteConnection(options: {
   callbacksRef.current = { onConnected, onSwitchedToHost };
   const query = useQuery({
     queryKey: key,
-    queryFn: () => remoteRpc({ action: 'get' }),
+    queryFn: () => remoteRpc({ action: 'get' }).then(sanitizeRemoteCache),
+    enabled,
     staleTime: CENTER_STATUS_STALE_MS,
     retry: false,
   });
@@ -151,8 +198,9 @@ export function useRemoteConnection(options: {
     setNotice('');
     try {
       const next = await remoteRpc(input);
-      cache.setQueryData(key, next);
-      if (invalidate) invalidateCenterQueries(cache);
+      const cached = shouldCacheRemoteAction(input);
+      if (cached) cache.setQueryData(key, sanitizeRemoteCache(next));
+      if (invalidate) invalidateCenterQueries(cache, cached ? { skipKey: key } : {});
       return next;
     } catch (err) {
       setError(err instanceof Error ? err.message : fallbackError);
@@ -214,46 +262,44 @@ export function useRemoteConnection(options: {
 }
 
 export function useHostDirectory(options: {
+  hostId?: string;
   enabled?: boolean;
   pollMs?: number;
   includeSync?: boolean;
 } = {}) {
-  const { enabled = true, pollMs = HOST_DIRECTORY_POLL_MS, includeSync = false } = options;
+  const { hostId, enabled = true, pollMs = HOST_DIRECTORY_POLL_MS, includeSync = false } = options;
   const api = usePaseo();
   const readProgress = useRpc(importProgress);
-  const [directory, setDirectory] = useState<HostDirectory>();
-  const [lastSync, setLastSync] = useState<LastSyncEntry[]>();
-  const [failed, setFailed] = useState(false);
 
+  const directoryQuery = useQuery<HostDirectory>({
+    queryKey: queryKeys.hostDirectory(hostId),
+    queryFn: () => api.hosts.list(),
+    enabled,
+    refetchInterval: pollMs,
+    retry: false,
+  });
+
+  const progressQuery = useQuery({
+    queryKey: queryKeys.importProgress(hostId),
+    queryFn: () => readProgress({}),
+    enabled: enabled && includeSync,
+    refetchInterval: pollMs,
+    retry: false,
+  });
+
+  const refetchDirectory = directoryQuery.refetch;
+  const refetchProgress = progressQuery.refetch;
   const reload = useCallback(async (): Promise<boolean> => {
-    try {
-      const next = await api.hosts.list();
-      setDirectory(next);
-      setFailed(false);
-      return true;
-    } catch {
-      setFailed(true);
-      return false;
-    }
-  }, [api]);
+    const [dirResult] = await Promise.all([
+      refetchDirectory(),
+      includeSync ? refetchProgress() : Promise.resolve(undefined),
+    ]);
+    return !dirResult.isError;
+  }, [includeSync, refetchDirectory, refetchProgress]);
 
-  useEffect(() => {
-    if (!enabled) return;
-    let active = true;
-    const load = () => {
-      void api.hosts.list()
-        .then((next) => { if (active) { setDirectory(next); setFailed(false); } })
-        .catch(() => { if (active) setFailed(true); });
-      if (includeSync) {
-        void readProgress({})
-          .then((status) => { if (active) setLastSync(status.lastSync); })
-          .catch(() => {});
-      }
-    };
-    load();
-    const timer = setInterval(load, pollMs);
-    return () => { active = false; clearInterval(timer); };
-  }, [api, enabled, includeSync, pollMs, readProgress]);
+  const directory = directoryQuery.data;
+  const lastSync: LastSyncEntry[] | undefined = progressQuery.data?.lastSync;
+  const failed = directoryQuery.isError;
 
   const known = useMemo(() => (directory ? [directory.self, ...directory.hosts] : []), [directory]);
   const selectableIds = useMemo(() => known.flatMap((h) => (h.serverId ? [h.serverId] : [])), [known]);
@@ -285,7 +331,7 @@ export function useModelProviders(options: {
   });
 
   const signature = settingsQuery.data ? providerCatalogSignature(settingsQuery.data.providers) : undefined;
-  const catalogKey = useMemo(() => queryKeys.modelCatalog(signature), [signature]);
+  const catalogKey = useMemo(() => queryKeys.modelCatalog(hostId, signature), [hostId, signature]);
   const catalogQuery = useQuery({
     queryKey: catalogKey,
     queryFn: () => readCatalog({}),
@@ -298,8 +344,11 @@ export function useModelProviders(options: {
     try {
       const next = await readSettings({ change });
       cache.setQueryData(settingsKey, next);
-      // Keep every mounted models-ready summary (Settings overview, Setup wizard, ModelSettings) in sync.
-      void cache.invalidateQueries({ queryKey: queryKeys.modelsPrefix });
+      // Keep every other mounted models-ready observer in sync without re-fetching the key we just wrote.
+      void cache.invalidateQueries({
+        queryKey: queryKeys.modelsPrefix,
+        predicate: (query) => !sameQueryKey(query.queryKey, settingsKey),
+      });
       return { ok: true, data: next };
     } catch (error) {
       return { ok: false, error };
@@ -336,11 +385,13 @@ export function useModelProviders(options: {
   };
 }
 
-export function useProviderProbe(provider: ModelProvider, scope: string) {
+export function useProviderProbe(hostId: string | undefined, provider: ModelProvider, scope: string) {
   const check = useRpc(workerCheck);
   const cache = useQueryClient();
   const [started, setStarted] = useState(false);
-  const key = queryKeys.providerProbe(provider, scope);
+  const key = useMemo(() => queryKeys.providerProbe(hostId, provider, scope), [hostId, provider, scope]);
+  const currentKeyRef = useRef(key);
+  currentKeyRef.current = key;
   const probe = useQuery({
     queryKey: key,
     queryFn: () => check({ provider }),
@@ -350,11 +401,18 @@ export function useProviderProbe(provider: ModelProvider, scope: string) {
   });
   const start = useMutation({
     mutationFn: () => check({ provider, start: true }),
-    onSuccess: (data) => {
-      cache.setQueryData(key, data);
+    onMutate: () => currentKeyRef.current,
+    onSuccess: (data, _vars, requestKey) => {
+      if (!requestKey || !sameQueryKey(requestKey, currentKeyRef.current)) return;
+      cache.setQueryData(requestKey, data);
       setStarted(true);
     },
   });
+  const resetStart = start.reset;
+  useEffect(() => {
+    setStarted(false);
+    resetStart();
+  }, [hostId, provider, scope, resetStart]);
   return {
     started,
     probe,

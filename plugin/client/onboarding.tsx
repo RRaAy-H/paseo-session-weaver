@@ -16,7 +16,7 @@ import {
 import { settings } from '../shared/settings.ts';
 import type { SettingsCategory } from '../shared/settings-nav.ts';
 import {
-  buildRemoteDraftPayload, canSubmitRemoteDraft, queryKeys,
+  buildRemoteDraftPayload, canSubmitRemoteDraft, providerProbeVersion, queryKeys,
   useCenterStatus, useHostDirectory, useModelProviders, useProviderProbe, useRemoteConnection,
   type ModelCatalogEntry, type ModelChange, type ModelProviderState,
 } from './center-state.ts';
@@ -29,8 +29,6 @@ type ProviderState = ModelProviderState;
 type CatalogEntry = ModelCatalogEntry;
 
 const WIZARD_HOST_POLL_MS = 8_000;
-
-export { useOnboarding };
 
 export type SetupDeps = {
   hostId: string;
@@ -72,6 +70,36 @@ function Panel({ colors, children }: { colors: Colors; children: ReactNode }): R
     overflow: 'hidden',
   }}>
     {children}
+  </View>;
+}
+
+function TogglePill({
+  colors,
+  value,
+  disabled,
+}: {
+  colors: Colors;
+  value: boolean;
+  disabled?: boolean;
+}): ReactElement {
+  return <View style={{
+    width: 36,
+    height: 22,
+    borderRadius: 11,
+    padding: 2,
+    backgroundColor: value ? colors.accent : colors.surface2,
+    borderWidth: value ? 0 : 1,
+    borderColor: colors.border,
+    justifyContent: 'center',
+    opacity: disabled ? 0.45 : 1,
+  }}>
+    <View style={{
+      width: 18,
+      height: 18,
+      borderRadius: 9,
+      backgroundColor: value ? colors.accentForeground : colors.foregroundMuted,
+      alignSelf: value ? 'flex-end' : 'flex-start',
+    }} />
   </View>;
 }
 
@@ -117,25 +145,7 @@ function SwitchRow({
         <Text style={{ fontSize: 13.5, lineHeight: 18, fontWeight: '500', color: colors.foreground }}>{label}</Text>
         {!!hint && <Text style={{ fontSize: 12, lineHeight: 16.5, color: colors.foregroundMuted }}>{hint}</Text>}
       </View>
-      <View style={{
-        width: 36,
-        height: 22,
-        borderRadius: 11,
-        padding: 2,
-        backgroundColor: value ? colors.accent : colors.surface2,
-        borderWidth: value ? 0 : 1,
-        borderColor: colors.border,
-        justifyContent: 'center',
-        opacity: disabled ? 0.45 : 1,
-      }}>
-        <View style={{
-          width: 18,
-          height: 18,
-          borderRadius: 9,
-          backgroundColor: value ? colors.accentForeground : colors.foregroundMuted,
-          alignSelf: value ? 'flex-end' : 'flex-start',
-        }} />
-      </View>
+      <TogglePill colors={colors} value={value} disabled={disabled} />
     </Pressable>
     {children}
   </View>;
@@ -165,7 +175,7 @@ function ModeStep({
   onChooseMode(mode: SetupMode): void;
 }): ReactElement {
   const t = useGuideT();
-  const remote = useRemoteConnection({ hostId });
+  const remote = useRemoteConnection({ hostId, enabled: false });
 
   const options: ReadonlyArray<{
     id: SetupMode;
@@ -292,10 +302,10 @@ function ModeStep({
 
 // ---------- Step 2a: Sources (Host Mode) ----------
 
-function SourcesStep({ colors, compact }: { colors: Colors; compact: boolean }): ReactElement {
+function SourcesStep({ colors, compact, hostId }: { colors: Colors; compact: boolean; hostId: string }): ReactElement {
   const t = useGuideT();
   const prefs = useSettings(settings);
-  const { directory, known, selectableIds, failed } = useHostDirectory({ pollMs: WIZARD_HOST_POLL_MS });
+  const { directory, known, selectableIds, failed } = useHostDirectory({ hostId, pollMs: WIZARD_HOST_POLL_MS });
   const selected = prefs.status === 'ready' ? prefs.values.selectedHosts : [];
   const readClosed = prefs.status === 'ready' ? prefs.values.readClosed : false;
   const saving = prefs.status === 'ready' ? prefs.saving : true;
@@ -579,6 +589,7 @@ const PROVIDER_LABELS: Record<ModelProvider, string> = {
 function ProviderQuickRow({
   colors,
   compact,
+  hostId,
   provider,
   catalog,
   saving,
@@ -587,6 +598,7 @@ function ProviderQuickRow({
 }: {
   colors: Colors;
   compact: boolean;
+  hostId: string;
   provider: ProviderState;
   catalog?: CatalogEntry;
   saving: boolean;
@@ -598,7 +610,7 @@ function ProviderQuickRow({
   const [open, setOpen] = useState(id === 'paseo' && provider.enabled);
   const [secretDraft, setSecretDraft] = useState('');
   const [urlDraft, setUrlDraft] = useState('');
-  const { started: probeStarted, probe, start: startProbe, isRunning: probeRunning } = useProviderProbe(id, 'wizard');
+  const { started: probeStarted, probe, start: startProbe, isRunning: probeRunning } = useProviderProbe(hostId, id, providerProbeVersion(provider));
 
   const descMap: Record<ModelProvider, string> = {
     paseo: t('modelsPaseoDesc'),
@@ -672,25 +684,8 @@ function ProviderQuickRow({
           if (next) setOpen(true);
           void save({ kind: 'provider', provider: id, enabled: next });
         }}
-        style={{
-          width: 36,
-          height: 22,
-          borderRadius: 11,
-          padding: 2,
-          backgroundColor: provider.enabled ? colors.accent : colors.surface2,
-          borderWidth: provider.enabled ? 0 : 1,
-          borderColor: colors.border,
-          justifyContent: 'center',
-          opacity: saving ? 0.45 : 1,
-        }}
       >
-        <View style={{
-          width: 18,
-          height: 18,
-          borderRadius: 9,
-          backgroundColor: provider.enabled ? colors.accentForeground : colors.foregroundMuted,
-          alignSelf: provider.enabled ? 'flex-end' : 'flex-start',
-        }} />
+        <TogglePill colors={colors} value={provider.enabled} disabled={saving} />
       </Pressable>
     </View>
 
@@ -848,6 +843,7 @@ function ModelsStep({
           key={provider.provider}
           colors={colors}
           compact={compact}
+          hostId={hostId}
           provider={provider}
           catalog={catalogFor(provider.provider)}
           saving={saving}
@@ -995,9 +991,7 @@ export function Setup({
   });
 
   const [savedStep, setSavedStep] = useState<OnboardingStep>(view.step);
-  useEffect(() => {
-    setSavedStep(view.step);
-  }, [view.step]);
+  const stepSeqRef = useRef(0);
 
   const scroll = useRef<NativeScrollView>(null);
   const steps = useMemo(() => setupSteps(effectiveMode), [effectiveMode]);
@@ -1006,11 +1000,22 @@ export function Setup({
   const last = index === steps.length - 1;
 
   const move = useMutation({
-    mutationFn: (input: Parameters<typeof act>[0]) => act(input),
-    onSuccess: next => {
+    mutationFn: async (input: Parameters<typeof act>[0]) => {
+      const seq = ++stepSeqRef.current;
+      const next = await act(input);
+      return { seq, next };
+    },
+    onSuccess: ({ seq, next }) => {
+      if (seq !== stepSeqRef.current) return;
       cache.setQueryData(queryKeys.onboarding(deps.hostId), next);
     },
   });
+
+  const isMovingRef = useRef(false);
+  isMovingRef.current = move.isPending;
+  useEffect(() => {
+    if (!isMovingRef.current) setSavedStep(view.step);
+  }, [view.step]);
 
   const ui = useSetupState();
 
@@ -1038,9 +1043,16 @@ export function Setup({
 
   const handleSkip = () => {
     move.mutate({ action: 'skip' }, {
-      onSettled: () => setupCoordinator.set({ forcedSurface: null, done: false }),
+      onSuccess: ({ seq }) => {
+        if (seq !== stepSeqRef.current) return;
+        setupCoordinator.set({ forcedSurface: null, done: false });
+      },
     });
   };
+
+  const moveError = move.isError && (move.variables?.action === 'finish' || move.variables?.action === 'skip')
+    ? (move.error instanceof Error ? move.error.message : 'Could not update setup state. Try again.')
+    : '';
 
   const selectedHostsCount = prefs.status === 'ready' ? prefs.values.selectedHosts.length : 0;
   const readyProviders = (modelsData?.providers ?? []).filter(p => p.enabled && p.ready);
@@ -1115,8 +1127,13 @@ export function Setup({
         />
       </>}
     >
-      <StepFade key="welcome">
+      <StepFade key="welcome" style={moveError ? { gap: 12 } : undefined}>
         <WelcomeBody colors={colors} compact={compact} />
+        {!!moveError && (
+          <Text style={{ fontSize: 12, lineHeight: 16.5, color: colors.statusWarning, textAlign: compact ? 'left' : 'center' }}>
+            {moveError}
+          </Text>
+        )}
       </StepFade>
     </SetupShell>;
   }
@@ -1146,7 +1163,7 @@ export function Setup({
       onChooseMode={setChosenMode}
     />
   ) : step === 'sources' ? (
-    <SourcesStep colors={colors} compact={compact} />
+    <SourcesStep colors={colors} compact={compact} hostId={deps.hostId} />
   ) : step === 'pair' ? (
     <PairStep colors={colors} compact={compact} hostId={deps.hostId} />
   ) : step === 'models' ? (
@@ -1203,6 +1220,11 @@ export function Setup({
         </Text>
       </View>
       {body}
+      {!!moveError && (
+        <Text style={{ fontSize: 12, lineHeight: 16.5, color: colors.statusWarning }}>
+          {moveError}
+        </Text>
+      )}
     </StepFade>
   </SetupShell>;
 }

@@ -1,11 +1,11 @@
 import type { RpcOutput } from '@getpaseo/plugin';
-import { useRpc } from '@getpaseo/plugin/client';
+import { useRpc, useSubscription } from '@getpaseo/plugin/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactElement } from 'react';
 import { Text, TextInput, View } from 'react-native';
 
 import { localTime } from '../../../src/shared/board-time.ts';
-import { baseAreas, baseAreasWrite, baseMapQueue, boardSessionMaps } from '../../shared/base.ts';
+import { baseAreas, baseAreasWrite, baseChanges, baseMapQueue, boardSessionMaps } from '../../shared/base.ts';
 import { queryKeys } from '../center-state.ts';
 import { SettingsAction, SettingsBadge, SettingsButton, SettingsField, SettingsRow, SettingsSection, SettingsSegments, type SettingsTone, useSettingsLook } from '../settings-look.tsx';
 
@@ -89,6 +89,8 @@ export type MapQueueSummary = {
 };
 
 const MAP_QUEUE_POLL_MS = 5_000;
+const MAP_QUEUE_STALE_MS = 4_000;
+const MAX_BACKFILL_LIMIT = 500;
 
 const WEAVING_MODE_OPTIONS: ReadonlyArray<{ id: WeavingMode; label: string; hint: string }> = [
   { id: 'auto', label: 'Auto', hint: 'Continuously weaves sessions into memory, project boards, and Session Maps in the background.' },
@@ -337,13 +339,16 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
   const queue = useQuery({
     queryKey: key,
     queryFn: () => readQueue({}),
-    staleTime: 4_000,
+    staleTime: MAP_QUEUE_STALE_MS,
     retry: false,
     refetchInterval: (query) => {
       const data = query.state.data;
       if (!data || !('value' in data)) return false;
       return summarizeMapQueue(data.value).shouldPoll ? MAP_QUEUE_POLL_MS : false;
     },
+  });
+  useSubscription(baseChanges, {}, (change) => {
+    if (change === 'ready' || change.sessions.length > 0) void queue.refetch();
   });
   const [done, setDone] = useState('');
   const syncCounts = ({ due, stopped, unmapped, weavingMode, mapLanguage }: { due: number; stopped: number; unmapped: number; weavingMode?: WeavingMode; mapLanguage?: MapLanguage }) => {
@@ -533,7 +538,7 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
         actionLabel={backfill.isPending ? 'Weaving…' : 'Weave now'}
         disabled={busy}
         hint="Weaves pending sessions into Session Maps now without waiting for background backfill."
-        onPress={() => backfill.mutate(Math.min(pendingWeaveCount, 500))}
+        onPress={() => backfill.mutate(Math.min(pendingWeaveCount, MAX_BACKFILL_LIMIT))}
       />
     )}
 

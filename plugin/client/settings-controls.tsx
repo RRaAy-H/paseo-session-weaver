@@ -308,7 +308,7 @@ export function ClientConnectionSettings({ hostId, onConnected }: { hostId?: str
 
 /** Confirmation card shown when a Client Mode host selects Host Mode in the top switcher. */
 export function SwitchToHostCard({ hostId, remoteUrl, onSwitched }: { hostId?: string; remoteUrl: string; onSwitched(): void }) {
-  const remote = useRemoteConnection({ hostId, onSwitchedToHost: onSwitched });
+  const remote = useRemoteConnection({ hostId, enabled: false, onSwitchedToHost: onSwitched });
 
   return <SettingsSection
     title="Switch this host to Host Mode"
@@ -336,6 +336,11 @@ export function DatabaseSettings({ hostId }: { hostId?: string } = {}) {
   const center = useCenterStatus(hostId, { pollMs: DATABASE_STATUS_POLL_MS, staleTime: 0 });
   const [confirming, confirm] = useState(false);
   const state = center.data;
+  const resetRecover = center.recover.reset;
+  const isHealthy = state?.mode === 'remote' ? state.remoteConnected === true : state?.running === true;
+  useEffect(() => {
+    if (isHealthy) resetRecover();
+  }, [isHealthy, resetRecover]);
   const error = center.recover.isError
     ? 'Operation failed. Try again.'
     : center.isError
@@ -372,7 +377,7 @@ export function DatabaseSettings({ hostId }: { hostId?: string } = {}) {
   </SettingsSection>;
 }
 
-export function HostSettings({ theme }: PluginSurfaceProps) {
+export function HostSettings({ host, theme }: PluginSurfaceProps) {
   const [showHosts, expand] = useState<boolean>();
   const [help, showHelp] = useState(false);
   const api = usePaseo();
@@ -381,7 +386,7 @@ export function HostSettings({ theme }: PluginSurfaceProps) {
   const appHosts = useHosts();
   const {
     directory: hosts, known, selectableIds: ids, lastSync: sync, failed: directoryFailed, reload,
-  } = useHostDirectory({ enabled: expanded, includeSync: true });
+  } = useHostDirectory({ hostId: host.id, enabled: expanded, includeSync: true });
   const [form, setForm] = useState<{ label: string; connection: string }>();
   const [formRevision, resetForm] = useState(0);
   const [adding, setAdding] = useState(false);

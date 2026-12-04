@@ -192,19 +192,10 @@ export function turnSpan(firstTurn: string, lastTurn: string): string {
   return first === last ? `turn ${first}` : `turns ${first}–${last}`;
 }
 
-/** Compact turn locator for the roadmap sidebar: `t44`. */
-export const shortTurn = (address: string): string => `t${turnOf(address)}`;
-
 /** Compact turn span for a roadmap chapter row: `t40–52`, or `t9` when it is a single turn. */
 export function shortTurnSpan(firstTurn: string, lastTurn: string): string {
   const [first, last] = [turnOf(firstTurn), turnOf(lastTurn)];
   return first === last ? `t${first}` : `t${first}–${last}`;
-}
-
-/** One-line takeaway for a chapter: prefers the outcome, falling back to what was asked. */
-export function chapterSummary(chapter: Pick<MapChapter, 'asked' | 'outcome'>): string {
-  const outcome = chapter.outcome.text.trim();
-  return outcome !== '' ? outcome : chapter.asked.text.trim();
 }
 
 function toChild(node: SessionNode): RoadmapChild {

@@ -103,20 +103,6 @@ export function SettingsToggle({ label, value, onValueChange, disabled }: { labe
 export function SettingsSwitch({ value, onValueChange, disabled, ...row }: Row & { value: boolean; onValueChange(value: boolean): void; disabled?: boolean }) {
   return <SettingsRow {...row}><SettingsToggle label={row.label} value={value} onValueChange={onValueChange} disabled={disabled} /></SettingsRow>;
 }
-export function SettingsSelect<T extends string>({ options, value, onValueChange, disabled, ...row }: Row & {
-  value: T; options: readonly { label: string; value: T }[]; onValueChange(value: T): void; disabled?: boolean;
-}) {
-  const { colors, font } = useSettingsLook();
-  const [open, show] = useState(false);
-  const choice = options.find(o => o.value === value)?.label ?? value;
-  return <><SettingsRow {...row}><Button label={choice + '  ▾'} accessibilityLabel={row.label + ' · ' + choice} expanded={open}
-    disabled={disabled} onPress={() => show(!open)} /></SettingsRow>
-    {open && <View style={{ paddingHorizontal: 16, paddingVertical: 8, gap: 4, borderBottomWidth: 1, borderColor: colors.border }}>
-      {options.map(o => <Pressable key={o.value} accessibilityRole="button" disabled={disabled} accessibilityState={{ selected: o.value === value }}
-        onPress={() => { show(false); onValueChange(o.value); }} style={({ pressed }) => ({ padding: 8, borderRadius: 4, backgroundColor: o.value === value ? colors.surface2 : colors.surface1, opacity: pressed ? 0.75 : 1 })}>
-        <Text style={{ ...font(-1), color: colors.foreground }}>{o.label}</Text></Pressable>)}</View>}
-  </>;
-}
 export function SettingsInput({ initialValue, onChangeText, disabled, secureTextEntry, ref, ...row }: Row & {
   initialValue?: string; onChangeText(text: string): void; disabled?: boolean; secureTextEntry?: boolean; ref?: Ref<SettingsInputHandle>;
 }) {

@@ -6,6 +6,7 @@ import { Platform, Pressable, Text, View, type TextStyle } from 'react-native';
 
 import { boardCitationLabels } from '../shared/base.ts';
 import { useBase } from './base/data.ts';
+import { queryKeys } from './center-state.ts';
 import { answerSections, parseStewardAnswer, rawCitation, type AnswerBlock, type Inline } from './steward-answer-model.ts';
 import type { Citation } from './steward-citations.ts';
 import { StewardTable } from './steward-table.tsx';
@@ -41,7 +42,7 @@ export function StewardAnswer({ text, openScreen }: { text: string; openScreen: 
   const [wide, setWide] = useState(false);
   const read = useRpc(boardCitationLabels);
   const titles = useQueries({ queries: model.batches.map(refs => ({
-    queryKey: ['task-base', host.id, 'citation.labels', { refs }],
+    queryKey: queryKeys.base(host.id, 'citation.labels', { refs }),
     queryFn: () => read({ refs }), staleTime: 60_000, retry: false, enabled: !original,
   })) });
   const labels: Record<string, string> = { ...model.namedLabels };

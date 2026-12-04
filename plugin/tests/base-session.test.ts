@@ -3,9 +3,9 @@ import { expect, test } from 'vitest';
 import { collectHostCounts, hostColor, matchesHostFilter, toggleHostSelection } from '../client/base/host-model.ts';
 import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
 import {
-  advanceReweave, CHAPTER_TAG_PALETTE, chaptersSignature, chapterSummary, chapterTopicOf, collectChapterTopics,
+  advanceReweave, CHAPTER_TAG_PALETTE, chaptersSignature, chapterTopicOf, collectChapterTopics,
   filterChaptersByTopic, groupByTurn, IDLE_REWEAVE_STATE, liveRoadmapChildren, normalizeTopicKey, railDotOpacity,
-  railTitleOpacity, REWEAVE_TIMEOUT_MS, reweaveNoteOf, roadmapChildren, shortTurn, shortTurnSpan, stamp, startReweave,
+  railTitleOpacity, REWEAVE_TIMEOUT_MS, reweaveNoteOf, roadmapChildren, shortTurnSpan, stamp, startReweave,
   timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
@@ -34,7 +34,6 @@ test('a chapter runs from its first time to its last, the day written once, and 
 test('a chapter names its turns, and a turn address its number whatever host or item it carries', () => {
   expect(turnSpan('s:ab12#40', 's:ab12#52')).toBe('turns 40–52');
   expect(turnSpan('s:ab12#9', 's:ab12#9')).toBe('turn 9');
-  expect(shortTurn('s:ab12@studio.lan#44.2')).toBe('t44');
   expect(shortTurnSpan('s:ab12#40', 's:ab12#52')).toBe('t40–52');
   expect(shortTurnSpan('s:ab12#9', 's:ab12#9')).toBe('t9');
   expect([turnOf('s:ab12#44'), turnOf('s:ab12@studio.lan#44.2')]).toEqual([44, 44]);
@@ -130,10 +129,6 @@ test('chapters with no key moments fall back to one Level-2 summary node preferr
     { key: '4/summary', kind: 'summary', text: 'Check skew', turn: 16, address: 's:ab12#16', matchTexts: [] },
   ]);
   expect(roadmapChildren(sampleChapter(5, 'Empty', [], ' ', ''))).toEqual([]);
-
-  expect(chapterSummary({ asked: { text: 'Check skew' }, outcome: { text: 'Not the cause.' } })).toBe('Not the cause.');
-  expect(chapterSummary({ asked: { text: '  Check skew  ' }, outcome: { text: '   ' } })).toBe('Check skew');
-  expect(chapterSummary({ asked: { text: '' }, outcome: { text: '' } })).toBe('');
 });
 
 test('the long preview session produces a clean 2-level roadmap with direct item/turn addresses on every chapter', async () => {

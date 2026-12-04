@@ -13,10 +13,14 @@ type Change = SubscriptionEvent<typeof baseChanges>;
 type RpcCall<I extends z.ZodType, O extends z.ZodType> = ReturnType<typeof useRpc<I, O>>;
 type Applied = Extract<RpcOutput<typeof baseOperate>, { status: 'applied' }>;
 
-const BASE_KEY = BASE_QUERY_PREFIX;
 // Health, greying and the briefing's waiting times change as time passes, with no event to announce it.
 const CLOCK_MS = 60_000;
 const CLOCKED_READS = ['home', 'briefing', 'project'];
+
+/** Normalizes a `base.*` or `board.*` RPC contract name into its canonical React Query read segment. */
+export function baseReadName(contractName: string): string {
+  return contractName.replace(/^(?:base|board)\./, '');
+}
 
 const BaseContext = createContext<Surface | null>(null);
 /** Lightweight provider for contexts (like native timeline rows) that share the host query cache without a screen-wide subscription. */
@@ -30,7 +34,7 @@ export function BaseNavigationProvider({ openScreen, children }: Pick<Surface, '
 }
 
 /**
- * Whether a `base.changes` event makes the read cached under `queryKey` (`[BASE_KEY, host, read, input]`) stale. The
+ * Whether a `base.changes` event makes the read cached under `queryKey` (`[BASE_QUERY_PREFIX, host, read, input]`) stale. The
  * sessions of no project have no id to be named by, so any change of the home page covers them, and so does a search,
  * which reads across projects; a record follows the session it quotes, since a chapter still open and a turn in
  * progress grow. A map read by its agent has no address in its key, so any session's change may be its own.
@@ -56,12 +60,12 @@ export function BaseSurface({ surface, children }: { surface: Surface; children:
   const cache = useQueryClient();
   const hostId = surface.host.id;
   useSubscription(baseChanges, {}, (change) => {
-    const stale: QueryFilters = { queryKey: [BASE_KEY, hostId], predicate: (query) => isStale(change, query.queryKey) };
+    const stale: QueryFilters = { queryKey: [BASE_QUERY_PREFIX, hostId], predicate: (query) => isStale(change, query.queryKey) };
     // A read in flight may hold a snapshot from before the change; it is dropped, not waited for.
     void cache.cancelQueries(stale).then(() => cache.invalidateQueries(stale, { cancelRefetch: false }));
   });
   useEffect(() => {
-    const clocked: QueryFilters = { queryKey: [BASE_KEY, hostId], predicate: (query) => CLOCKED_READS.includes(String(query.queryKey[2])) };
+    const clocked: QueryFilters = { queryKey: [BASE_QUERY_PREFIX, hostId], predicate: (query) => CLOCKED_READS.includes(String(query.queryKey[2])) };
     const timer = setInterval(() => void cache.invalidateQueries(clocked, { cancelRefetch: false }), CLOCK_MS);
     return () => clearInterval(timer);
   }, [cache, hostId]);
@@ -75,7 +79,7 @@ export function useBaseQuery<I extends z.ZodType, O extends z.ZodType>(
   const read = useRpc(contract);
   const { host } = useBase();
   return useQuery({
-    queryKey: [BASE_KEY, host.id, contract.name.slice('base.'.length), input], queryFn: () => read(input), enabled: isEnabled, staleTime: Infinity, retry: false,
+    queryKey: [BASE_QUERY_PREFIX, host.id, baseReadName(contract.name), input], queryFn: () => read(input), enabled: isEnabled, staleTime: Infinity, retry: false,
   });
 }
 

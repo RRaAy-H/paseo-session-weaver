@@ -1,6 +1,6 @@
 import { ContextAddressError, parseAddress, parseChapterAddress } from '../../../src/context/address.ts';
 
-/** The base's screens. The old board keeps `board`, `project`, `session`, `turn` and `source` until it is retired. */
+/** Screen IDs for Session Weaver's base views. */
 export const SCREENS = { home: 'base-home', review: 'base-review', project: 'base-project', record: 'base-record' } as const;
 
 type Route<Screen extends keyof typeof SCREENS> = { screenId: (typeof SCREENS)[Screen]; params: Record<string, string> };
