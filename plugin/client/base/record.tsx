@@ -45,7 +45,7 @@ const SPEAKER_WIDTH = 50;
  * (or scrolls with the body on a phone when `scrollTopOnPhone` is set), the rest scrolls, and `ScrollTarget`
  * scrolls into view once laid out. Standalone dashboard screens use `Screen` + `HeaderBar` instead.
  */
-export function Frame({ top, scrollTopOnPhone = false, children }: { top: ReactNode; scrollTopOnPhone?: boolean; children: ReactNode }): ReactElement {
+export function Frame({ top, subheader, scrollTopOnPhone = false, children }: { top: ReactNode; subheader?: ReactNode; scrollTopOnPhone?: boolean; children: ReactNode }): ReactElement {
   const { theme: { colors }, layout: host } = useBase();
   const [width, setWidth] = useState<number>();
   const scroll = useRef<ScrollView>(null);
@@ -54,15 +54,18 @@ export function Frame({ top, scrollTopOnPhone = false, children }: { top: ReactN
   const column = { width: '100%', maxWidth: COLUMN_WIDTH, alignSelf: 'center', paddingHorizontal: layout === 'desktop' ? 16 : 12 } as const;
   const isScrollingTop = scrollTopOnPhone && layout === 'phone';
   const header = <View style={{ backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}><View style={column}>{top}</View></View>;
+  const pinnedSubheader = subheader ? <View style={{ backgroundColor: colors.surface0, borderBottomWidth: 1, borderColor: colors.border }}><View style={column}>{subheader}</View></View> : null;
   return <View onLayout={(event) => {
     const next = Math.round(event.nativeEvent.layout.width);
     setWidth((prev) => (prev === next ? prev : next));
   }} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
     {layout && <LayoutProvider value={layout}><ScrollTargetsProvider value={{ scroll, content }}>
       {!isScrollingTop && header}
-      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isScrollingTop ? 0 : 4, paddingBottom: 20 }}>
+      {!isScrollingTop && pinnedSubheader}
+      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isScrollingTop ? 0 : 8, paddingBottom: 20 }}>
         <View ref={content} collapsable={false}>
           {isScrollingTop && header}
+          {isScrollingTop && pinnedSubheader}
           <View style={column}>{children}</View>
         </View>
       </ScrollView>
