@@ -17,6 +17,7 @@ export type MapMoment = { kind: MomentKind; text: string; turn: string };
 /** Minimal chapter shape used by pure Session map display helpers. */
 export type MapChapter = {
   position: number;
+  tag?: string | null;
   title: string;
   asked: { text: string };
   outcome: { text: string };
@@ -25,6 +26,78 @@ export type MapChapter = {
   last_turn: string;
   closed: boolean;
 };
+
+/**
+ * Eight high-distinction accent hues assigned in order of first appearance within a session, so the core topics of
+ * any session stay visually distinct without hash collisions and stay legible across both light and dark themes.
+ */
+export const CHAPTER_TAG_PALETTE = [
+  '#60a5fa',
+  '#34d399',
+  '#f59e0b',
+  '#a78bfa',
+  '#f472b6',
+  '#22d3ee',
+  '#fb923c',
+  '#94a3b8',
+] as const;
+
+export type ChapterTopic = {
+  key: string;
+  label: string;
+  color: string;
+  count: number;
+};
+
+/** Canonical lookup key for a chapter topic tag (`null` when absent or blank). */
+export function normalizeTopicKey(tag: string | null | undefined): string | null {
+  if (!tag) return null;
+  const trimmed = tag.trim();
+  return trimmed === '' ? null : trimmed.toLowerCase();
+}
+
+/**
+ * Collects unique session-scoped chapter topics in order of first appearance, assigning each a distinct color from
+ * `CHAPTER_TAG_PALETTE` and counting how many chapters belong to it.
+ */
+export function collectChapterTopics(chapters: ReadonlyArray<{ tag?: string | null }>): ChapterTopic[] {
+  const byKey = new Map<string, ChapterTopic>();
+  const ordered: ChapterTopic[] = [];
+  for (const chapter of chapters) {
+    const key = normalizeTopicKey(chapter.tag);
+    if (key === null) continue;
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.count += 1;
+      continue;
+    }
+    const topic: ChapterTopic = {
+      key,
+      label: chapter.tag!.trim(),
+      color: CHAPTER_TAG_PALETTE[ordered.length % CHAPTER_TAG_PALETTE.length]!,
+      count: 1,
+    };
+    byKey.set(key, topic);
+    ordered.push(topic);
+  }
+  return ordered;
+}
+
+/** Resolves a chapter's topic metadata (label + session palette color) from the session's collected topics. */
+export function chapterTopicOf(tag: string | null | undefined, topics: readonly ChapterTopic[]): ChapterTopic | undefined {
+  const key = normalizeTopicKey(tag);
+  if (key === null) return undefined;
+  return topics.find((topic) => topic.key === key);
+}
+
+/** Filters chapter groups to one selected topic key, or returns all groups when `selectedKey` is null. */
+export function filterChaptersByTopic<T extends { chapter: { tag?: string | null } }>(
+  groups: readonly T[],
+  selectedKey: string | null,
+): readonly T[] {
+  if (selectedKey === null) return groups;
+  return groups.filter((group) => normalizeTopicKey(group.chapter.tag) === selectedKey);
+}
 
 /** Server-extracted item-level node belonging to a chapter (or live unmapped turn when `chapter === null`). */
 export type SessionNode = {

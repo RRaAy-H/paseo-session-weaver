@@ -27,6 +27,9 @@ import type { LlmCall, LlmErrorKind, LlmRunner } from './llm.ts';
 /** Most new turns one call takes in; a longer backlog is worked off over several calls. */
 export const SLICE_TURNS = 40;
 export { TITLE_MAX_CJK_CHARS, TITLE_MAX_WORDS, titleLength };
+/** A chapter topic tag holds up to 4 Latin words or 8 CJK characters (prompt guides 1–3 words / 2–6 CJK chars). */
+export const TAG_MAX_WORDS = 4;
+export const TAG_MAX_CJK_CHARS = 8;
 export const KEY_MOMENTS_MAX = 3;
 /** A statement is one sentence, and not a paragraph joined by commas. */
 export const SENTENCE_MAX_CHARS = 200;
@@ -34,6 +37,11 @@ export const SENTENCE_MAX_CHARS = 200;
 export const MAP_ATTEMPTS = 3;
 /** Rejected updates after which a session waits for its next digest. */
 export const MAP_MAX_FAILURES = 3;
+
+/** Strips accidental brackets, leading hash marks, and extra whitespace from a chapter topic tag. */
+export function normalizeChapterTag(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().replace(/^[#\[【]+|[\]】]+$/g, '').trim();
+}
 
 const MESSAGE_EXCERPT_CHARS = 600;
 const FACTS_MAX = 40;
@@ -47,6 +55,7 @@ const MAP_INPUT = {
   header: z.object({ goal: statement, state: statement, next: statement.nullable() }),
   chapters: z.array(
     z.object({
+      tag: z.string(),
       title: z.string(),
       asked: statement,
       outcome: statement,
@@ -108,6 +117,17 @@ export function mapViolations(draft: MapDraft, slice: MapSlice): string[] {
     if (chapter.last_turn < chapter.first_turn) violations.push(`${where} 的 last_turn 小于 first_turn`);
     else if (!known.has(chapter.last_turn)) violations.push(`${where} 的 last_turn ${chapter.last_turn} 不是大纲里的回合`);
     expected = slice.turns.find((n) => n > chapter.last_turn);
+    const rawTag = chapter.tag.trim();
+    if (/[\r\n]/.test(rawTag)) {
+      violations.push(`${where} 的 tag 不能换行`);
+    } else {
+      const tag = normalizeChapterTag(rawTag);
+      const tagLength = titleLength(tag);
+      if (tagLength === 0) violations.push(`${where} 没有主题标签（tag）`);
+      else if (tagLength > TAG_MAX_CJK_CHARS) {
+        violations.push(`${where} 的 tag 太长：中文最多 ${TAG_MAX_CJK_CHARS} 个字，英文最多 ${TAG_MAX_WORDS} 个词（一个英文词算两个字），现在相当于 ${tagLength} 个字`);
+      }
+    }
     const length = titleLength(chapter.title);
     if (length === 0) violations.push(`${where} 没有标题`);
     if (length > TITLE_MAX_CJK_CHARS) {
@@ -145,7 +165,7 @@ const SYSTEM_PROMPT = [
   '2. 章节是围绕同一个意图的一段连续回合。用户换了要做的事才开新章节；对同一件事的追问、修正、验证留在同一章。不要一个回合一章。',
   '3. 已结束的章节不可更改，也不要提交。你提交的章节从"未结束的章节"的起始回合开始，可以改写它、续写它，并在它之后开新章节；',
   '   各章首尾相接，最后一章结束于大纲的最后一个回合。回合号可能不连续，下一章从大纲里紧接着的那个回合开始。',
-  `4. 每章：title 中文不超过 ${TITLE_MAX_CJK_CHARS} 个字，英文不超过 ${TITLE_MAX_WORDS} 个词（混用时一个英文词算两个字）；asked 用一句话写用户要求了什么；outcome 用一句话写结果如何，还没做完就写目前到哪。`,
+  `4. 每章：tag 是本章所属的主题或功能模块标签（回答"在围绕哪一块事/哪个模块工作"，如"Session Map"、"多机配对"、"权限校验"，不要用"开发/修复/优化"这类泛动词），中文尽量 2–6 个字、英文 1–3 个词（总长度不超过 ${TAG_MAX_CJK_CHARS} 个字，英文词按两字算，不带方括号）；同一会话里围绕同一主题/模块的章节必须严格复用已使用的 tag，不要造近义词，只有确实切到新主题/新模块才新建，整个会话尽量收敛在 3–6 个核心主题内。title 中文不超过 ${TITLE_MAX_CJK_CHARS} 个字，英文不超过 ${TITLE_MAX_WORDS} 个词（混用时一个英文词算两个字），写清本章具体做了什么，不必重复 tag；asked 用一句话写用户要求了什么；outcome 用一句话写结果如何，还没做完就写目前到哪。`,
   `   key_moments 最多 ${KEY_MOMENTS_MAX} 个，只留真正改变走向的：决定（decision）、结果（result）、失败（failure）、转向（pivot），每个一句话，turn 填它发生的那一个回合。没有就留空数组。`,
   '5. header：goal 是这个会话的目标，state 是现在的状态，next 是下一步（没有就填 null），各一句话。',
   `6. 一句话就是一个通顺的句子：不超过 ${SENTENCE_MAX_CHARS} 个字符，分句之间照常用逗号、顿号或分号，中间不出现句号、问号、感叹号或换行，也不要用空格代替标点。`,
@@ -156,7 +176,7 @@ const SYSTEM_PROMPT = [
 
 type TurnRow = { n: number; ts_start: string | null; tool_calls: number; tool_failures: number };
 type MessageRow = { text: string | null; refused: number };
-type OpenChapter = { title: string; asked: string; outcome: string; key_moments: string; turn_start: number; turn_end: number };
+type OpenChapter = { tag: string | null; title: string; asked: string; outcome: string; key_moments: string; turn_start: number; turn_end: number };
 
 function excerpt(row: MessageRow): string {
   if (row.refused) return ISOLATED_TEXT;
@@ -190,10 +210,10 @@ export function buildMapPrompt(db: DatabaseSync, sessionKey: string, slice: MapS
     as_of_turn: number;
   };
   const closed = db
-    .prepare('SELECT position, title, outcome, turn_start, turn_end FROM session_chapters WHERE session_key=? AND closed=1 ORDER BY position')
-    .all(sessionKey) as Array<{ position: number; title: string; outcome: string; turn_start: number; turn_end: number }>;
+    .prepare('SELECT position, tag, title, outcome, turn_start, turn_end FROM session_chapters WHERE session_key=? AND closed=1 ORDER BY position')
+    .all(sessionKey) as Array<{ position: number; tag: string | null; title: string; outcome: string; turn_start: number; turn_end: number }>;
   const open = db
-    .prepare('SELECT title, asked, outcome, key_moments, turn_start, turn_end FROM session_chapters WHERE session_key=? AND closed=0')
+    .prepare('SELECT tag, title, asked, outcome, key_moments, turn_start, turn_end FROM session_chapters WHERE session_key=? AND closed=0')
     .get(sessionKey) as OpenChapter | undefined;
   const { firstTurn, lastTurn } = slice;
   // Never further back than the chapters that may still change: after a session was resumed, the last turn read can
@@ -238,6 +258,17 @@ export function buildMapPrompt(db: DatabaseSync, sessionKey: string, slice: MapS
 
   const session = db.prepare('SELECT title FROM sessions WHERE key=?').get(sessionKey) as { title: string | null };
   const header = map.header ? (JSON.parse(map.header) as StoredHeader) : null;
+  const usedTags: string[] = [];
+  const seenTagKeys = new Set<string>();
+  for (const candidate of [...closed.map((c) => c.tag), open?.tag ?? null]) {
+    if (!candidate) continue;
+    const cleaned = normalizeChapterTag(candidate);
+    if (!cleaned) continue;
+    const normKey = cleaned.toLowerCase();
+    if (seenTagKeys.has(normKey)) continue;
+    seenTagKeys.add(normKey);
+    usedTags.push(cleaned);
+  }
   const prompt = [
     '## 会话',
     `- 标题：${neutralizeTags((session.title ?? '').replace(/\s+/g, ' ').trim(), 'outline', 'facts')}`,
@@ -245,12 +276,16 @@ export function buildMapPrompt(db: DatabaseSync, sessionKey: string, slice: MapS
     '',
     '## 已结束的章节（不可更改，只供参考）',
     ...(closed.length > 0
-      ? closed.map((c) => `- ${c.position}. ${c.title}（回合 ${c.turn_start}–${c.turn_end}）：${(JSON.parse(c.outcome) as StoredStatement).text}`)
+      ? closed.map((c) => `- ${c.position}. ${c.tag ? `[${c.tag}] ` : ''}${c.title}（回合 ${c.turn_start}–${c.turn_end}）：${(JSON.parse(c.outcome) as StoredStatement).text}`)
       : ['（没有）']),
+    '',
+    '## 本会话已使用的标签（同一主题/模块必须严格复用，不要造近义词；只有确实切到新主题才新建）',
+    ...(usedTags.length > 0 ? usedTags.map((tag) => `- ${tag}`) : ['（还没有，由你为本会话建立首批简洁主题标签）']),
     '',
     `## 未结束的章节（你提交的第一章必须从回合 ${firstTurn} 开始）`,
     open
       ? JSON.stringify({
+          ...(open.tag ? { tag: open.tag } : {}),
           title: open.title,
           asked: JSON.parse(open.asked) as StoredStatement,
           outcome: JSON.parse(open.outcome) as StoredStatement,
@@ -340,17 +375,32 @@ export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: 
   const cited = (value: StoredStatement): string => JSON.stringify({ text: value.text.trim(), turns: [...new Set(value.turns)].sort((a, b) => a - b) });
   transaction(db, () => {
     db.prepare('DELETE FROM session_chapters WHERE session_key=? AND closed=0').run(sessionKey);
-    const closed = Number(db.prepare('SELECT count(*) AS n FROM session_chapters WHERE session_key=?').get(sessionKey)!.n);
+    const closedRows = db
+      .prepare('SELECT tag FROM session_chapters WHERE session_key=? ORDER BY position')
+      .all(sessionKey) as Array<{ tag: string | null }>;
+    const closed = closedRows.length;
+    // Canonicalize casing to the first appearance of each topic tag in this session.
+    const canonicalTags = new Map<string, string>();
+    for (const row of closedRows) {
+      if (!row.tag) continue;
+      const cleaned = normalizeChapterTag(row.tag);
+      if (cleaned && !canonicalTags.has(cleaned.toLowerCase())) canonicalTags.set(cleaned.toLowerCase(), cleaned);
+    }
     const { lifecycle } = db.prepare('SELECT lifecycle FROM sessions WHERE key=?').get(sessionKey) as { lifecycle: string };
     const closesLast = slice.isLast && lifecycle !== 'live';
     const insert = db.prepare(
-      `INSERT INTO session_chapters (session_key, position, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO session_chapters (session_key, position, tag, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const [index, chapter] of draft.chapters.entries()) {
+      const cleanedTag = normalizeChapterTag(chapter.tag);
+      const normKey = cleanedTag.toLowerCase();
+      const canonicalTag = canonicalTags.get(normKey) ?? cleanedTag;
+      if (canonicalTag && !canonicalTags.has(normKey)) canonicalTags.set(normKey, canonicalTag);
       insert.run(
         sessionKey,
         closed + index + 1,
+        canonicalTag || null,
         chapter.title.trim(),
         cited(chapter.asked),
         cited(chapter.outcome),
@@ -544,5 +594,29 @@ export function requestSessionMapNow(db: DatabaseSync, now: Date, sessionKey: st
   } else if (existing.due_since === null || existing.backfill !== 0) {
     db.prepare('UPDATE session_maps SET due_since=coalesce(due_since, ?), backfill=0 WHERE session_key=?').run(nowIso, sessionKey);
   }
+  return true;
+}
+
+/**
+ * Resets a single session's chapters and map cursor so the scheduler re-weaves the full session from turn 1 at
+ * realtime priority (for example, to populate topic tags on a historical map). Leaves `turns`, `digests`,
+ * `session_turn_headers`, and `chapter_routes` intact so project boards are not churned.
+ */
+export function reweaveSessionMap(db: DatabaseSync, now: Date, sessionKey: string): boolean {
+  const session = db
+    .prepare('SELECT coalesce(ignored, 0) AS ignored, merged_into FROM sessions WHERE key=?')
+    .get(sessionKey) as { ignored: number; merged_into: string | null } | undefined;
+  if (!session || session.ignored !== 0 || session.merged_into !== null) return false;
+  const { n } = db.prepare('SELECT count(*) AS n FROM turns WHERE session_key=?').get(sessionKey) as { n: number };
+  if (n === 0) return false;
+  const nowIso = now.toISOString();
+  transaction(db, () => {
+    db.prepare('DELETE FROM session_chapters WHERE session_key=?').run(sessionKey);
+    db.prepare(
+      `INSERT INTO session_maps (session_key, header, as_of_turn, due_since, backfill, failures, updated_at)
+       VALUES (?, NULL, 0, ?, 0, 0, ?)
+       ON CONFLICT(session_key) DO UPDATE SET header=NULL, as_of_turn=0, due_since=excluded.due_since, backfill=0, failures=0, updated_at=excluded.updated_at`,
+    ).run(sessionKey, nowIso, nowIso);
+  });
   return true;
 }

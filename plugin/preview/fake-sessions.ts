@@ -6,8 +6,8 @@ import type { Bucket } from './fixtures.ts';
 
 export type Session = { short: string; title: string; bucket: Bucket; reason: string | null; since: string; project: string | null };
 type MomentKind = 'decision' | 'result' | 'failure' | 'pivot';
-/** Title, what was asked, how it ended, key moments (kind, text, turn), first and last turn, and when it started and ran. */
-type Outline = Array<[string, string, string, Array<[MomentKind, string, number]>, number, number, { startedBefore: number; lasted: number } | null]>;
+/** Tag, title, what was asked, how it ended, key moments (kind, text, turn), first and last turn, and when it started and ran. */
+type Outline = Array<[string, string, string, string, Array<[MomentKind, string, number]>, number, number, { startedBefore: number; lasted: number } | null]>;
 
 const MINUTE_MS = 60_000;
 const DAY = 24 * 60;
@@ -26,26 +26,26 @@ const LONG: { outline: Outline; header: Record<'goal' | 'state' | 'next', [strin
     next: ['Fix the reconnect-storm case, then keep replay correct after compaction.', [59]],
   },
   outline: [
-    ['Reproduce the out-of-order replay', 'Find why two devices replay edits in different orders.', 'Reproduced with two devices reconnecting together.',
+    ['Replay order', 'Reproduce the out-of-order replay', 'Find why two devices replay edits in different orders.', 'Reproduced with two devices reconnecting together.',
       [['result', 'Failing case isolated in the two-devices test', 5]], 1, 6, { startedBefore: 11 * DAY, lasted: 68 }],
-    ['Rule out clock skew', 'Check whether device clocks cause it.', 'Not the cause; the order is already right when edits are written.',
+    ['Replay order', 'Rule out clock skew', 'Check whether device clocks cause it.', 'Not the cause; the order is already right when edits are written.',
       [['failure', 'Clock-skew fix changed nothing', 8], ['pivot', 'Stop looking at clocks; look at replay', 9]], 7, 9, { startedBefore: 11 * DAY - 70, lasted: 36 }],
-    ['Find the per-device log flaw', 'Show the smallest case that fails and say why.', 'The log is keyed by device, so a device replays its own edits first.',
+    ['Replay order', 'Find the per-device log flaw', 'Show the smallest case that fails and say why.', 'The log is keyed by device, so a device replays its own edits first.',
       [['result', 'Smallest failing case: 2 devices, 2 edits each', 11], ['decision', 'Store edits per document, not per device', 12]], 10, 12, { startedBefore: 9 * DAY, lasted: 38 }],
-    ['Move the log to per-document keys', 'Do it per document.', 'Done; all 13 replay tests pass.', [['result', '13 replay tests pass', 13]], 13, 16, { startedBefore: 9 * DAY - 42, lasted: 18 }],
-    ['Add an ordering fuzz test', 'Add a fuzz test for ordering before moving on.', '2,000 interleavings run in CI with no failure.',
+    ['Replay order', 'Move the log to per-document keys', 'Do it per document.', 'Done; all 13 replay tests pass.', [['result', '13 replay tests pass', 13]], 13, 16, { startedBefore: 9 * DAY - 42, lasted: 18 }],
+    ['Replay order', 'Add an ordering fuzz test', 'Add a fuzz test for ordering before moving on.', '2,000 interleavings run in CI with no failure.',
       [['result', '200 interleavings, 0 failures', 18], ['failure', 'CI timed out at 2,000 runs', 22], ['result', '0 failures in 2,000 runs, sharded four ways', 27]], 17, 27,
       { startedBefore: 9 * DAY - 63, lasted: 2 * DAY + 315 }],
-    ['Decide the retention window', 'How long should the relay keep edits?', '30 days, because field crews can be offline for three weeks.',
+    ['Retention', 'Decide the retention window', 'How long should the relay keep edits?', '30 days, because field crews can be offline for three weeks.',
       [['decision', 'Keep 30 days of edits (was 7)', 31]], 28, 31, { startedBefore: 5 * DAY, lasted: 35 }],
-    ['Measure a far-behind device', 'What happens when a device is 10k edits behind?', 'Slow but correct at 10k; the relay runs out of memory at 50k.',
+    ['Streaming', 'Measure a far-behind device', 'What happens when a device is 10k edits behind?', 'Slow but correct at 10k; the relay runs out of memory at 50k.',
       [['result', 'A 10k-edit backlog takes 41 s to replay', 35], ['failure', 'Relay memory hits the limit at 50k edits', 38]], 32, 39, { startedBefore: 4 * DAY, lasted: 150 }],
-    ['Try streaming replay', 'Make a 50k-edit backlog replay without the memory spike.', 'Replay streams in pages of 500 and memory stays flat.',
+    ['Streaming', 'Try streaming replay', 'Make a 50k-edit backlog replay without the memory spike.', 'Replay streams in pages of 500 and memory stays flat.',
       [['pivot', 'Batch replay dropped; stream in pages of 500', 43], ['decision', 'Replay in pages of 500 edits', 44], ['result', '50k backlog replays in constant memory', 51]], 40, 52,
       { startedBefore: 3 * DAY, lasted: 495 }],
-    ['Check replay after a relay restart', 'Does a restart in the middle of a replay lose anything?', 'No; the cursor resumes from the last acknowledged edit.',
+    ['Streaming', 'Check replay after a relay restart', 'Does a restart in the middle of a replay lose anything?', 'No; the cursor resumes from the last acknowledged edit.',
       [['result', 'Restart mid-replay: 0 edits lost in 50 runs', 55]], 53, 55, { startedBefore: 2 * DAY, lasted: 50 }],
-    ['Add backpressure for far-behind devices', 'Slow the senders when a device is 10k edits behind.', 'The draft passes 3 of 5 cases.',
+    ['Backpressure', 'Add backpressure for far-behind devices', 'Slow the senders when a device is 10k edits behind.', 'The draft passes 3 of 5 cases.',
       [['decision', 'Signal backpressure per document', 57], ['failure', 'Reconnect-storm case still fails', 59]], 56, 59, { startedBefore: DAY, lasted: 0 }],
   ],
 };
@@ -59,13 +59,13 @@ function outlineOf(session: Session): Outline {
   if (session.title in UNMAPPED) return [];
   const isOpen = session.bucket === 'running' || session.bucket === 'needs_input';
   return CJK.test(session.title) ? [
-    ['商定做法', `问怎样着手“${session.title}”。`, '决定先量出现状，再做最小的改动。', [['decision', '先测量，再动手。', 3]], 1, 5, null],
-    ['第一次尝试', '要一个能跑通的版本。', '跑通了，五个用例里有一个失败。', [['result', '第一次运行通过 3 个用例。', 9], ['failure', '突发重连的用例超时。', 11]], 6, 12, null],
-    ['换一条路', '失败之后要求换一种做法。', isOpen ? '还在进行。' : '改完后全部通过。', [['pivot', '改为单独处理失败的用例。', 14]], 13, 16, null],
+    ['方案定位', '商定做法', `问怎样着手“${session.title}”。`, '决定先量出现状，再做最小的改动。', [['decision', '先测量，再动手。', 3]], 1, 5, null],
+    ['核心实现', '第一次尝试', '要一个能跑通的版本。', '跑通了，五个用例里有一个失败。', [['result', '第一次运行通过 3 个用例。', 9], ['failure', '突发重连的用例超时。', 11]], 6, 12, null],
+    ['核心实现', '换一条路', '失败之后要求换一种做法。', isOpen ? '还在进行。' : '改完后全部通过。', [['pivot', '改为单独处理失败的用例。', 14]], 13, 16, null],
   ] : [
-    ['Agree on the approach', `Asked how to go about “${session.title}”.`, 'Settled on measuring first, then the smallest change.', [['decision', 'Measure before changing anything.', 3]], 1, 5, null],
-    ['First attempt', 'Asked for a first working version.', 'It ran, and one of five cases failed.', [['result', 'The first run passed 3 of 5 cases.', 9], ['failure', 'The burst case timed out.', 11]], 6, 12, null],
-    ['Change of plan', 'Asked to try the other approach after the failure.', isOpen ? 'Still in progress.' : 'Every case passes after the change.', [['pivot', 'Handle the failing case on its own.', 14]], 13, 16, null],
+    ['Approach', 'Agree on the approach', `Asked how to go about “${session.title}”.`, 'Settled on measuring first, then the smallest change.', [['decision', 'Measure before changing anything.', 3]], 1, 5, null],
+    ['Core flow', 'First attempt', 'Asked for a first working version.', 'It ran, and one of five cases failed.', [['result', 'The first run passed 3 of 5 cases.', 9], ['failure', 'The burst case timed out.', 11]], 6, 12, null],
+    ['Core flow', 'Change of plan', 'Asked to try the other approach after the failure.', isOpen ? 'Still in progress.' : 'Every case passes after the change.', [['pivot', 'Handle the failing case on its own.', 14]], 13, 16, null],
   ];
 }
 
@@ -77,11 +77,11 @@ export function chaptersOf(session: Session) {
   const outline = outlineOf(session);
   const last = Date.parse(session.since);
   const started = last - 3 * 60 * MINUTE_MS;
-  return outline.map(([title, asked, outcome, moments, first, end, times], index) => {
+  return outline.map(([tag, title, asked, outcome, moments, first, end, times], index) => {
     const isCurrent = isOpen && index === outline.length - 1;
     const from = times ? last - times.startedBefore * MINUTE_MS : started + index * 60 * MINUTE_MS;
     return {
-      position: index + 1, title, asked: told(asked, first), outcome: told(outcome, ...(end > first ? [end - 1, end] : [end])),
+      position: index + 1, tag, title, asked: told(asked, first), outcome: told(outcome, ...(end > first ? [end - 1, end] : [end])),
       key_moments: moments.map(([kind, line, at]) => ({ kind, text: line, turn: turn(at) })), first_turn: turn(first), last_turn: turn(end),
       started_at: new Date(from).toISOString(), ended_at: isCurrent ? null : new Date(times ? from + times.lasted * MINUTE_MS : from + 60 * MINUTE_MS).toISOString(),
       closed: !isCurrent,

@@ -431,7 +431,7 @@ export function createFakeBase(clock: Date): FakeBase {
     }),
     [baseSearch.name]: ({ query, area }: { query: string; area?: string }) => value(search(query, area)),
     [baseMapQueue.name]: () => value({ ...mapQueue }),
-    [boardSessionMaps.name]: (request: { action: 'backfill'; limit: number } | { action: 'retry' } | { action: 'set_mode'; mode: 'auto' | 'on_demand' | 'paused' } | { action: 'resume' }) => {
+    [boardSessionMaps.name]: (request: { action: 'backfill'; limit: number } | { action: 'retry' } | { action: 'set_mode'; mode: 'auto' | 'on_demand' | 'paused' } | { action: 'resume' } | { action: 'reweave'; session: string }) => {
       if (request.action === 'backfill') {
         const changed = Math.min(request.limit, mapQueue.unmapped);
         Object.assign(mapQueue, { unmapped: mapQueue.unmapped - changed, due: mapQueue.due + changed });
@@ -441,6 +441,10 @@ export function createFakeBase(clock: Date): FakeBase {
         const changed = mapQueue.stopped;
         mapQueue.stopped = 0;
         return { changed, ...mapQueue };
+      }
+      if (request.action === 'reweave') {
+        notify({ home: false, projects: [], sessions: [request.session] });
+        return { changed: 1, ...mapQueue };
       }
       return { changed: 0, ...mapQueue, weavingMode: request.action === 'set_mode' ? request.mode : 'auto' };
     },

@@ -20,8 +20,8 @@
 
 ### 实时 Session Map（会话地图）
 在每个 Agent 输入框上方添加 **Map** 按钮，点击即可在对话旁打开自动跟随当前标签页的 Explorer **Session Map**：
-- **Overview 概览**：在顶部浓缩展示当前会话的目标、最新状态与下一步。
-- **章节与时间线**：将多轮对话归纳为按时间新鲜度渐变着色的章节，由模型提炼每轮的高层短标题与关键节点锚点，点击即可直接跳到对话中的对应位置。
+- **Overview 与置顶主题速览条**：在顶部浓缩展示当前会话的核心目标，并常驻彩色主题胶囊筛选条，切回长对话 1 秒看懂全部工作线、点击即可按主题聚拢定位。
+- **双行主题章节与时间线**：将多轮对话归纳为带会话内自洽主题标签的双行章节（上行序号 + 彩色主题胶囊 + 回合范围，下行完整标题不挤压），支持单会话一键 **Re-weave / Add tags** 补标，以及由模型提炼的回合短标题与直达对话锚点。
 - **按需编织与后台状态控制**：打开任意对话的 Map 即可立即优先生成；在 **Settings → Projects** 的 **Context weaving & maps** 中可自由切换 **Auto（自动编织）** / **On-demand（按需编织，零闲时消耗）** / **Paused（手动暂停）** 三种模式，实时查看 `Weaving context` / `Weaving map` / `Memory woven` / `Cooling down` 状态，并支持一键 **Resume now**、**Weave now** 与 **Retry**。
 
 ![实时 Session Map](plugin/assets/session-map.png)

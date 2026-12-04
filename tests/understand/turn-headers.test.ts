@@ -373,7 +373,7 @@ describe('turn dossiers, caching, refresh, and batching', () => {
       if (call.prompt.includes('Work on Session A')) return { ok: false, kind: 'other', message: 'map failed on A', durationMs: 1 };
       await call.tools?.[0]?.handler({
         header: { goal: { text: 'Goal B', turns: [1] }, state: { text: 'Done B', turns: [1] }, next: null },
-        chapters: [{ title: 'Chapter B', first_turn: 1, last_turn: 1, asked: { text: 'Ask B', turns: [1] }, outcome: { text: 'Done B', turns: [1] }, key_moments: [] }],
+        chapters: [{ tag: 'Session B', title: 'Chapter B', first_turn: 1, last_turn: 1, asked: { text: 'Ask B', turns: [1] }, outcome: { text: 'Done B', turns: [1] }, key_moments: [] }],
       });
       return SUCCESS;
     };

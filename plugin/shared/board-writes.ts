@@ -44,6 +44,7 @@ export const boardSessionMaps = defineRpc({
     z.strictObject({ action: z.literal('retry') }),
     z.strictObject({ action: z.literal('set_mode'), mode: z.enum(['auto', 'on_demand', 'paused']) }),
     z.strictObject({ action: z.literal('resume') }),
+    z.strictObject({ action: z.literal('reweave'), session: id }),
   ]),
   output: z.object({
     changed: z.int(),

@@ -5,7 +5,7 @@ import { addressLabel, citedRange, sessionOf } from '../client/base/record-model
 import { collectHostCounts, hostColor, matchesHostFilter, toggleHostSelection } from '../client/base/host-model.ts';
 import { buildDirectAnchors, buildTurnAnchors, effectiveAnchorWeight, normalizeForMatch } from '../client/base/session-chat-jump.ts';
 import {
-  chapterSummary, createWorkspaceAgentTracker, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, railTitleOpacity, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
+  CHAPTER_TAG_PALETTE, chapterSummary, chapterTopicOf, collectChapterTopics, createWorkspaceAgentTracker, filterChaptersByTopic, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, railTitleOpacity, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
 import { baseMapQueue, baseSessionMap } from '../shared/base.ts';
@@ -340,4 +340,35 @@ test('host color assignment is stable and multi-select host filtering works clea
   selected = toggleHostSelection(selected, 'mac-mini');
   expect(selected).toEqual(['mbp']);
   expect(items.filter((i) => matchesHostFilter(i.hosts, [])).map((i) => i.id)).toEqual(['1', '2', '3', '4']);
+});
+
+test('session-scoped chapter topics preserve first-appearance colors, unify casing, and filter cleanly', async () => {
+  const topics = collectChapterTopics([
+    { tag: 'Session Map' },
+    { tag: 'Settings' },
+    { tag: 'session map' },
+    { tag: null },
+    { tag: 'Docs & Media' },
+  ]);
+  expect(topics).toEqual([
+    { key: 'session map', label: 'Session Map', color: CHAPTER_TAG_PALETTE[0], count: 2 },
+    { key: 'settings', label: 'Settings', color: CHAPTER_TAG_PALETTE[1], count: 1 },
+    { key: 'docs & media', label: 'Docs & Media', color: CHAPTER_TAG_PALETTE[2], count: 1 },
+  ]);
+  expect(chapterTopicOf('SESSION MAP', topics)?.color).toBe(CHAPTER_TAG_PALETTE[0]);
+  expect(chapterTopicOf(null, topics)).toBeUndefined();
+
+  const groups = [
+    { chapter: { position: 1, tag: 'Session Map' } },
+    { chapter: { position: 2, tag: 'Settings' } },
+    { chapter: { position: 3, tag: 'session map' } },
+    { chapter: { position: 4, tag: null } },
+  ];
+  expect(filterChaptersByTopic(groups, null)).toHaveLength(4);
+  expect(filterChaptersByTopic(groups, 'session map').map((g) => g.chapter.position)).toEqual([1, 3]);
+
+  // Preview fake-base supports per-session reweave RPC cleanly.
+  const fake = createFakeBase(CLOCK);
+  const res = boardSessionMaps.output.parse(await fake.invoke(boardSessionMaps.name, { action: 'reweave', session: 's:daa66d13' }));
+  expect(res.changed).toBe(1);
 });

@@ -775,6 +775,8 @@ CREATE TRIGGER index_turn_items_insert AFTER INSERT ON turn_items BEGIN INSERT I
      updated_at TEXT NOT NULL,
      PRIMARY KEY (session_key, n)
    );`,
+  // Session-scoped workstream/topic tag per Session Map chapter (nullable for historical maps written before tags).
+  `ALTER TABLE session_chapters ADD COLUMN tag TEXT;`,
 ];
 
 /** Opens (creating if needed) the central database in WAL mode and applies pending migrations. */

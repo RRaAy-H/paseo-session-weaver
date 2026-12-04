@@ -10,13 +10,16 @@ import {
   MAP_MAX_FAILURES,
   mapSlice,
   mapViolations,
+  normalizeChapterTag,
   pickSessionMap,
   queueMapBackfill,
   requestSessionMapNow,
   retryFailedMaps,
+  reweaveSessionMap,
   runSessionMap,
   SENTENCE_MAX_CHARS,
   SLICE_TURNS,
+  TAG_MAX_CJK_CHARS,
   titleLength,
 } from '../../src/understand/chapters.ts';
 import type { MapDraft, MapSlice } from '../../src/understand/chapters.ts';
@@ -73,6 +76,7 @@ function due(): void {
 
 const says = (text: string, ...turns: number[]) => ({ text, turns });
 const chapter = (first: number, last: number, over: Partial<MapDraft['chapters'][number]> = {}): MapDraft['chapters'][number] => ({
+  tag: 'Core flow',
   title: `Chapter ${first} to ${last}`,
   asked: says(`The user asked for ${first}.`, first),
   outcome: says(`It ended at ${last}.`, last),
@@ -132,6 +136,7 @@ describe('one update', () => {
       chapters: [
         {
           position: 1,
+          tag: 'Core flow',
           title: 'Chapter 1 to 3',
           asked: { text: 'The user asked for 1.', sources: ['s:abcd1234#1'] },
           outcome: { text: 'It ended at 3.', sources: ['s:abcd1234#3'] },
@@ -144,6 +149,7 @@ describe('one update', () => {
         },
         {
           position: 2,
+          tag: 'Core flow',
           title: 'Chapter 4 to 5',
           asked: { text: 'The user asked for 4.', sources: ['s:abcd1234#4'] },
           outcome: { text: 'It ended at 5.', sources: ['s:abcd1234#5'] },
@@ -236,7 +242,7 @@ describe('closed chapters are frozen', () => {
     const { prompt, slice } = next();
 
     expect(slice).toMatchObject({ firstTurn: 4, lastTurn: 8 });
-    expect(prompt).toContain('- 1. Chapter 1 to 3（回合 1–3）：It ended at 3.');
+    expect(prompt).toContain('- 1. [Core flow] Chapter 1 to 3（回合 1–3）：It ended at 3.');
     expect(prompt).toContain('你提交的第一章必须从回合 4 开始');
     expect(prompt).toContain('"title":"Chapter 4 to 5"');
     expect(prompt).not.toContain('【回合 4】');
@@ -594,5 +600,60 @@ describe('on-demand Session Map prioritization', () => {
     await turnsThrough(3);
     center.db.prepare('UPDATE session_maps SET due_since=?, failures=? WHERE session_key=?').run(center.now.toISOString(), MAP_MAX_FAILURES, key);
     expect(requestSessionMapNow(center.db, center.now, key)).toBe(false);
+  });
+});
+
+describe('session-scoped chapter topic tags and reweaveSessionMap', () => {
+  test('validates tag length/format, strips brackets, lists used tags in prompt, and canonicalizes casing', async () => {
+    expect(normalizeChapterTag('  【Session Map】  ')).toBe('Session Map');
+    expect(normalizeChapterTag('#多机配对')).toBe('多机配对');
+
+    const slice: MapSlice = { firstTurn: 1, lastTurn: 2, turns: [1, 2], isLast: true };
+    expect(mapViolations(draftOf([chapter(1, 2, { tag: '   ' })]), slice)).toContain('第 1 个章节 没有主题标签（tag）');
+    expect(mapViolations(draftOf([chapter(1, 2, { tag: '一二三四五六七八九' })]), slice)[0]).toContain(`中文最多 ${TAG_MAX_CJK_CHARS} 个字`);
+    expect(mapViolations(draftOf([chapter(1, 2, { tag: 'Line1\nLine2' })]), slice)).toContain('第 1 个章节 的 tag 不能换行');
+
+    // First update writes two chapters with distinct topics; brackets around tag are cleaned on save.
+    await turnsThrough(4);
+    due();
+    await update(draftOf([
+      chapter(1, 2, { tag: '【Session Map】' }),
+      chapter(3, 4, { tag: 'Settings' }),
+    ]));
+    expect(map().chapters.map((c) => c.tag)).toEqual(['Session Map', 'Settings']);
+
+    // Next update prompt feeds previously used tags in order of first appearance for strict reuse.
+    await turnsThrough(6);
+    due();
+    const { prompt } = next();
+    expect(prompt).toContain('## 本会话已使用的标签');
+    expect(prompt).toContain('- Session Map\n- Settings');
+    expect(prompt).toContain('- 1. [Session Map] Chapter 1 to 2');
+
+    // Canonicalizes casing against earlier closed chapter tags (`session map` -> `Session Map`).
+    await update(draftOf([
+      chapter(3, 4, { tag: 'Settings' }),
+      chapter(5, 6, { tag: 'session map' }),
+    ]));
+    expect(map().chapters.map((c) => c.tag)).toEqual(['Session Map', 'Settings', 'Session Map']);
+  });
+
+  test('reweaveSessionMap resets chapters and map cursor while leaving chapter_routes intact', async () => {
+    await turnsThrough(3);
+    due();
+    await update(draftOf([chapter(1, 3, { tag: 'Initial' })]));
+    center.db
+      .prepare("INSERT INTO chapter_routes (project_id, session_key, position, signature, routed_at) VALUES ('p1', ?, 1, 'closed', ?)")
+      .run(key, center.now.toISOString());
+
+    expect(reweaveSessionMap(center.db, center.now, key)).toBe(true);
+    expect(stored()).toHaveLength(0);
+    expect(map()).toMatchObject({ header: null, chapters: [], as_of_turn: 0, turns: 3, turns_behind: 3 });
+    expect(center.db.prepare('SELECT count(*) AS n FROM chapter_routes WHERE session_key=?').get(key)).toEqual({ n: 1 });
+
+    // Re-running map after reweave rebuilds tagged chapters cleanly from turn 1.
+    const res = await update(draftOf([chapter(1, 2, { tag: '多机配对' }), chapter(3, 3, { tag: '文档截图' })]));
+    expect(res.outcome).toEqual({ status: 'mapped', asOfTurn: 3 });
+    expect(map().chapters.map((c) => c.tag)).toEqual(['多机配对', '文档截图']);
   });
 });

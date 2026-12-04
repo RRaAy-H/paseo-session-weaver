@@ -245,9 +245,10 @@ function ItemView({ record }: { record: Of<'item'> }): ReactElement {
 function ChapterHeading({ chapter, onMoment }: { chapter: Chapter; onMoment(turn: string): void }): ReactElement {
   const now = useNow();
   const span = timeSpan(chapter.started_at, chapter.ended_at, !chapter.closed, now);
-  return <View style={{ gap: 2 }}>
-    <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+  return <View style={{ gap: 3 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
       <Txt tone="muted">{chapter.position}</Txt>
+      {chapter.tag && <ToneChip label={chapter.tag} tone="accent" />}
       <Txt isBold style={{ flex: 1, minWidth: 0 }}>{chapter.title}</Txt>
       {!chapter.closed && <ToneChip label="open" tone="accent" />}
     </View>

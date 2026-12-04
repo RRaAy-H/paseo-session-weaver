@@ -21,6 +21,7 @@ export type Sourced = { text: string; sources: string[] };
 
 export type Chapter = {
   position: number;
+  tag: string | null;
   title: string;
   asked: Sourced;
   outcome: Sourced;
@@ -52,6 +53,7 @@ export type SessionMap = {
 
 type ChapterRow = {
   position: number;
+  tag: string | null;
   title: string;
   asked: string;
   outcome: string;
@@ -77,7 +79,7 @@ export function getSessionMap(db: DatabaseSync, now: Date, sessionKey: string): 
   const counts = db.prepare('SELECT count(*) AS turns, coalesce(sum(n>?), 0) AS behind FROM turns WHERE session_key=?').get(asOfTurn, session.key)!;
   const chapters = db
     .prepare(
-      `SELECT c.position, c.title, c.asked, c.outcome, c.key_moments, c.turn_start, c.turn_end, c.closed,
+      `SELECT c.position, c.tag, c.title, c.asked, c.outcome, c.key_moments, c.turn_start, c.turn_end, c.closed,
          (SELECT ts_start FROM turns WHERE session_key=c.session_key AND n=c.turn_start) AS started_at,
          (SELECT ts_end FROM turns WHERE session_key=c.session_key AND n=c.turn_end) AS ended_at
        FROM session_chapters c WHERE c.session_key=? ORDER BY c.position`,
@@ -92,6 +94,7 @@ export function getSessionMap(db: DatabaseSync, now: Date, sessionKey: string): 
     header: header && { goal: sourced(header.goal), state: sourced(header.state), next: header.next && sourced(header.next) },
     chapters: chapters.map((row) => ({
       position: row.position,
+      tag: row.tag,
       title: row.title,
       asked: sourced(JSON.parse(row.asked) as StoredStatement),
       outcome: sourced(JSON.parse(row.outcome) as StoredStatement),

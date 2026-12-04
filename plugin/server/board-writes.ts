@@ -1,12 +1,15 @@
 import type { PluginServerContext } from '@getpaseo/plugin/server';
 
+import { ContextAddressError, parseAddress } from '../../src/context/address.ts';
+import { resolveSession } from '../../src/context/read.ts';
 import { answerQuestion, dismissQuestion } from '../../src/domain/answers.ts';
 import { executeUserOperation } from '../../src/domain/execute.ts';
 import { snoozeReminder } from '../../src/domain/reminders.ts';
 import { OpRejected, type DomainDeps, type OpResult } from '../../src/domain/types.ts';
 import type { RunningCenter } from '../../src/server/center.ts';
 import { requestSync } from '../../src/server/http.ts';
-import { mapQueue, queueMapBackfill, retryFailedMaps } from '../../src/understand/chapters.ts';
+import { mergeTarget } from '../../src/server/sessions-repo.ts';
+import { mapQueue, queueMapBackfill, retryFailedMaps, reweaveSessionMap } from '../../src/understand/chapters.ts';
 import {
   boardAnswer, boardApplyMerge, boardDismiss, boardMergePreview, boardOperate, boardPreview, boardSessionMaps, boardSnooze, boardSync,
 } from '../shared/board-writes.ts';
@@ -54,6 +57,15 @@ export function registerBoardWrites(server: Pick<PluginServerContext, 'handle'>,
       scheduler?.setWeavingMode?.(request.mode);
     } else if (request.action === 'resume') {
       scheduler?.resumeNow?.();
+    } else if (request.action === 'reweave') {
+      const parsed = parseAddress(request.session);
+      if (parsed.kind !== 'session') throw new ContextAddressError('Expected a session address');
+      const key = mergeTarget(db, resolveSession(db, parsed.session).key);
+      if (reweaveSessionMap(db, deps.now(), key)) {
+        changed = 1;
+        scheduler?.prioritizeSessionMap?.(key);
+        scheduler?.requestManualWeave?.();
+      }
     }
     return { changed, ...mapQueue(db), weavingMode: scheduler?.getWeavingMode?.() };
   });
