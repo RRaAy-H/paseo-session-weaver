@@ -72,12 +72,35 @@ test('A provider without what it needs is unconfigured and is not asked', async 
   expect(missingKey.requests).toHaveLength(0);
 });
 
-test('Paseo and the Claude Code account share the Claude models the host reports', async () => {
+test('Paseo and the Claude Code account share the Claude models the host reports by default', async () => {
   const { list, requests, claudeModels } = catalog();
   expect(await list('paseo')).toMatchObject({ status: 'ready', models: claude });
   expect(await list('anthropic')).toMatchObject({ status: 'ready', models: claude });
   expect(claudeModels).toHaveBeenCalledTimes(2);
   expect(requests).toHaveLength(0);
+});
+
+test('When Paseo provides its own multi-provider catalog, Anthropic stays Claude-only while Paseo lists every provider', async () => {
+  const claudeModels = vi.fn(async () => claude);
+  const paseoModels = vi.fn(async () => [
+    { id: 'claude/claude-opus-5-5', label: 'Claude · Opus 5.5', group: 'Claude' },
+    { id: 'codex/gpt-6.2-sol', label: 'Codex · GPT-6.2-Sol', group: 'Codex' },
+    { id: 'opencode/zhipuai-coding-plan/glm-5.4', label: 'OpenCode · GLM-5.4', group: 'OpenCode' },
+    { id: 'antigravity/gemini-4-neon', label: 'Antigravity · Gemini 4 Neon', group: 'Antigravity' },
+  ]);
+  const models = new ModelCatalog(settings(), claudeModels, fetch, paseoModels);
+  expect(await models.list('anthropic')).toMatchObject({ status: 'ready', models: claude });
+  expect(await models.list('paseo')).toMatchObject({
+    status: 'ready',
+    models: [
+      { id: 'claude/claude-opus-5-5', group: 'Claude' },
+      { id: 'codex/gpt-6.2-sol', group: 'Codex' },
+      { id: 'opencode/zhipuai-coding-plan/glm-5.4', group: 'OpenCode' },
+      { id: 'antigravity/gemini-4-neon', group: 'Antigravity' },
+    ],
+  });
+  expect(claudeModels).toHaveBeenCalledTimes(1);
+  expect(paseoModels).toHaveBeenCalledTimes(1);
 });
 
 test('A list is kept for ten minutes, dropped when the key changes, and fetched again on request', async () => {

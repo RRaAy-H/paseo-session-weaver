@@ -2,15 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { PaseoClient } from '@getpaseo/client';
+import type { PaseoAgentConfig, PaseoClient } from '@getpaseo/client';
 import { defineAgentTool, type PluginSessionOpenRequest } from '@getpaseo/plugin/server';
 import { z } from 'zod';
 
 import { DEFAULT_LLM_TIMEOUT_MS } from '../../src/understand/agent-sdk.ts';
 import type { LlmCall, LlmErrorKind, LlmRunner } from '../../src/understand/llm.ts';
-import { ANALYSIS_ROLE_LABEL } from '../../src/shared/model-settings.ts';
+import { ANALYSIS_ROLE_LABEL, formatPaseoModel, parsePaseoModel } from '../../src/shared/model-settings.ts';
 
-type Job = { call: LlmCall; submitted: boolean; value?: unknown };
+type Job = { call: LlmCall; provider: string; submitted: boolean; value?: unknown };
 const submit = 'submit_analysis';
 function canonicalDir(dir: string): string {
   try { return realpathSync(dir); }
@@ -24,14 +24,152 @@ function failureKind(message: string): LlmErrorKind {
   return 'other';
 }
 
-export function analysisAgents(client: Pick<PaseoClient, 'connect' | 'agents'>, stateRoot: string) {
+type AnalysisClient = Pick<PaseoClient, 'connect' | 'agents'> & Partial<Pick<PaseoClient, 'providers'>>;
+
+function isAllowedAnalysisTool(
+  req: { kind?: string; name?: string; description?: string; detail?: unknown; metadata?: Record<string, unknown> },
+  toolNames: ReadonlySet<string>,
+): boolean {
+  if (req.kind !== 'tool') return false;
+  const detail = req.detail && typeof req.detail === 'object' ? (req.detail as Record<string, unknown>) : undefined;
+  const meta = req.metadata && typeof req.metadata === 'object' ? req.metadata : undefined;
+  const declaredServer = (detail?.type === 'mcp' ? detail.server : undefined) ?? meta?.serverName ?? meta?.server ?? meta?.mcpServer;
+  if (typeof declaredServer === 'string' && declaredServer !== 'paseo') return false;
+
+  const candidates = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value !== 'string') return;
+    const trimmed = value.trim();
+    if (!trimmed) return;
+    for (const prefix of ['paseo.', 'paseo/', 'paseo_', 'mcp__paseo__', 'mcp_paseo_']) {
+      if (trimmed.startsWith(prefix)) {
+        candidates.add(trimmed.slice(prefix.length));
+        return;
+      }
+    }
+    if (!trimmed.includes('.') && !trimmed.includes('/') && !trimmed.startsWith('mcp_')) {
+      candidates.add(trimmed);
+    }
+  };
+  if (req.name === 'CodexMcpElicitation') {
+    if (declaredServer !== 'paseo' || typeof req.description !== 'string') return false;
+    const match = req.description.match(/^Allow the paseo MCP server to run tool "([a-z][a-z0-9_]*)"\??$/);
+    if (match) candidates.add(match[1]!);
+  } else {
+    add(req.name);
+  }
+  if (declaredServer === 'paseo') {
+    add(detail?.tool);
+    add(meta?.tool ?? meta?.toolName);
+  }
+  for (const name of candidates) {
+    if (toolNames.has(name)) return true;
+  }
+  return false;
+}
+
+async function buildWorkerConfig(
+  client: AnalysisClient,
+  target: { provider: string; model: string },
+  call: LlmCall,
+  toolNames: string[],
+  expectsStructured: boolean,
+): Promise<PaseoAgentConfig> {
+  const providerSpec = formatPaseoModel(target.provider, target.model);
+  if (target.provider === 'claude') {
+    const names = toolNames.map(n => 'mcp__paseo__' + n);
+    const profile = 'task-manager-analysis';
+    const systemPrompt = expectsStructured
+      ? call.system + '\nAfter finishing the requested work, call mcp__paseo__submit_analysis with the result, then end your turn.'
+      : call.system;
+    return {
+      provider: providerSpec,
+      modeId: 'default',
+      systemPrompt,
+      options: {
+        allowedTools: names,
+        extraArgs: {
+          agent: profile,
+          agents: JSON.stringify({ [profile]: { description: 'Isolated project analysis worker', prompt: '', tools: names } }),
+          'max-turns': String(call.maxTurns + 1),
+        },
+      },
+    };
+  }
+
+  const scopeHint = '\nYou are a background analysis worker. Do not run shell commands, inspect or modify files, or use unrelated tools; only use the provided analysis tools.';
+  const submitHint = expectsStructured
+    ? '\nAfter finishing the requested work, call the submit_analysis tool with the result, then end your turn.'
+    : '';
+  const systemPrompt = call.system + scopeHint + submitHint;
+
+  if (target.provider === 'codex') {
+    return {
+      provider: providerSpec,
+      modeId: 'auto',
+      systemPrompt,
+      options: {
+        approval_policy: 'on-request',
+        sandbox_mode: 'read-only',
+        web_search: 'disabled',
+      },
+    };
+  }
+
+  if (target.provider === 'opencode') {
+    return {
+      provider: providerSpec,
+      modeId: 'build',
+      systemPrompt,
+      options: {
+        permission: {
+          read: 'deny',
+          edit: 'deny',
+          bash: 'deny',
+          glob: 'deny',
+          grep: 'deny',
+          list: 'deny',
+          task: 'deny',
+          webfetch: 'deny',
+          websearch: 'deny',
+          codesearch: 'deny',
+          external_directory: 'deny',
+          question: 'deny',
+          todowrite: 'deny',
+        },
+      },
+    };
+  }
+
+  if (target.provider === 'antigravity') {
+    return {
+      provider: providerSpec,
+      modeId: 'full-access',
+      systemPrompt,
+    };
+  }
+
+  let modeId: string | undefined;
+  try {
+    const listed = await client.providers?.listModes(target.provider);
+    modeId = listed?.modes?.find((mode) => (mode as { isUnattended?: boolean }).isUnattended === true)?.id;
+  } catch { /* fall back to provider default mode */ }
+
+  return {
+    provider: providerSpec,
+    ...(modeId ? { modeId } : {}),
+    systemPrompt,
+  };
+}
+
+export function analysisAgents(client: AnalysisClient, stateRoot: string) {
   const jobs = new Map<string, Job>();
   const shutdown = new AbortController();
   const cwd = join(stateRoot, 'analysis');
   function open(request: PluginSessionOpenRequest) {
     if (request.labels[ANALYSIS_ROLE_LABEL] !== 'analysis' || request.purpose !== 'interactive') return;
     const job = jobs.get(request.agentId);
-    if (!job || !request.background || request.provider !== 'claude' || canonicalDir(request.cwd) !== canonicalDir(cwd)) {
+    if (!job || !request.background || request.provider !== job.provider || canonicalDir(request.cwd) !== canonicalDir(cwd)) {
       throw new Error('No active Task Manager analysis job for this worker.');
     }
     const expectsStructured = job.call.outputSchema !== undefined;
@@ -58,34 +196,62 @@ export function analysisAgents(client: Pick<PaseoClient, 'connect' | 'agents'>, 
         },
       }));
     }
-    return { ...request, tools, env: { ...request.env, ENABLE_TOOL_SEARCH: 'false' } };
+    const env = request.provider === 'claude' ? { ...request.env, ENABLE_TOOL_SEARCH: 'false' } : request.env;
+    return { ...request, tools, env };
   }
   const run: LlmRunner = async call => {
     const started = Date.now();
     const id = randomUUID();
-    const job: Job = { call, submitted: false };
+    const target = parsePaseoModel(call.model);
+    const job: Job = { call, provider: target.provider, submitted: false };
     const expectsStructured = call.outputSchema !== undefined;
     const timeout = call.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS;
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeout)]);
-    const names = [...(call.tools ?? []).map(t => t.name), ...(expectsStructured ? [submit] : [])].map(n => 'mcp__paseo__' + n);
-    const profile = 'task-manager-analysis';
-    const systemPrompt = expectsStructured
-      ? call.system + '\nAfter finishing the requested work, call mcp__paseo__submit_analysis with the result, then end your turn.'
-      : call.system;
+    const toolNames = [...(call.tools ?? []).map(t => t.name), ...(expectsStructured ? [submit] : [])];
     const createAndRun = async () => {
       await mkdir(cwd, { recursive: true, mode: 0o700 });
       await client.connect();
       signal.throwIfAborted();
-      const handle = await client.agents.create({ agentId: id, cwd, background: true, title: 'Task Manager · ' + call.role,
-        labels: { [ANALYSIS_ROLE_LABEL]: 'analysis' }, config: { provider: 'claude/' + call.model, modeId: 'default',
-          systemPrompt,
-          options: { allowedTools: names, extraArgs: { agent: profile, agents: JSON.stringify({ [profile]: {
-            description: 'Isolated project analysis worker', prompt: '', tools: names } }), 'max-turns': String(call.maxTurns + 1) } } } });
+      const workerConfig = await buildWorkerConfig(client, target, call, toolNames, expectsStructured);
+      const handle = await client.agents.create({
+        agentId: id,
+        cwd,
+        background: true,
+        title: 'Task Manager · ' + call.role,
+        labels: { [ANALYSIS_ROLE_LABEL]: 'analysis' },
+        config: workerConfig,
+      });
       if (signal.aborted) {
         await handle.archive();
         signal.throwIfAborted();
       }
-      const result = await handle.run(call.prompt, { timeoutMs: Math.max(1, timeout - (Date.now() - started)) });
+      const allowedToolSet = new Set(toolNames);
+      const maxPermissions = Math.max(10, (call.maxTurns + 2) * 4);
+      let handledPermissions = 0;
+      let result = await handle.run(call.prompt, { timeoutMs: Math.max(1, timeout - (Date.now() - started)) });
+      while (result.status === 'permission' && handledPermissions < maxPermissions) {
+        const pending = result.final?.pendingPermissions ?? handle.pendingPermissions ?? [];
+        if (pending.length === 0 || signal.aborted) break;
+        for (const req of pending) {
+          handledPermissions += 1;
+          const allowed = isAllowedAnalysisTool(req, allowedToolSet);
+          const allowAction = req.actions?.find(a => a.behavior === 'allow')?.id;
+          const denyAction = req.actions?.find(a => a.behavior === 'deny')?.id;
+          await handle.respondToPermission({
+            requestId: req.id,
+            response: allowed
+              ? { behavior: 'allow', ...(allowAction ? { selectedActionId: allowAction } : {}) }
+              : {
+                  behavior: 'deny',
+                  ...(denyAction ? { selectedActionId: denyAction } : {}),
+                  message: 'Analysis workers may only call their attached analysis tools.',
+                },
+          });
+        }
+        const remaining = timeout - (Date.now() - started);
+        if (remaining <= 0 || signal.aborted) break;
+        result = await handle.waitForFinish(Math.max(1, remaining));
+      }
       const durationMs = Date.now() - started;
       if (result.status !== 'idle') {
         const message = result.error || 'Paseo analysis ended with status ' + result.status;

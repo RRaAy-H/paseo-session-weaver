@@ -107,8 +107,18 @@ test('Provider fields and model selections are checked before they are stored.',
   const { center } = await open();
   expect(() => center.settings.setProvider('custom', { baseUrl: 'ftp://api.example.com/v4' })).toThrow(SettingsError);
   expect(() => center.settings.setSelection('digest', { provider: 'openai', model: 'has spaces' })).toThrow(/a model id/);
+  expect(() => center.settings.setSelection('digest', { provider: 'paseo', model: '/leading-slash' })).toThrow(/a model id/);
   center.settings.setProvider('custom', { enabled: true, baseUrl: 'https://api.example.com/v4/' });
   expect(center.settings.providers().custom).toEqual({ enabled: true, baseUrl: 'https://api.example.com/v4' });
+  // Multi-provider Paseo IDs (including nested OpenCode IDs) and OpenRouter IDs with slashes are accepted.
+  center.settings.setSelection('digest', { provider: 'paseo', model: 'opencode/zhipuai-coding-plan/glm-5.4' });
+  center.settings.setSelection('curate', { provider: 'paseo', model: 'antigravity/gemini-4-neon' });
+  center.settings.setSelection('restage', { provider: 'openrouter', model: 'anthropic/claude-sonnet-4.5' });
+  expect(center.settings.references()).toEqual({
+    digest: 'paseo/opencode/zhipuai-coding-plan/glm-5.4',
+    curate: 'paseo/antigravity/gemini-4-neon',
+    restage: 'openrouter/anthropic/claude-sonnet-4.5',
+  });
 });
 
 test('Setting one role leaves the others as they were and moves them to the new form together.', async () => {

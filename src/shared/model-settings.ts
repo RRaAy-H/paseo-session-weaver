@@ -1,5 +1,5 @@
 export const LLM_ROLES = ['digest', 'curate', 'restage'] as const;
-/** Where a model runs. `paseo` is the host's own Claude provider; each of the others is called with its own key. */
+/** Where a model runs. `paseo` runs through any ready provider configured in Paseo; each of the others is called directly. */
 export const MODEL_PROVIDERS = ['paseo', 'anthropic', 'openai', 'gemini', 'openrouter', 'custom'] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
 /**
@@ -25,11 +25,33 @@ export function parseModelRef(ref: string): ModelSelection {
   return { provider: provider as ModelProvider, model: ref.slice(slash + 1) };
 }
 
-/** A Steward is a Paseo agent, so it always runs on a Paseo provider. */
-export type StewardModel = { provider: 'claude'; model: string };
+/**
+ * Splits a Paseo model value into its Paseo provider ID and inner model ID.
+ * Multi-provider values use `<paseoProvider>/<modelId>` (splitting on the first `/` so
+ * nested IDs such as OpenCode's `zhipuai-coding-plan/glm-5.4` stay intact).
+ * Legacy bare values without `/` default to `claude`.
+ */
+export function parsePaseoModel(value: string): { provider: string; model: string } {
+  const slash = value.indexOf('/');
+  if (slash < 1) return { provider: 'claude', model: value };
+  return { provider: value.slice(0, slash), model: value.slice(slash + 1) };
+}
+
+export function formatPaseoModel(provider: string, model: string): string {
+  return `${provider}/${model}`;
+}
+
+export function samePaseoModel(a: string, b: string): boolean {
+  const left = parsePaseoModel(a);
+  const right = parsePaseoModel(b);
+  return left.provider === right.provider && left.model === right.model;
+}
+
+/** A Steward is a Paseo agent, so it runs on any ready Paseo provider (e.g. `claude`, `codex`, `opencode`, `antigravity`). */
+export type StewardModel = { provider: string; model: string };
 
 /** A model a provider offers, as the UI lists it. */
-export type CatalogModel = { id: string; label: string };
+export type CatalogModel = { id: string; label: string; group?: string };
 /** One provider's models. `off` and `unconfigured` are not asked yet; `error` is a provider that answered with a problem. */
 export type ProviderCatalog =
   | { provider: ModelProvider; status: 'ready'; models: CatalogModel[]; at: string }

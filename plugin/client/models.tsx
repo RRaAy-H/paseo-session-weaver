@@ -6,7 +6,10 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { localTime } from '../../src/shared/board-time.ts';
-import { ANTHROPIC_ACCOUNTS, type AnthropicAccount, type CatalogModel, type ModelProvider, type ModelSelection, type SecretSlot } from '../../src/shared/model-settings.ts';
+import {
+  ANTHROPIC_ACCOUNTS, formatPaseoModel, parsePaseoModel, samePaseoModel,
+  type AnthropicAccount, type CatalogModel, type ModelProvider, type ModelSelection, type SecretSlot,
+} from '../../src/shared/model-settings.ts';
 import { modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
 import { SettingsAction, SettingsField, SettingsRow, SettingsSection, SettingsToggle, useSettingsLook } from './settings-look.tsx';
 
@@ -19,13 +22,31 @@ type Catalog = RpcOutput<typeof modelCatalog>['providers'][number];
 type Source = { provider: ModelProvider; catalog: Catalog };
 
 const PROVIDERS = {
-  paseo: { name: 'Paseo', about: 'Runs analysis as a background agent on this host’s Claude provider. No key needed.' },
+  paseo: { name: 'Paseo', about: 'Runs analysis as a background agent using any ready provider configured in Paseo (Claude, Codex, OpenCode, Antigravity, etc.). No key needed.' },
   anthropic: { name: 'Anthropic', about: 'Claude models through a Claude Code login or an Anthropic API key.' },
   openai: { name: 'OpenAI', about: 'GPT models with an OpenAI API key.' },
   gemini: { name: 'Gemini', about: 'Gemini models with a Google AI Studio API key.' },
   openrouter: { name: 'OpenRouter', about: 'Models from many vendors with one OpenRouter key.' },
   custom: { name: 'Custom endpoint', about: 'Any OpenAI-compatible API, such as another coding plan.' },
 } as const satisfies Record<ModelProvider, { name: string; about: string }>;
+
+function sameSelectionModel(provider: ModelProvider, a: string, b: string): boolean {
+  return provider === 'paseo' ? samePaseoModel(a, b) : a === b;
+}
+
+function modelGroups(models: CatalogModel[]): string[] {
+  const groups: string[] = [];
+  for (const model of models) {
+    if (model.group && !groups.includes(model.group)) groups.push(model.group);
+  }
+  return groups;
+}
+
+function stripGroupPrefix(label: string, group?: string): string {
+  if (!group) return label;
+  const prefix = group + ' · ';
+  return label.startsWith(prefix) ? label.slice(prefix.length) : label;
+}
 const PLACEHOLDERS = {
   anthropic: 'sk-ant-api03-…', claude_code: 'sk-ant-oat01-…', openai: 'sk-…', gemini: 'AIza…', openrouter: 'sk-or-…', custom: 'API key',
 } as const satisfies Record<SecretSlot, string>;
@@ -83,7 +104,12 @@ function Provider({ provider, catalog, saving, save }: { provider: ProviderState
   const { name, about } = PROVIDERS[id];
   const account = provider.account ?? 'login';
   // Off says what the provider is. On says how far it is: what is missing, why it refused, or the way in and its models.
-  const wayIn = id === 'anthropic' ? ACCOUNTS[account].label : id === 'paseo' || provider.stored.api_key === undefined ? undefined : 'Key saved';
+  const paseoGroups = id === 'paseo' && catalog?.status === 'ready' ? modelGroups(catalog.models) : [];
+  const wayIn = id === 'anthropic'
+    ? ACCOUNTS[account].label
+    : id === 'paseo'
+      ? (paseoGroups.length > 0 ? paseoGroups.join(', ') : undefined)
+      : provider.stored.api_key === undefined ? undefined : 'Key saved';
   const summary = !provider.enabled ? about : !provider.ready ? provider.missing
     : catalog?.status === 'error' || catalog?.status === 'unconfigured' ? catalog.message
     : [wayIn, catalog?.status === 'ready' ? `${catalog.models.length} models` : undefined].filter(Boolean).join(' · ') || 'Loading models…';
@@ -135,43 +161,88 @@ function ModelPicker({ label, hint, value, sources, saving, save }: {
   const { colors, font } = useSettingsLook();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const current = sources.find(source => source.provider === value.provider)?.catalog.models.find(model => model.id === value.model);
+  const [groupFilter, setGroupFilter] = useState<string | null>(null);
+  const current = sources.find(source => source.provider === value.provider)?.catalog.models.find(model => sameSelectionModel(value.provider, model.id, value.model));
   const search = query.trim().toLowerCase();
-  const matches = (models: CatalogModel[]) => search ? models.filter(model => model.id.toLowerCase().includes(search) || model.label.toLowerCase().includes(search)) : models;
+  const matches = (models: CatalogModel[], activeGroup: string | null) => models.filter(model => {
+    if (activeGroup && model.group !== activeGroup) return false;
+    if (!search) return true;
+    return model.id.toLowerCase().includes(search)
+      || model.label.toLowerCase().includes(search)
+      || (model.group?.toLowerCase().includes(search) ?? false);
+  });
   const choose = (selection: ModelSelection) => void save(selection).then(saved => { if (saved) setOpen(false); });
-  const option = { minHeight: 32, paddingHorizontal: 8, borderRadius: 4 } as const;
+  const option = { minHeight: 32, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4 } as const;
+  const pillStyle = (active: boolean) => ({
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: active ? colors.accent : colors.border,
+    backgroundColor: active ? colors.surface2 : colors.surface0,
+  });
   return <>
     <SettingsAction label={label} hint={hint} actionLabel={`${current?.label ?? value.model} · ${PROVIDERS[value.provider].name}`}
       accessibilityLabel={`${label} model: ${current?.label ?? value.model} on ${PROVIDERS[value.provider].name}`} disabled={saving} onPress={() => setOpen(!open)} />
     {open && <View style={{ paddingHorizontal: 16, paddingBottom: 12, gap: 8 }}>
       <TextInput accessibilityRole="search" accessibilityLabel={'Search models for ' + label} value={query} onChangeText={setQuery}
-        placeholder="Search models" placeholderTextColor={colors.foregroundMuted} autoCapitalize="none" autoCorrect={false}
+        placeholder="Search models or provider (claude, codex, opencode, antigravity…)" placeholderTextColor={colors.foregroundMuted} autoCapitalize="none" autoCorrect={false}
         style={{ ...font(), color: colors.foreground, minHeight: 32, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }} />
       {sources.length === 0 && <Text style={{ ...font(-1), color: colors.foregroundMuted }}>No provider is on yet. Turn one on under Providers.</Text>}
-      <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ maxHeight: 320 }}>
-        {sources.map(({ provider, catalog }) => <View key={provider}>
-          <Text accessibilityRole="header" style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted, paddingVertical: 6 }}>
-            {PROVIDERS[provider].name}{catalog.status === 'ready' ? ` · ${catalog.models.length}` : ''}</Text>
-          {catalog.status !== 'ready' && <Text style={{ ...font(-1), color: colors.foregroundMuted }}>{catalog.message}</Text>}
-          {catalog.status === 'ready' && matches(catalog.models).map(model => {
-            const selected = provider === value.provider && model.id === value.model;
-            return <Pressable key={model.id} accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={`${model.label} (${model.id})`}
-              onPress={() => choose({ provider, model: model.id })}
-              style={{ ...option, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: selected ? colors.surface2 : 'transparent' }}>
-              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text numberOfLines={1} style={{ ...font(), color: colors.foreground }}>{model.label}</Text>
-                {model.id !== model.label && <Text numberOfLines={1} style={{ ...font(-2), color: colors.foregroundMuted }}>{model.id}</Text>}
-              </View>
-              {selected && <Icon name="Check" size={14} color={colors.accent} />}
-            </Pressable>;
-          })}
-          {/* A model the provider serves but its list lacks can still be chosen by typing its ID. */}
-          {catalog.status === 'ready' && search && !catalog.models.some(model => model.id === query.trim()) &&
-            <Pressable accessibilityRole="button" accessibilityLabel={`Use ${query.trim()} as a model ID on ${PROVIDERS[provider].name}`}
-              onPress={() => choose({ provider, model: query.trim() })} style={{ ...option, justifyContent: 'center' }}>
-              <Text numberOfLines={1} style={{ ...font(), color: colors.accent }}>Use “{query.trim()}” as a model ID</Text>
-            </Pressable>}
-        </View>)}
+      <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ maxHeight: 340 }}>
+        {sources.map(({ provider, catalog }) => {
+          const groups = catalog.status === 'ready' ? modelGroups(catalog.models) : [];
+          const hasGroups = groups.length > 1;
+          const activeGroup = hasGroups && groupFilter && groups.includes(groupFilter) ? groupFilter : null;
+          const filtered = catalog.status === 'ready' ? matches(catalog.models, activeGroup) : [];
+          const sections = hasGroups
+            ? groups.flatMap(group => {
+                const items = filtered.filter(model => model.group === group);
+                return items.length > 0 ? [{ group, items }] : [];
+              })
+            : [{ group: undefined as string | undefined, items: filtered }];
+          return <View key={provider}>
+            <Text accessibilityRole="header" style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted, paddingVertical: 6 }}>
+              {PROVIDERS[provider].name}{catalog.status === 'ready' ? ` · ${catalog.models.length}` : ''}</Text>
+            {hasGroups && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingBottom: 6 }}>
+              <Pressable accessibilityRole="button" accessibilityState={{ selected: activeGroup === null }} onPress={() => setGroupFilter(null)} style={pillStyle(activeGroup === null)}>
+                <Text style={{ ...font(-2), color: activeGroup === null ? colors.foreground : colors.foregroundMuted, fontWeight: activeGroup === null ? '500' : '400' }}>All</Text>
+              </Pressable>
+              {groups.map(group => {
+                const count = catalog.models.filter(model => model.group === group).length;
+                const active = activeGroup === group;
+                return <Pressable key={group} accessibilityRole="button" accessibilityState={{ selected: active }}
+                  onPress={() => setGroupFilter(active ? null : group)} style={pillStyle(active)}>
+                  <Text style={{ ...font(-2), color: active ? colors.foreground : colors.foregroundMuted, fontWeight: active ? '500' : '400' }}>{group} · {count}</Text>
+                </Pressable>;
+              })}
+            </View>}
+            {catalog.status !== 'ready' && <Text style={{ ...font(-1), color: colors.foregroundMuted }}>{catalog.message}</Text>}
+            {catalog.status === 'ready' && sections.map(({ group, items }) => <View key={group ?? 'default'}>
+              {group && <Text style={{ ...font(-2), fontWeight: '600', color: colors.foregroundMuted, paddingHorizontal: 8, paddingTop: 6, paddingBottom: 2 }}>
+                {group} · {items.length}</Text>}
+              {items.map(model => {
+                const selected = provider === value.provider && sameSelectionModel(provider, model.id, value.model);
+                const displayLabel = hasGroups ? stripGroupPrefix(model.label, model.group) : model.label;
+                return <Pressable key={model.id} accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={`${model.label} (${model.id})`}
+                  onPress={() => choose({ provider, model: model.id })}
+                  style={{ ...option, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: selected ? colors.surface2 : 'transparent' }}>
+                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <Text numberOfLines={1} style={{ ...font(), color: colors.foreground }}>{displayLabel}</Text>
+                    {model.id !== displayLabel && <Text numberOfLines={1} style={{ ...font(-2), color: colors.foregroundMuted }}>{model.id}</Text>}
+                  </View>
+                  {selected && <Icon name="Check" size={14} color={colors.accent} />}
+                </Pressable>;
+              })}
+            </View>)}
+            {/* A model the provider serves but its list lacks can still be chosen by typing its ID. */}
+            {catalog.status === 'ready' && search && !catalog.models.some(model => model.id === query.trim()) &&
+              <Pressable accessibilityRole="button" accessibilityLabel={`Use ${query.trim()} as a model ID on ${PROVIDERS[provider].name}`}
+                onPress={() => choose({ provider, model: query.trim() })} style={{ ...option, justifyContent: 'center' }}>
+                <Text numberOfLines={1} style={{ ...font(), color: colors.accent }}>Use “{query.trim()}” as a model ID</Text>
+              </Pressable>}
+          </View>;
+        })}
       </ScrollView>
     </View>}
   </>;
@@ -257,8 +328,17 @@ export function ModelSettings({ wide }: { wide: boolean }) {
             hint={[problem, `${row.calls} calls in 7 days · ${row.failures} failed`].filter(Boolean).join(' ')}
             save={({ provider: next, model }) => save({ kind: 'model', role: row.role, provider: next, model })} />;
         })}
-        <ModelPicker label="Steward" value={{ provider: 'paseo', model: state.steward.model }} sources={stewardSources} saving={saving}
-          hint="Used for Ask Steward conversations. Runs on Paseo’s Claude provider." save={({ model }) => save({ kind: 'steward', provider: 'claude', model })} />
+        <ModelPicker
+          label="Steward"
+          value={{ provider: 'paseo', model: formatPaseoModel(state.steward.provider, state.steward.model) }}
+          sources={stewardSources}
+          saving={saving}
+          hint="Used for Ask Steward conversations. Runs on any ready provider configured in Paseo."
+          save={({ model }) => {
+            const parsed = parsePaseoModel(model);
+            return save({ kind: 'steward', provider: parsed.provider, model: parsed.model });
+          }}
+        />
       </>}
       {error?.where === 'models' && <SettingsRow label={error.text} />}
     </SettingsSection></View>

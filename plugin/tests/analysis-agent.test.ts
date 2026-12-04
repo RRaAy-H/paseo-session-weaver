@@ -106,3 +106,138 @@ test('tool-only calls without outputSchema do not require submit_analysis and ac
   expect(res).toMatchObject({ ok: true, structured: undefined, text: 'saved' });
   expect(archive).toHaveBeenCalledOnce();
 });
+
+test.each([
+  {
+    model: 'codex/gpt-6.2-sol',
+    expectedProvider: 'codex',
+    expectedSpec: 'codex/gpt-6.2-sol',
+    checkConfig: (cfg: PaseoAgentCreateOptions['config']) => {
+      expect(cfg.modeId).toBe('auto');
+      expect(cfg.options).toEqual({ approval_policy: 'on-request', sandbox_mode: 'read-only', web_search: 'disabled' });
+      expect(cfg.toolPolicy).toBeUndefined();
+    },
+  },
+  {
+    model: 'opencode/zhipuai-coding-plan/glm-5.4',
+    expectedProvider: 'opencode',
+    expectedSpec: 'opencode/zhipuai-coding-plan/glm-5.4',
+    checkConfig: (cfg: PaseoAgentCreateOptions['config']) => {
+      expect(cfg.modeId).toBe('build');
+      expect((cfg.options as { permission?: Record<string, string> })?.permission?.bash).toBe('deny');
+      expect(cfg.toolPolicy).toBeUndefined();
+    },
+  },
+  {
+    model: 'antigravity/gemini-4-neon',
+    expectedProvider: 'antigravity',
+    expectedSpec: 'antigravity/gemini-4-neon',
+    checkConfig: (cfg: PaseoAgentCreateOptions['config']) => {
+      expect(cfg.modeId).toBe('full-access');
+      expect(cfg.options).toBeUndefined();
+      expect(cfg.toolPolicy).toBeUndefined();
+    },
+  },
+])('runs background analysis on non-Claude Paseo provider $expectedProvider', async ({ model, expectedProvider, expectedSpec, checkConfig }) => {
+  const root = makeRoot();
+  const archive = vi.fn(async () => ({}));
+  const create = vi.fn(async (options: PaseoAgentCreateOptions) => {
+    expect(options.config.provider).toBe(expectedSpec);
+    expect(options.config.systemPrompt).toContain('call the submit_analysis tool');
+    expect(options.config.systemPrompt).not.toContain('mcp__paseo__submit_analysis');
+    checkConfig(options.config);
+    // A request claiming the wrong provider must still be rejected.
+    expect(() => worker.open({
+      agentId: options.agentId!, background: options.background, provider: 'claude', purpose: 'interactive',
+      labels: options.labels, cwd: options.cwd, env: {}, tools: [],
+    } as unknown as PluginSessionOpenRequest)).toThrow(/No active Task Manager analysis job/);
+    const request = {
+      agentId: options.agentId!, background: options.background, provider: expectedProvider, purpose: 'interactive',
+      labels: options.labels, cwd: options.cwd, env: { EXISTING: '1' }, tools: [],
+    } as unknown as PluginSessionOpenRequest;
+    const opened = worker.open(request)!;
+    expect(opened.env).toEqual({ EXISTING: '1' });
+    expect(opened.tools.map(t => t.name)).toEqual(['submit_analysis']);
+    const ctx = { agent: { id: options.agentId! } } as AgentToolContext;
+    return {
+      archive,
+      run: async () => {
+        await opened.tools[0]!.execute({ text: 'from ' + expectedProvider }, ctx);
+        return { status: 'idle', lastMessage: 'done', final: { lastUsage: { inputTokens: 15, outputTokens: 5 } } };
+      },
+    };
+  });
+  const client = { connect: async () => {}, agents: { create, ref: () => ({ archive }) } } as unknown as PaseoClient;
+  const worker = analysisAgents(client, root);
+
+  const res = await worker.run({ ...call, model });
+  expect(res).toMatchObject({ ok: true, structured: { text: 'from ' + expectedProvider }, usage: { input_tokens: 15, output_tokens: 5 } });
+  expect(archive).toHaveBeenCalledOnce();
+});
+
+test('auto-approves permission prompts for attached Paseo analysis tools and denies everything else', async () => {
+  const root = makeRoot();
+  const archive = vi.fn(async () => ({}));
+  const responses: Array<{ requestId: string; response: { behavior: string } }> = [];
+  const create = vi.fn(async (options: PaseoAgentCreateOptions) => {
+    const request = {
+      agentId: options.agentId!, background: options.background, provider: 'codex', purpose: 'interactive',
+      labels: options.labels, cwd: options.cwd, env: {}, tools: [],
+    } as unknown as PluginSessionOpenRequest;
+    const opened = worker.open(request)!;
+    const ctx = { agent: { id: options.agentId! } } as AgentToolContext;
+    let step = 0;
+    return {
+      archive,
+      respondToPermission: vi.fn(async (payload: { requestId: string; response: { behavior: string } }) => {
+        responses.push(payload);
+      }),
+      run: async () => ({
+        status: 'permission' as const,
+        lastMessage: null,
+        error: null,
+        final: {
+          pendingPermissions: [
+            { id: 'perm-allow', provider: 'codex', kind: 'tool', name: 'paseo.submit_analysis' },
+            {
+              id: 'perm-allow-codex-mcp',
+              provider: 'codex',
+              kind: 'tool',
+              name: 'CodexMcpElicitation',
+              description: 'Allow the paseo MCP server to run tool "submit_analysis"?',
+              metadata: { serverName: 'paseo' },
+            },
+            {
+              id: 'perm-deny-codex-other-tool',
+              provider: 'codex',
+              kind: 'tool',
+              name: 'CodexMcpElicitation',
+              description: 'Allow the paseo MCP server to run tool "create_agent"?',
+              metadata: { serverName: 'paseo' },
+            },
+            { id: 'perm-deny-shell', provider: 'codex', kind: 'tool', name: 'shell' },
+            { id: 'perm-deny-other-mcp', provider: 'codex', kind: 'tool', name: 'evil.submit_analysis' },
+          ],
+        },
+      }),
+      waitForFinish: async () => {
+        step += 1;
+        await opened.tools[0]!.execute({ text: 'approved' }, ctx);
+        return { status: 'idle' as const, lastMessage: 'done', error: null, final: { lastUsage: { inputTokens: 10 } } };
+      },
+    };
+  });
+  const client = { connect: async () => {}, agents: { create, ref: () => ({ archive }) } } as unknown as PaseoClient;
+  const worker = analysisAgents(client, root);
+
+  const res = await worker.run({ ...call, model: 'codex/gpt-6-luna' });
+  expect(res).toMatchObject({ ok: true, structured: { text: 'approved' } });
+  expect(responses).toEqual([
+    { requestId: 'perm-allow', response: { behavior: 'allow' } },
+    { requestId: 'perm-allow-codex-mcp', response: { behavior: 'allow' } },
+    { requestId: 'perm-deny-codex-other-tool', response: expect.objectContaining({ behavior: 'deny' }) },
+    { requestId: 'perm-deny-shell', response: expect.objectContaining({ behavior: 'deny' }) },
+    { requestId: 'perm-deny-other-mcp', response: expect.objectContaining({ behavior: 'deny' }) },
+  ]);
+  expect(archive).toHaveBeenCalledOnce();
+});

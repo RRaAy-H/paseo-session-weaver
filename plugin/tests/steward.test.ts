@@ -142,3 +142,20 @@ test('Default mode preapproves reads and asks for both coordination actions.', a
   expect(permissions.ask.sort()).toEqual(['mcp__paseo__create_agent', 'mcp__paseo__send_agent_prompt']);
   expect(options.allowedTools.sort()).toEqual(profiles[options.extraArgs.agent].tools.filter(name => !permissions.ask.includes(name)).sort());
 });
+
+test.each([
+  { provider: 'codex', model: 'gpt-6.2-astra', expectedMode: 'auto', hasOptions: true },
+  { provider: 'opencode', model: 'zhipuai-coding-plan/glm-5.4', expectedMode: 'plan', hasOptions: true },
+  { provider: 'antigravity', model: 'gemini-4-neon', expectedMode: 'default', hasOptions: false },
+])('Creating and opening a Steward on $provider uses provider-appropriate config and attaches board tools', async ({ provider, model, expectedMode, hasOptions }) => {
+  await createSteward(create, dir, 'fixture-host', { provider, model }, { question: 'Status?' });
+  const cfg = create.mock.calls[0][0].config;
+  expect(cfg.provider).toBe(`${provider}/${model}`);
+  expect(cfg.modeId).toBe(expectedMode);
+  expect(Boolean(cfg.options)).toBe(hasOptions);
+
+  const launch = await openSteward({ ...request, provider, env: { KEEP: 'yes' } }, board);
+  expect(launch?.env).toEqual({ KEEP: 'yes' });
+  expect(launch?.tools.map(t => t.name)).toContain('pm_overview');
+  expect(launch?.appendSystemPrompt?.join('\n')).toContain('Portfolio snapshot at');
+});

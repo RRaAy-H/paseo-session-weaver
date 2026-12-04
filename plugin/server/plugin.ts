@@ -17,7 +17,7 @@ import { BatchV2, LeaseRelease, LeaseRequest, SnapshotV2 } from '../../src/share
 import { ToolStorage } from '../../src/server/tool-storage.ts';
 import { askSteward, modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
 import { listCatalog, manageModels, probeModel, type Probe } from './models.ts';
-import { modelRef, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
+import { formatPaseoModel, modelRef, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
 import { catalogOverview, centerStatus, importProgress, remoteCenterConfig, storageState, settings, type Preferences } from '../shared/settings.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
 import { disabledActivity } from '../../src/understand/scheduler.ts';
@@ -77,7 +77,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     } finally { await client.close(); }
   });
   const analysis = analysisAgents(local, cfg.stateRoot);
-  // Paseo's own list of Claude models serves both the Paseo provider and the Claude Code account.
+  // Paseo's Claude model list serves the Anthropic (Claude Code login / setup-token) provider.
   const claudeModels = async (): Promise<CatalogModel[]> => {
     await local.connect();
     const listed = await local.providers.listModels('claude');
@@ -85,6 +85,38 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       throw new Error(listed.error ?? 'Paseo’s Claude provider is unavailable on this host. Configure Claude in Paseo, or enable an API key provider.');
     }
     return listed.models.filter((model) => model.isSelectable !== false).map(({ id, label }) => ({ id, label }));
+  };
+  // Paseo inherits selectable models from every ready provider configured on this host (Claude, Codex, OpenCode, Antigravity, etc.).
+  const paseoModels = async (): Promise<CatalogModel[]> => {
+    await local.connect();
+    const snapshot = await local.providers.waitForReady({ timeoutMs: 15_000 });
+    const ready = snapshot.entries.filter((entry) => entry.enabled !== false && entry.status === 'ready');
+    const seen = new Set<string>();
+    const models: CatalogModel[] = [];
+    for (const entry of ready) {
+      let rawModels = entry.models;
+      if (!rawModels || rawModels.length === 0) {
+        try {
+          const listed = await local.providers.listModels(entry.provider);
+          rawModels = listed.models;
+        } catch {
+          rawModels = [];
+        }
+      }
+      const group = entry.label?.trim() || entry.provider;
+      for (const model of rawModels ?? []) {
+        if (model.isSelectable === false) continue;
+        const id = formatPaseoModel(entry.provider, model.id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const modelLabel = model.label?.trim() || model.id;
+        models.push({ id, label: `${group} · ${modelLabel}`, group });
+      }
+    }
+    if (models.length === 0) {
+      throw new Error('No ready Paseo providers with selectable models were found on this host. Configure a provider in Paseo, or enable an API key provider.');
+    }
+    return models;
   };
   const writers = new Map<string, string>();
   const workers = new Map<string, PaseoCollector>();
@@ -174,7 +206,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       config = pluginConfig(cfg);
       center = await startCenter({
         config, configDir: dirname(cfg.configPath), webDir: checkoutWebDir(cfg.daemonHome), log, upstream,
-        plugin: { paseoHostSelection }, paseoRunner: analysis.run, claudeModels,
+        plugin: { paseoHostSelection }, paseoRunner: analysis.run, claudeModels, paseoModels,
         afterBatch: enforceLimit, toolUsage: () => storage?.status(),
         openDatabase: path => openPluginDatabase(cfg, path, fresh),
         mountExtra: (app, requireUser) => bridge.mountHttp(app, requireUser, { serverId: cfg.daemonServerId, version: pkg.version }, collectorHandlers),

@@ -4,10 +4,11 @@ import { z } from 'zod';
 import { ANTHROPIC_ACCOUNTS, LLM_ROLES, MODEL_PROVIDERS, SECRET_SLOTS } from '../../src/shared/model-settings.ts';
 
 const provider = z.enum(MODEL_PROVIDERS);
+const paseoProvider = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 const slot = z.enum(SECRET_SLOTS);
 const role = z.enum(LLM_ROLES);
 const selection = z.object({ provider, model: z.string().min(1) });
-const steward = z.object({ provider: z.literal('claude'), model: z.string().min(1) });
+const steward = z.object({ provider: paseoProvider, model: z.string().min(1) });
 const change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('model'), role }).extend(selection.shape),
   steward.extend({ kind: z.literal('steward') }),
@@ -18,9 +19,10 @@ const change = z.discriminatedUnion('kind', [
 ]);
 
 /** One provider's models. A provider that is off, not set up, or refusing says so instead of listing. */
+const catalogModel = z.object({ id: z.string(), label: z.string(), group: z.string().optional() });
 const catalog = z.object({ provider }).and(z.discriminatedUnion('status', [
-  z.object({ status: z.literal('ready'), models: z.array(z.object({ id: z.string(), label: z.string() })), at: z.string() }),
-  z.object({ status: z.enum(['off', 'unconfigured', 'error']), models: z.array(z.object({ id: z.string(), label: z.string() })).length(0), message: z.string() }),
+  z.object({ status: z.literal('ready'), models: z.array(catalogModel), at: z.string() }),
+  z.object({ status: z.enum(['off', 'unconfigured', 'error']), models: z.array(catalogModel).length(0), message: z.string() }),
 ]));
 
 export const modelSettings = defineRpc({

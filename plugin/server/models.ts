@@ -1,6 +1,6 @@
 import type { RpcInput, RpcOutput } from '@getpaseo/plugin';
 
-import { LLM_ROLES, MODEL_PROVIDERS, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
+import { LLM_ROLES, MODEL_PROVIDERS, samePaseoModel, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
 import { directAccess } from '../../src/understand/api-runner.ts';
 import type { RunningCenter } from '../../src/server/center.ts';
 import type { SecretSlot, Settings } from '../../src/server/settings.ts';
@@ -61,7 +61,9 @@ export async function listCatalog(center: RunningCenter, { refresh }: RpcInput<t
 export async function probeModel(center: RunningCenter, provider: ModelProvider, model?: string): Promise<CatalogModel | undefined> {
   const models = (await center.catalog.list(provider)).models;
   const id = model ?? Object.values(center.settings.selections()).find((selection) => selection.provider === provider)?.model ?? models[0]?.id;
-  return id ? { id, label: models.find((entry) => entry.id === id)?.label ?? id } : undefined;
+  if (!id) return undefined;
+  const matched = models.find((entry) => provider === 'paseo' ? samePaseoModel(entry.id, id) : entry.id === id);
+  return { id, label: matched?.label ?? id, ...(matched?.group ? { group: matched.group } : {}) };
 }
 
 export type Probe = RpcOutput<typeof workerCheck>;

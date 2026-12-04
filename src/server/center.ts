@@ -32,6 +32,8 @@ export type CenterOptions = {
   directRunner?: LlmRunner;
   /** The Claude models the host reports; a center on its own offers a fixed list. */
   claudeModels?: () => Promise<CatalogModel[]>;
+  /** All models offered across ready Paseo providers on this host; defaults to `claudeModels`. */
+  paseoModels?: () => Promise<CatalogModel[]>;
   fetchImpl?: typeof fetch;
   plugin?: AppOptions['plugin'];
   upstream?: AppOptions['upstream'];
@@ -76,7 +78,7 @@ function readTokenFile(path: string): string {
   return token;
 }
 
-export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, directRunner, claudeModels, fetchImpl, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb, mountExtra }: CenterOptions): Promise<RunningCenter> {
+export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, directRunner, claudeModels, paseoModels, fetchImpl, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb, mountExtra }: CenterOptions): Promise<RunningCenter> {
   const understanding = understandingSettings(config);
   let guard: DatabaseSync | undefined;
   let db: DatabaseSync | undefined;
@@ -112,7 +114,12 @@ export async function startCenter({ config, configDir, webDir, log, runner, pase
       }
       return direct(call);
     };
-    const catalog = new ModelCatalog(settings, claudeModels ?? (async () => MODEL_OPTIONS.map(({ id, label }) => ({ id, label: label.split('（')[0]! }))), fetchImpl);
+    const catalog = new ModelCatalog(
+      settings,
+      claudeModels ?? (async () => MODEL_OPTIONS.map(({ id, label }) => ({ id, label: label.split('（')[0]! }))),
+      fetchImpl,
+      paseoModels,
+    );
     let scheduler: Scheduler | null = null;
     let mergeLlm: MergeLlm | null = null;
     if (understanding.enabled) {

@@ -71,22 +71,29 @@ const LISTINGS: Record<DirectProvider, Listing> = { anthropic: anthropicModels, 
 
 /**
  * Lists the models each provider offers, so the UI can offer them without a hand-kept list. A provider's list is kept
- * for ten minutes and dropped as soon as its key or endpoint changes. Paseo and the Claude Code account share
- * `claudeModels`, the Claude models the host reports.
+ * for ten minutes and dropped as soon as its key or endpoint changes. The Claude Code account uses `claudeModels`
+ * while Paseo uses `paseoModels` (which defaults to `claudeModels` outside Paseo).
  */
 export class ModelCatalog {
   private readonly fetched = new Map<ModelProvider, Fetched>();
   private readonly settings: Pick<Settings, 'providers' | 'secret'>;
   private readonly claudeModels: () => Promise<CatalogModel[]>;
+  private readonly paseoModels: () => Promise<CatalogModel[]>;
   private readonly fetchImpl: typeof fetch;
 
-  constructor(settings: Pick<Settings, 'providers' | 'secret'>, claudeModels: () => Promise<CatalogModel[]>, fetchImpl: typeof fetch = fetch) {
+  constructor(
+    settings: Pick<Settings, 'providers' | 'secret'>,
+    claudeModels: () => Promise<CatalogModel[]>,
+    fetchImpl: typeof fetch = fetch,
+    paseoModels?: () => Promise<CatalogModel[]>,
+  ) {
     this.settings = settings;
     this.claudeModels = claudeModels;
+    this.paseoModels = paseoModels ?? claudeModels;
     this.fetchImpl = fetchImpl;
   }
 
-  /** What listing `provider` takes: its key, endpoint and API shape. `null` for the Claude models the host reports. */
+  /** What listing `provider` takes: its key, endpoint and API shape. `null` for Paseo or the Claude Code account. */
   private direct(provider: ModelProvider): { access: Access; list: Listing } | { problem: string } | null {
     if (provider === 'anthropic' && this.settings.providers().anthropic.account !== 'api_key') return null;
     switch (provider) {
@@ -107,12 +114,16 @@ export class ModelCatalog {
   async list(provider: ModelProvider, refresh = false): Promise<ProviderCatalog> {
     const direct = this.direct(provider);
     if (direct && 'problem' in direct) return { provider, status: 'unconfigured', models: [], message: direct.problem };
-    const signature = direct ? direct.access.key + '@' + direct.access.baseUrl : 'claude';
+    const signature = direct ? direct.access.key + '@' + direct.access.baseUrl : provider === 'paseo' ? 'paseo' : 'claude';
     const cached = this.fetched.get(provider);
     if (!refresh && cached?.signature === signature && Date.parse(cached.at) + TTL_MS > Date.now()) return entry(provider, cached);
     const fetched: Fetched = { signature, at: new Date().toISOString(), models: [], error: null };
     try {
-      fetched.models = direct ? await direct.list(direct.access, this.fetchImpl) : await this.claudeModels();
+      fetched.models = direct
+        ? await direct.list(direct.access, this.fetchImpl)
+        : provider === 'paseo'
+          ? await this.paseoModels()
+          : await this.claudeModels();
     } catch (error) {
       fetched.error = error instanceof Error ? error.message : String(error);
     }

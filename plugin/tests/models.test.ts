@@ -132,17 +132,29 @@ test('The catalog lists the models of every provider that is on, always those of
 });
 
 test('A provider is tested with the model a role uses on it, else the first one it offers.', async () => {
-  const center = await open({ claudeModels: async () => claude });
+  const paseoMulti = [
+    { id: 'claude/claude-opus-5-5', label: 'Claude · Opus 5.5', group: 'Claude' },
+    { id: 'codex/gpt-6.2-sol', label: 'Codex · GPT-6.2-Sol', group: 'Codex' },
+  ];
+  const center = await open({ claudeModels: async () => claude, paseoModels: async () => paseoMulti });
   expect(await probeModel(center, 'anthropic')).toEqual({ id: 'claude-haiku-5-5', label: 'claude-haiku-5-5' });
-  expect(await probeModel(center, 'paseo')).toEqual(claude[0]);
-  expect(await probeModel(center, 'paseo', 'claude-fable-5-1')).toEqual({ id: 'claude-fable-5-1', label: 'claude-fable-5-1' });
+  expect(await probeModel(center, 'paseo')).toEqual(paseoMulti[0]);
+  // Legacy bare Claude model IDs still resolve against prefixed Paseo catalog entries.
+  expect(await probeModel(center, 'paseo', 'claude-opus-5-5')).toEqual({ id: 'claude-opus-5-5', label: 'Claude · Opus 5.5', group: 'Claude' });
+  expect(await probeModel(center, 'paseo', 'codex/gpt-6.2-sol')).toEqual(paseoMulti[1]);
   expect(await probeModel(center, 'gemini')).toBeUndefined();
 });
 
-test('The steward keeps its chosen model, and only Claude may be named as its provider.', async () => {
+test('The steward accepts any valid Paseo provider and rejects malformed provider IDs.', async () => {
   const center = await open();
   manageModels(center, { change: { kind: 'steward', provider: 'claude', model: 'claude-sonnet-5-5' } });
   expect(manageModels(center, {}).steward).toEqual({ provider: 'claude', model: 'claude-sonnet-5-5' });
-  expect(modelSettings.input.safeParse({ change: { kind: 'steward', provider: 'codex', model: 'example' } }).success).toBe(false);
+  manageModels(center, { change: { kind: 'steward', provider: 'codex', model: 'gpt-6.2-astra' } });
+  expect(manageModels(center, {}).steward).toEqual({ provider: 'codex', model: 'gpt-6.2-astra' });
+  manageModels(center, { change: { kind: 'steward', provider: 'opencode', model: 'zhipuai-coding-plan/glm-5.4' } });
+  expect(manageModels(center, {}).steward).toEqual({ provider: 'opencode', model: 'zhipuai-coding-plan/glm-5.4' });
+  manageModels(center, { change: { kind: 'steward', provider: 'antigravity', model: 'gemini-4-neon' } });
+  expect(manageModels(center, {}).steward).toEqual({ provider: 'antigravity', model: 'gemini-4-neon' });
+  expect(modelSettings.input.safeParse({ change: { kind: 'steward', provider: 'bad/provider', model: 'example' } }).success).toBe(false);
   expect(modelSettings.input.safeParse({ change: { kind: 'model', role: 'digest', provider: 'elsewhere', model: 'x' } }).success).toBe(false);
 });
