@@ -1,0 +1,154 @@
+<p align="center">
+  <img src="plugin/assets/icon.png" alt="Session Weaver" width="84" />
+</p>
+
+<h1 align="center">Session Weaver</h1>
+
+<p align="center">
+  将多台机器上的 <a href="https://paseo.sh">Paseo</a> 编程 Agent 会话自动编织为模块化项目看板、实时 Session Map、每周复盘与 Steward 问答工作区。
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="plugin/CHANGELOG.md">更新日志</a> · <a href="https://github.com/yiju-zhao/paseo-session-weaver/releases">版本发布</a>
+</p>
+
+---
+
+当你在笔记本、主力桌面机和远程服务器上同时运行多个编程 Agent 时，每段对话往往分散在各自的聊天窗口里。**Session Weaver** 会在后台被动观察你的 Paseo 主机，将零散的会话时间线自动整理成结构化的项目看板与会话地图——全程不打断正在运行的 Agent，也不会主动发送提示词。
+
+## 核心功能
+
+### 实时 Session Map（会话地图）
+在每个 Agent 输入框上方添加 **Map** 按钮，点击即可在对话旁打开自动跟随当前标签页的 Explorer **Session Map**：
+- **Overview 概览**：在顶部浓缩展示当前会话的目标、最新状态与下一步。
+- **章节与时间线**：将多轮对话归纳为按时间新鲜度渐变着色的章节，由模型提炼每轮的高层短标题与关键节点锚点，点击即可直接跳到对话中的对应位置。
+- **按需优先与后台进度**：打开任意对话的 Map 即可立即优先生成；也可在 **Settings → Projects** 查看整体进度，并点击 **Generate now** 一键补齐未入队的会话。
+
+![实时 Session Map](plugin/assets/session-map.png)
+
+### Home 看板与多主机筛选
+- 按自定义 **Areas** 与项目模板，将进行中的项目分为 **Focus**（`P0` / `P1`）与 **Later**（`P2` / `P3` 及暂缓项目）。
+- 统一的满宽顶栏与 Paseo 主题字体缩放，中间提供带颜色标识的 **Hosts 多选下拉菜单**，与 **Areas** 和 **Templates** 同行联动筛选。
+- 内置首次使用引导卡片与双语 **Guide / 使用指南** 快捷抽屉。
+
+![Home 看板](plugin/assets/home-areas.png)
+
+### 模块化项目详情页
+每个项目会根据工作性质匹配 6 套模板之一——**Build**、**Research**、**Decision**、**Pipeline**、**Operations** 或 **Recurring**：
+- 涵盖 **Status**、**Sessions**（可直接点开对应会话的 Session Map）、**Now / Next**、模板专属进展模块（路径、假设与实验、方案对比、漏斗、就绪度、节奏）、**Decisions**、**Goal** 与 **History**。
+- **可信与可控**：所有 AI 更新都附带可点击的原文证据引用；你手动编辑过的字段会自动加锁，防止被 AI 静默覆盖；任意一条历史变更都支持一键撤销。
+
+![模块化项目详情页](plugin/assets/project-page.png)
+
+### Weekly Review（每周复盘）与 Ask Steward
+- **Weekly Review**：逐项回顾 Focus 项目的近期 AI 改动，支持一键撤销或重新调整优先级。
+- **Ask Steward**：跨项目进度顾问，回答附带可点击来源链接，可只读查询 Paseo 主机与 Agent 状态；只有在每次调用都经过你**明确确认**后，才会向 Agent 排队发送消息或创建默认模式的新 Agent。
+
+![每周复盘](plugin/assets/weekly-review.png)
+
+### 多 Provider 模型支持（无需额外 API Key）
+在 **Settings → Models** 灵活配置各分析角色与 Steward 使用的模型：
+- **Paseo**：自动继承本机 Paseo 中所有就绪的 Provider 模型——包括 **Claude**、**Codex**、**OpenCode**、**Antigravity（`agy`）** 及自定义 Provider——支持按子 Provider 标签筛选与搜索、一键合成工具调用连通性测试，并在每次分析结束后**自动归档**后台 Agent 及其临时 `analysis` workspace（重启时自动清扫孤儿 workspace）。
+- **直连 API Provider**：同时支持 **Anthropic**（Claude Code 登录、`claude setup-token` 或 API Key）、**OpenAI**、**Gemini**、**OpenRouter** 以及任意 OpenAI 兼容的 **Custom endpoint**（密钥以 `0600` 权限单独存放，绝不回传明文）。
+
+### 多主机架构：Host Mode 与 Client Mode
+在多台机器间协作而无需重复建库、重复采集或重复消耗模型 Token：
+- **Host Mode（主中心）**：运行在一台常驻机器上（例如 Mac mini 或家用服务器），负责维护 SQLite 数据库、执行模型分析，并在 **Settings → System** 生成一键 `sw-pair://` 配对码。
+- **Client Mode（轻量伴随端）**：安装在笔记本或辅助开发机上。粘贴 `sw-pair://` 配对码并点击 **Connect**，即可直连主中心获得原生 **Map** 按钮、**Session Map**、**Project Brief** 和看板界面；当主中心尚未直接采集本机时，还会自动通过带 Bearer 认证的 HTTP 通道将本机 Paseo 会话推送到主中心。多主机同时连接时，Client Mode 侧边栏入口会自动隐藏，避免出现重复的侧栏项。
+
+---
+
+## 安装方式
+
+### 环境要求
+- [Paseo](https://paseo.sh) **0.17 及以上**
+- **Node.js 26 及以上**（依赖内置 `node:sqlite`）
+
+### 方式一：通过 Paseo 插件商店安装（推荐）
+
+在 Paseo 的 **Settings → Plugins** 中搜索 **Session Weaver** 安装，或执行 CLI 命令：
+
+```bash
+paseo plugin add yiju-zhao/session-weaver
+```
+
+### 方式二：从 GitHub 直接安装
+
+```bash
+paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.2
+```
+
+### 方式三：本地源码开发安装
+
+```bash
+git clone https://github.com/yiju-zhao/paseo-session-weaver.git
+cd paseo-session-weaver
+npm ci
+(cd plugin && npm ci && npm run build)
+paseo plugin install "$PWD/plugin"
+```
+
+修改本地代码后，无需重启 Paseo daemon，直接重新构建并热重载即可：
+
+```bash
+(cd plugin && npm run typecheck && npm run build)
+paseo plugin reload task-manager
+```
+
+*（如果安装时使用了自定义运行时 ID，如 `paseo-task-manager`，请替换上面的插件 ID。）*
+
+---
+
+## 快速上手
+
+### 在主中心机器上（Host Mode）
+1. 打开 **Settings → Plugins → Session Weaver**，确认处于 **Host Mode (Primary)**。
+2. 在 **Sources** 中勾选需要采集的 Paseo 主机（按需开启 **Import past conversations** 导入历史已关闭/归档对话）。
+3. 在 **Models** 中开启 **Paseo**（直接复用本机已登录的 Claude / Codex / OpenCode / Antigravity 模型，无需额外 API Key）或其他直连 Provider，为 **Session digest**、**Project curator**、**Stage review** 和 **Steward** 选好模型并点击 **Test** 验证。
+4. 从左侧栏打开 **Session Weaver**，或在任意对话输入框上方点击 **Map**。
+
+### 接入其他机器（Client Mode）
+1. 在 **Host Mode** 机器打开 **Settings → System**，开启 **Accept remote hosts**，复制一键 **`sw-pair://`** 配对码。
+2. 在辅助机器安装 Session Weaver 后切换到 **Client Mode (Companion)**，粘贴配对码并点击 **Connect** 即可。
+
+> **网络安全提示**：配对码内含主中心的 Bearer `userToken`，默认地址通常为 `http://`。跨主机连接时，请使用 **Tailscale** 等加密私网或可信局域网。
+
+---
+
+## 数据访问与安全边界
+
+- **本地优先存储**：Host Mode 下，会话元数据、对话正文和有上限限制的工具详情均保存在本地 SQLite 数据库（`~/.local/state/paseo-task-manager/<serverId>/`），配置与 `0600` 权限密钥文件位于 `~/.config/paseo-task-manager/<serverId>/`。
+- **接口鉴权**：本地中心默认仅监听 `127.0.0.1`（开启 **Accept remote hosts** 后才监听局域网网卡），所有 HTTP 读写接口均要求管理员认证（Bearer `userToken` 或登录会话 Cookie）。
+- **被动采集**：采集过程不会向正在运行的 Agent 发送消息，也不会自行产生模型费用；模型调用仅发生在你主动启用的 Provider 上（会将对话节选发送给对应模型服务商）。
+- **受限后台分析与 Steward**：临时 Paseo 分析 Worker 以各 Provider 原生只读/受限模式运行，结束后立即归档 Agent 及临时 `analysis` workspace；**Ask Steward** 禁用了 Shell 与文件编辑工具，向 Agent 发消息或创建新 Agent 均需用户逐次确认。
+
+更多插件说明详见 [plugin/OVERVIEW.zh-CN.md](plugin/OVERVIEW.zh-CN.md)（[English](plugin/OVERVIEW.md)）与 [plugin/README.md](plugin/README.md)。
+
+---
+
+## 开发与测试
+
+```text
+src/       核心中心服务、SQLite schema、领域操作层、MCP 工具与 LLM 理解调度流水线
+plugin/    Paseo 插件入口（React Native 客户端 UI、服务端 RPC/Hook、共享契约、预览数据）
+web/       独立中心网页界面
+tests/     根目录单元测试与集成测试（Vitest）
+```
+
+常用校验命令：
+
+```bash
+# 根目录类型检查与测试
+npm run typecheck
+npm test
+
+# 插件类型检查、测试与服务端打包
+cd plugin
+npm run typecheck
+npm test
+npm run build
+```
+
+## 开源与反馈
+
+欢迎在 [yiju-zhao/paseo-session-weaver](https://github.com/yiju-zhao/paseo-session-weaver) 提交 Issue 或 PR。
