@@ -526,6 +526,7 @@ test('base.map-queue enriches coverage and live worker activity when schedulerAc
     whenReady: () => () => {},
     schedulerActivity: () => ({
       enabled: true,
+      weavingMode: 'auto',
       activeKind: 'module',
       activeSessionKey: null,
       activeProjectId: project,
@@ -551,6 +552,7 @@ test('base.map-queue enriches coverage and live worker activity when schedulerAc
       dueLive: 0,
       dueBackfill: 1,
       enabled: true,
+      weavingMode: 'auto',
       activeKind: 'module',
       activeLabel: 'Importer',
       aheadReviews: 0,

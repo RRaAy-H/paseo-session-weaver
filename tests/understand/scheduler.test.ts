@@ -1192,6 +1192,7 @@ test('activity reports in-flight work kind and counts higher-priority jobs ahead
   const s = new Scheduler(t.db, t.deps, runner, MODELS, undefined, { fillModules: true });
   expect(s.activity()).toEqual({
     enabled: true,
+    weavingMode: 'auto',
     activeKind: null,
     activeSessionKey: null,
     activeProjectId: null,
@@ -1213,4 +1214,48 @@ test('activity reports in-flight work kind and counts higher-priority jobs ahead
   expect(s.activity().activeKind).toBeNull();
   expect(s.activity().aheadRealtimeDigests).toBe(0);
   expect(s.activity().aheadBackfillDigests).toBe(1);
+});
+
+test('honors manual paused and on_demand weaving modes, persists across reloads, and supports resumeNow()', async () => {
+  addSession(A, { status_changed_at: iso(clock - DEBOUNCE_MS) });
+  addChunk(A, BIG, { receivedAt: iso(clock - DEBOUNCE_MS) });
+
+  let calls = 0;
+  const runner: LlmRunner = async () => {
+    calls += 1;
+    return ok();
+  };
+
+  const s1 = new Scheduler(t.db, t.deps, runner, MODELS);
+  expect(s1.setWeavingMode('paused')).toBe('paused');
+  expect(await s1.tick()).toBe('paused');
+  expect(calls).toBe(0);
+
+  // Persisted mode survives constructing a fresh Scheduler against the same database.
+  const s2 = new Scheduler(t.db, t.deps, runner, MODELS);
+  expect(s2.getWeavingMode()).toBe('paused');
+  expect(s2.activity().weavingMode).toBe('paused');
+
+  // On-demand skips automatic background digests when nothing was explicitly prioritized.
+  expect(s2.setWeavingMode('on_demand')).toBe('on_demand');
+  expect(await s2.tick()).toBe('idle');
+  expect(calls).toBe(0);
+
+  // resumeNow() switches from paused back to auto and clears rate-limit cooldown immediately.
+  s2.setWeavingMode('auto');
+  let failOnce = true;
+  const s3 = new Scheduler(t.db, t.deps, async () => {
+    calls += 1;
+    if (failOnce) {
+      failOnce = false;
+      return { ok: false, kind: 'rate_limit', message: '429 rate limited', durationMs: 10 };
+    }
+    return ok();
+  }, MODELS);
+  expect(await s3.tick()).toBe('paused');
+  expect(s3.activity().pausedUntil).not.toBeNull();
+  expect(s3.resumeNow()).toBe('auto');
+  expect(s3.activity().pausedUntil).toBeNull();
+  expect(await s3.tick()).toBe('digested');
+  expect(calls).toBe(2);
 });

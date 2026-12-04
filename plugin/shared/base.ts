@@ -162,12 +162,14 @@ export const baseSearch = read('search', z.strictObject({ query: text.trim().min
  * When the center scheduler is wired in, `progress` adds overall coverage and what higher-priority work runs ahead.
  */
 export const mapQueueWorkKind = z.enum(['map', 'digest', 'curate', 'module', 'turn_headers', 'review', 'restage']);
+export const weavingMode = z.enum(['auto', 'on_demand', 'paused']);
 export const mapQueueProgress = z.object({
   mapped: count,
   total: count,
   dueLive: count,
   dueBackfill: count,
   enabled: z.boolean(),
+  weavingMode: weavingMode.optional(),
   activeKind: mapQueueWorkKind.nullable(),
   activeLabel: optionalText,
   aheadReviews: count,

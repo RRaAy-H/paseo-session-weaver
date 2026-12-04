@@ -302,6 +302,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       'assets/home-areas.png',
       'assets/project-page.png',
       'assets/weekly-review.png',
+      'assets/multi-host.png',
     ]);
     for (const asset of manifest.media) {
       expect(existsSync(resolve(PLUGIN_DIR, asset))).toBe(true);
@@ -345,9 +346,10 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
     expect(releaseNotesSource).toContain('<ScrollView nestedScrollEnabled');
   });
 
-  it('summarizes Map queue progress into a compact high-level bar and status line', async () => {
+  it('summarizes context weaving & map queue states including Auto, On-demand, Paused, and Cooling down', async () => {
     const baseSettingsPath = ['..', 'client', 'base', 'settings.tsx'].join('/');
-    const { summarizeMapQueue } = await import(/* @vite-ignore */ baseSettingsPath) as {
+    const { formatPauseCause, summarizeMapQueue } = await import(/* @vite-ignore */ baseSettingsPath) as {
+      formatPauseCause(reason: string | null | undefined): string | null;
       summarizeMapQueue(counts: {
         due: number;
         stopped: number;
@@ -358,6 +360,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
           dueLive: number;
           dueBackfill: number;
           enabled: boolean;
+          weavingMode?: 'auto' | 'on_demand' | 'paused';
           activeKind: 'map' | 'digest' | 'curate' | 'module' | 'turn_headers' | 'review' | 'restage' | null;
           activeLabel: string | null;
           aheadReviews: number;
@@ -376,13 +379,19 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
         countsLabel: string;
         statusLine: string;
         statusTone: SettingsTone;
+        weavingMode: 'auto' | 'on_demand' | 'paused';
+        isCoolingDown: boolean;
         warning?: string;
         shouldPoll: boolean;
       };
     };
 
+    expect(formatPauseCause('限流（429），2026-12-03T20:20:00Z 恢复')).toBe('Rate limited (429)');
+    expect(formatPauseCause('模型过载（529），2026-12-03T20:20:00Z 恢复')).toBe('Model overloaded (529)');
+    expect(formatPauseCause('鉴权失败（OAuth token 无效或已过期），2026-12-03T20:20:00Z 恢复')).toBe('Auth expired');
+
     const now = new Date('2026-12-03T20:15:00Z');
-    const queuedBehind = summarizeMapQueue({
+    const weavingContext = summarizeMapQueue({
       due: 32,
       stopped: 0,
       unmapped: 0,
@@ -392,6 +401,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
         dueLive: 0,
         dueBackfill: 32,
         enabled: true,
+        weavingMode: 'auto',
         activeKind: 'module',
         activeLabel: 'Session Weaver',
         aheadReviews: 0,
@@ -405,13 +415,13 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
         lastMappedAt: '2026-12-03T20:02:00Z',
       },
     }, now);
-    expect(queuedBehind.percent).toBe(80);
-    expect(queuedBehind.badge).toEqual({ label: '80% mapped', tone: 'accent' });
-    expect(queuedBehind.countsLabel).toBe('128 / 160');
-    expect(queuedBehind.statusLine).toBe('Processing 35 earlier background tasks first · Open any chat’s Map to prioritize it.');
-    expect(queuedBehind.shouldPoll).toBe(true);
+    expect(weavingContext.percent).toBe(80);
+    expect(weavingContext.badge).toEqual({ label: 'Weaving context · 80%', tone: 'accent' });
+    expect(weavingContext.countsLabel).toBe('128 / 160');
+    expect(weavingContext.statusLine).toBe('Weaving context & memory (Session Weaver) · Open any chat’s Map to prioritize it.');
+    expect(weavingContext.shouldPoll).toBe(true);
 
-    const activelyMapping = summarizeMapQueue({
+    const weavingMap = summarizeMapQueue({
       due: 5,
       stopped: 0,
       unmapped: 0,
@@ -421,6 +431,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
         dueLive: 1,
         dueBackfill: 4,
         enabled: true,
+        weavingMode: 'auto',
         activeKind: 'map',
         activeLabel: 'Fix auth token',
         aheadReviews: 0,
@@ -434,11 +445,11 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
         lastMappedAt: null,
       },
     }, now);
-    expect(activelyMapping.badge).toEqual({ label: 'Mapping · 95%', tone: 'accent' });
-    expect(activelyMapping.statusLine).toBe('Mapping sessions now…');
-    expect(activelyMapping.shouldPoll).toBe(true);
+    expect(weavingMap.badge).toEqual({ label: 'Weaving map · 95%', tone: 'accent' });
+    expect(weavingMap.statusLine).toBe('Weaving session map (Fix auth token)…');
+    expect(weavingMap.shouldPoll).toBe(true);
 
-    const paused = summarizeMapQueue({
+    const coolingDown = summarizeMapQueue({
       due: 10,
       stopped: 0,
       unmapped: 0,
@@ -448,6 +459,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
         dueLive: 0,
         dueBackfill: 10,
         enabled: true,
+        weavingMode: 'auto',
         activeKind: null,
         activeLabel: null,
         aheadReviews: 0,
@@ -461,10 +473,68 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
         lastMappedAt: null,
       },
     }, now);
-    expect(paused.badge).toEqual({ label: 'Paused', tone: 'warning' });
-    expect(paused.statusLine).toContain('Paused until ');
-    expect(paused.statusLine).toContain('resumes automatically.');
-    expect(paused.shouldPoll).toBe(true);
+    expect(coolingDown.badge).toEqual({ label: 'Cooling down', tone: 'warning' });
+    expect(coolingDown.isCoolingDown).toBe(true);
+    expect(coolingDown.statusLine).toContain('Auto-paused until ');
+    expect(coolingDown.statusLine).toContain('Rate limited (429)');
+    expect(coolingDown.shouldPoll).toBe(true);
+
+    const manualPaused = summarizeMapQueue({
+      due: 10,
+      stopped: 0,
+      unmapped: 0,
+      progress: {
+        mapped: 90,
+        total: 100,
+        dueLive: 0,
+        dueBackfill: 10,
+        enabled: true,
+        weavingMode: 'paused',
+        activeKind: null,
+        activeLabel: null,
+        aheadReviews: 0,
+        aheadCurates: 0,
+        aheadRealtimeDigests: 0,
+        aheadModules: 0,
+        aheadBackfillDigests: 0,
+        pausedUntil: null,
+        pauseReason: null,
+        lastError: null,
+        lastMappedAt: null,
+      },
+    }, now);
+    expect(manualPaused.badge).toEqual({ label: 'Paused', tone: 'muted' });
+    expect(manualPaused.weavingMode).toBe('paused');
+    expect(manualPaused.isCoolingDown).toBe(false);
+    expect(manualPaused.shouldPoll).toBe(false);
+
+    const onDemand = summarizeMapQueue({
+      due: 3,
+      stopped: 0,
+      unmapped: 1,
+      progress: {
+        mapped: 160,
+        total: 164,
+        dueLive: 0,
+        dueBackfill: 3,
+        enabled: true,
+        weavingMode: 'on_demand',
+        activeKind: null,
+        activeLabel: null,
+        aheadReviews: 0,
+        aheadCurates: 0,
+        aheadRealtimeDigests: 0,
+        aheadModules: 0,
+        aheadBackfillDigests: 0,
+        pausedUntil: null,
+        pauseReason: null,
+        lastError: null,
+        lastMappedAt: null,
+      },
+    }, now);
+    expect(onDemand.badge).toEqual({ label: 'On-demand · 97%', tone: 'muted' });
+    expect(onDemand.weavingMode).toBe('on_demand');
+    expect(onDemand.shouldPoll).toBe(false);
 
     const allDone = summarizeMapQueue({
       due: 0,
@@ -476,6 +546,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
         dueLive: 0,
         dueBackfill: 0,
         enabled: true,
+        weavingMode: 'auto',
         activeKind: null,
         activeLabel: null,
         aheadReviews: 0,
@@ -491,8 +562,8 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
     }, now);
     expect(allDone.percent).toBe(100);
     expect(allDone.countsLabel).toBe('160 / 160');
-    expect(allDone.badge).toEqual({ label: 'All mapped', tone: 'success' });
-    expect(allDone.statusLine).toBe('All 160 sessions mapped.');
+    expect(allDone.badge).toEqual({ label: 'Memory woven', tone: 'success' });
+    expect(allDone.statusLine).toBe('All 160 sessions woven into memory & maps.');
     expect(allDone.shouldPoll).toBe(false);
 
     const remainingUnmapped = summarizeMapQueue({
@@ -505,6 +576,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
         dueLive: 0,
         dueBackfill: 0,
         enabled: true,
+        weavingMode: 'auto',
         activeKind: null,
         activeLabel: null,
         aheadReviews: 0,
@@ -519,6 +591,6 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       },
     }, now);
     expect(remainingUnmapped.percent).toBe(99);
-    expect(remainingUnmapped.statusLine).toBe('1 session has not been queued for mapping yet · Click Generate now below.');
+    expect(remainingUnmapped.statusLine).toBe('1 session has not been woven yet · Click Weave now below.');
   });
 });

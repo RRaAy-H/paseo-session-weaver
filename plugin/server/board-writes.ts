@@ -42,10 +42,20 @@ export function registerBoardWrites(server: Pick<PluginServerContext, 'handle'>,
   });
   server.handle(boardSessionMaps, async (request) => {
     const { db, deps, scheduler } = await ready();
-    const changed = request.action === 'backfill' ? queueMapBackfill(db, deps.now(), request.limit) : retryFailedMaps(db);
-    if (request.action === 'retry') scheduler?.resetErrors?.();
-    if (changed > 0) scheduler?.requestProjectReview?.();
-    return { changed, ...mapQueue(db) };
+    let changed = 0;
+    if (request.action === 'backfill') {
+      changed = queueMapBackfill(db, deps.now(), request.limit);
+      scheduler?.requestManualWeave?.();
+    } else if (request.action === 'retry') {
+      changed = retryFailedMaps(db);
+      scheduler?.resetErrors?.();
+      scheduler?.requestManualWeave?.();
+    } else if (request.action === 'set_mode') {
+      scheduler?.setWeavingMode?.(request.mode);
+    } else if (request.action === 'resume') {
+      scheduler?.resumeNow?.();
+    }
+    return { changed, ...mapQueue(db), weavingMode: scheduler?.getWeavingMode?.() };
   });
   server.handle(boardPreview, async ({ source, ...selection }) => {
     const { previews } = await ready();

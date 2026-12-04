@@ -22,7 +22,7 @@
 在每个 Agent 输入框上方添加 **Map** 按钮，点击即可在对话旁打开自动跟随当前标签页的 Explorer **Session Map**：
 - **Overview 概览**：在顶部浓缩展示当前会话的目标、最新状态与下一步。
 - **章节与时间线**：将多轮对话归纳为按时间新鲜度渐变着色的章节，由模型提炼每轮的高层短标题与关键节点锚点，点击即可直接跳到对话中的对应位置。
-- **按需优先与后台进度**：打开任意对话的 Map 即可立即优先生成；也可在 **Settings → Projects** 查看整体进度，并点击 **Generate now** / **Retry** 一键补齐或重试会话地图。
+- **按需编织与后台状态控制**：打开任意对话的 Map 即可立即优先生成；在 **Settings → Projects** 的 **Context weaving & maps** 中可自由切换 **Auto（自动编织）** / **On-demand（按需编织，零闲时消耗）** / **Paused（手动暂停）** 三种模式，实时查看 `Weaving context` / `Weaving map` / `Memory woven` / `Cooling down` 状态，并支持一键 **Resume now**、**Weave now** 与 **Retry**。
 
 ![实时 Session Map](plugin/assets/session-map.png)
 
@@ -62,6 +62,8 @@
 在多台机器间协作而无需重复建库、重复采集或重复消耗模型 Token：
 - **Host Mode（主中心）**：运行在一台常驻机器上（例如 Mac mini 或家用服务器），负责维护 SQLite 数据库、执行模型分析，并在 **Settings → System** 生成一键 `sw-pair://` 配对码。
 - **Client Mode（轻量伴随端）**：安装在需要本机聊天框原生 **Map** 按钮的笔记本或辅助开发机上。粘贴 `sw-pair://` 配对码并点击 **Connect**，即可直连主中心获得原生 **Map** 按钮、**Session Map**、**Project Brief** 和看板界面；当主中心尚未直接采集本机时，还会自动通过带 Bearer 认证的 HTTP 通道将本机 Paseo 会话推送到主中心。多主机同时连接时，Client Mode 侧边栏入口会自动隐藏，避免出现重复侧栏项。
+
+![多主机架构与免 Key Paseo 多 Provider 模型](plugin/assets/multi-host.png)
 
 ---
 

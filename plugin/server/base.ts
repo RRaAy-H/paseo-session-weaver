@@ -203,6 +203,7 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
         dueLive: queue.due_live,
         dueBackfill: queue.due_backfill,
         enabled: activity.enabled,
+        weavingMode: activity.weavingMode,
         activeKind: activity.activeKind,
         activeLabel,
         aheadReviews: activity.aheadReviews,

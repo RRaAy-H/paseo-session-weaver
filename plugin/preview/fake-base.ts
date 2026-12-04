@@ -9,6 +9,7 @@ import {
   baseSessions,
 } from '../shared/base.ts';
 import { boardSessionMaps } from '../shared/board-writes.ts';
+import { onboardingAct, onboardingStatus } from '../shared/onboarding.ts';
 
 import { chaptersOf, CJK, excerptRecord, sessionMapOf, sessionRecord, type Session } from './fake-sessions.ts';
 import { AREAS, CLOSED_PROJECTS, projectSeeds, SOURCES, UNLINKED_SESSIONS, type Bucket, type ChangeSeed, type SessionSeed } from './fixtures.ts';
@@ -129,6 +130,18 @@ export function createFakeBase(clock: Date): FakeBase {
   const isClosed = (project: Project): boolean => ['done', 'abandoned', 'merged'].includes(project.stage);
   const rank = (priority: Priority | null): number => (priority === null ? PRIORITIES.length : PRIORITIES.indexOf(priority));
 
+  const HOST_POOL = [
+    ['mac-mini', 'gpu-box'],
+    ['mac-mini', 'laptop'],
+    ['gpu-box'],
+    ['mac-mini'],
+    ['laptop', 'gpu-box'],
+  ] as const;
+  const hostsOf = (projectId: string): string[] => {
+    const idx = Math.max(0, projects.findIndex((p) => p.id === projectId));
+    return [...HOST_POOL[idx % HOST_POOL.length]!];
+  };
+
   function lineOf(project: Project) {
     const counts = countsOf(project.id);
     const lastActivityAt = lastActivityOf(project.id);
@@ -140,6 +153,7 @@ export function createFakeBase(clock: Date): FakeBase {
       project_id: project.id, title: project.title, tier: (project.priority === 'P0' || project.priority === 'P1') && project.stage !== 'parked' ? 'focus' as const : 'later' as const,
       priority: project.priority, stage: project.stage, template: project.template, area: project.area, health: healthOf(counts, lastActivityAt),
       position: positionOf(project.template, itemsOf(project), clock, 'en') ?? first('now_next', 'now'), sentence: first('status', 'sentence'), next_step: first('now_next', 'next'), sessions: counts,
+      hosts: hostsOf(project.id),
       updated_at: project.updated_at, last_activity_at: lastActivityAt,
     };
   }
@@ -151,10 +165,10 @@ export function createFakeBase(clock: Date): FakeBase {
     return {
       lines: scoped.filter((project) => !isClosed(project)).map(lineOf).sort((a, b) =>
         Number(a.tier === 'later') - Number(b.tier === 'later') || rank(a.priority) - rank(b.priority) || order[a.health] - order[b.health] || (a.last_activity_at < b.last_activity_at ? 1 : -1)),
-      no_project: area === undefined ? { health: healthOf(unlinked, lastActivityOf(null)), sessions: unlinked, last_activity_at: lastActivityOf(null) } : null,
+      no_project: area === undefined ? { health: healthOf(unlinked, lastActivityOf(null)), sessions: unlinked, hosts: ['mac-mini', 'laptop'], last_activity_at: lastActivityOf(null) } : null,
       // A project closed here last changed when it closed.
       closed: scoped.filter(isClosed).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1)).map((project) => ({
-        project_id: project.id, title: project.title, template: project.template, area: project.area, stage: project.stage as 'done' | 'abandoned' | 'merged', ended_at: project.updated_at,
+        project_id: project.id, title: project.title, template: project.template, area: project.area, stage: project.stage as 'done' | 'abandoned' | 'merged', hosts: hostsOf(project.id), ended_at: project.updated_at,
       })),
       sources: SOURCES,
     };
@@ -417,11 +431,18 @@ export function createFakeBase(clock: Date): FakeBase {
     }),
     [baseSearch.name]: ({ query, area }: { query: string; area?: string }) => value(search(query, area)),
     [baseMapQueue.name]: () => value({ ...mapQueue }),
-    [boardSessionMaps.name]: ({ action, limit }: { action: 'backfill' | 'retry'; limit?: number }) => {
-      const changed = action === 'backfill' ? Math.min(limit!, mapQueue.unmapped) : mapQueue.stopped;
-      if (action === 'backfill') Object.assign(mapQueue, { unmapped: mapQueue.unmapped - changed, due: mapQueue.due + changed });
-      else mapQueue.stopped = 0;
-      return { changed, ...mapQueue };
+    [boardSessionMaps.name]: (request: { action: 'backfill'; limit: number } | { action: 'retry' } | { action: 'set_mode'; mode: 'auto' | 'on_demand' | 'paused' } | { action: 'resume' }) => {
+      if (request.action === 'backfill') {
+        const changed = Math.min(request.limit, mapQueue.unmapped);
+        Object.assign(mapQueue, { unmapped: mapQueue.unmapped - changed, due: mapQueue.due + changed });
+        return { changed, ...mapQueue };
+      }
+      if (request.action === 'retry') {
+        const changed = mapQueue.stopped;
+        mapQueue.stopped = 0;
+        return { changed, ...mapQueue };
+      }
+      return { changed: 0, ...mapQueue, weavingMode: request.action === 'set_mode' ? request.mode : 'auto' };
     },
     [baseOperate.name]: ({ op, args }: { op: string; args: Record<string, unknown> }) => operate(op, args),
     [baseAreasWrite.name]: ({ areas: wanted }: { areas: string[] }) => {
@@ -436,6 +457,20 @@ export function createFakeBase(clock: Date): FakeBase {
       notify({ home: true, projects: [], sessions: [] });
       return { ok: true };
     },
+    [onboardingStatus.name]: () => ({
+      install: 'existing',
+      status: 'done',
+      step: 'welcome',
+      show: false,
+      offer: false,
+    }),
+    [onboardingAct.name]: () => ({
+      install: 'existing',
+      status: 'done',
+      step: 'welcome',
+      show: false,
+      offer: false,
+    }),
   };
 
   return {

@@ -22,7 +22,7 @@ When you run coding agents across laptops, workstations, and remote servers in P
 Add a **Map** button right above every agent's composer to open an auto-following Explorer **Session Map** beside the active conversation.
 - **Overview** summarizes the session's goal, current state, and next step at the top.
 - **Timeline & Chapters** group turns into recency-graded chapters with LLM-summarized turn headers and item-level anchors that jump directly into the conversation window.
-- **On-demand & background progress**: Open any chat's Map to prioritize it immediately, or monitor and trigger remaining unmapped sessions from **Settings → Projects** (`Generate now` / `Retry`).
+- **On-demand & background weaving**: Open any chat's Map to prioritize it immediately, or control **Context weaving & maps** in **Settings → Projects** with three modes (**Auto**, **On-demand**, **Paused**), live **Weaving context / Weaving map / Memory woven / Cooling down** states, **Resume now**, **Weave now**, and **Retry**.
 
 ![Live Session Map](plugin/assets/session-map.png)
 
@@ -62,6 +62,8 @@ Configure analysis models and Steward under **Settings → Models** (or during S
 Run **Session Weaver** cleanly across multiple machines without duplicate databases, collectors, or model charges:
 - **Host Mode (Primary)**: Runs on one always-on machine (for example, a Mac mini or home server). Stores the SQLite database, runs background analysis, and generates a one-click `sw-pair://` pairing code under **Settings → System**.
 - **Client Mode (Companion)**: Installed on laptops or secondary workstations where you want native **Map** buttons above local chat composers. Paste the `sw-pair://` pairing code and click **Connect** to forward Session Map, Project Brief, and board views to the primary center and automatically push that machine's local Paseo sessions over Bearer-authenticated HTTP whenever the primary isn't already collecting it directly. Duplicate left-sidebar entries hide automatically when the primary host is connected.
+
+![Multi-Host & Zero-Key Paseo Models](plugin/assets/multi-host.png)
 
 ---
 

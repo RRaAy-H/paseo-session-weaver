@@ -2,14 +2,14 @@ import type { RpcOutput } from '@getpaseo/plugin';
 import { useRpc, useSubscription } from '@getpaseo/plugin/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactElement } from 'react';
-import { Text, TextInput, View } from 'react-native';
+import { Pressable, Text, TextInput, View } from 'react-native';
 
 import { localTime } from '../../../src/shared/board-time.ts';
 import { baseAreas, baseAreasWrite, baseChanges, baseMapQueue } from '../../shared/base.ts';
 import { boardSessionMaps } from '../../shared/board-writes.ts';
 import { SettingsAction, SettingsBadge, SettingsButton, SettingsField, SettingsRow, SettingsSection, type SettingsTone, useSettingsLook } from '../settings-look.tsx';
 
-// The base's part of the settings screen: the user's areas and automatic Session Map progress.
+// The base's part of the settings screen: Areas and Context Weaving & Session Maps controls.
 // Drawn in the settings screen's own look, beside its other sections.
 
 /** The areas Home switches between. The server keeps the list whole, so a rename writes it with the old name replaced. */
@@ -68,15 +68,20 @@ export function AreaSettings({ hostId }: { hostId: string }): ReactElement {
 
 export type MapQueueData = Extract<RpcOutput<typeof baseMapQueue>, { value: unknown }>['value'];
 export type MapQueueProgressData = NonNullable<MapQueueData['progress']>;
+export type WeavingMode = 'auto' | 'on_demand' | 'paused';
 
 export type MapQueueSummary = {
   badge: { label: string; tone: SettingsTone };
   percent: number | null;
   /** Compact right-aligned counter line, e.g. "128 / 160" */
   countsLabel: string;
-  /** Single high-level status line explaining current worker state without internal pipeline jargon */
+  /** Single high-level status line explaining current weaving state */
   statusLine: string;
   statusTone: SettingsTone;
+  /** Current weaving mode (`auto`, `on_demand`, `paused`). */
+  weavingMode: WeavingMode;
+  /** True when the scheduler is temporarily cooling down after rate-limit/overload/auth error. */
+  isCoolingDown: boolean;
   /** Optional warning text (only when an error occurred) */
   warning?: string;
   shouldPoll: boolean;
@@ -84,8 +89,25 @@ export type MapQueueSummary = {
 
 const MAP_QUEUE_POLL_MS = 5_000;
 
+const WEAVING_MODE_OPTIONS: ReadonlyArray<{ id: WeavingMode; label: string; hint: string }> = [
+  { id: 'auto', label: 'Auto', hint: 'Continuously weaves sessions into memory, project boards, and Session Maps in the background.' },
+  { id: 'on_demand', label: 'On-demand', hint: 'Zero idle background token spend — weaves a Session Map only when you open it or click Weave now.' },
+  { id: 'paused', label: 'Paused', hint: 'Pauses all context weaving and background model calls until you resume.' },
+];
+
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
+}
+
+/** Extracts a concise human-readable cause from scheduler's `pauseReason`. */
+export function formatPauseCause(reason: string | null | undefined): string | null {
+  if (!reason) return null;
+  const trimmed = reason.trim();
+  if (!trimmed) return null;
+  if (/限流|429|rate_limit/i.test(trimmed)) return 'Rate limited (429)';
+  if (/过载|529|overloaded/i.test(trimmed)) return 'Model overloaded (529)';
+  if (/鉴权|auth|token/i.test(trimmed)) return 'Auth expired';
+  return trimmed.replace(/[，,]\s*\d{4}-\d{2}-\d{2}T[\d:]+Z\s*恢复$/, '').trim() || null;
 }
 
 function buildCountsLabel(counts: MapQueueData): string {
@@ -102,8 +124,8 @@ function buildCountsLabel(counts: MapQueueData): string {
 }
 
 /**
- * Turns a `base.map-queue` response into a high-level progress summary (percentage, compact counters,
- * one plain-language status line, and polling flag) for Settings → Projects.
+ * Turns a `base.map-queue` response into a high-level weaving progress summary (percentage, compact counters,
+ * plain-language status using "Weaving context / memory", weaving mode, and polling flag) for Settings → Projects.
  */
 export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQueueSummary {
   const allCaughtUp = counts.due === 0 && counts.stopped === 0 && counts.unmapped === 0;
@@ -112,7 +134,7 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
 
   if (!p) {
     const badge: MapQueueSummary['badge'] = allCaughtUp
-      ? { label: 'All mapped', tone: 'success' }
+      ? { label: 'Memory woven', tone: 'success' }
       : counts.stopped > 0
         ? { label: `${counts.stopped} stopped`, tone: 'warning' }
         : { label: `${counts.due} queued`, tone: 'accent' };
@@ -120,58 +142,128 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
       badge,
       percent: null,
       countsLabel,
-      statusLine: allCaughtUp ? 'All sessions mapped.' : 'Updated automatically in the background.',
+      statusLine: allCaughtUp ? 'All sessions woven into memory & maps.' : 'Weaving context automatically in the background.',
       statusTone: allCaughtUp ? 'success' : counts.due > 0 ? 'accent' : 'muted',
+      weavingMode: 'auto',
+      isCoolingDown: false,
       shouldPoll: counts.due > 0,
     };
   }
 
+  const mode: WeavingMode = p.weavingMode ?? 'auto';
   const percent = p.total > 0 ? Math.min(100, Math.floor((100 * p.mapped) / p.total)) : null;
   const runnableDue = p.dueLive + p.dueBackfill;
   const warning = !p.pausedUntil && p.lastError ? p.lastError : undefined;
 
   if (!p.enabled) {
     return {
-      badge: counts.due > 0 ? { label: percent !== null ? `${percent}% mapped` : 'Writer off', tone: 'warning' } : { label: 'Writer off', tone: 'muted' },
+      badge: counts.due > 0 ? { label: percent !== null ? `${percent}% woven` : 'Model off', tone: 'warning' } : { label: 'Model off', tone: 'muted' },
       percent,
       countsLabel,
-      statusLine: 'Enable an analysis model in Models to generate maps.',
+      statusLine: 'Enable an analysis provider in Models to start weaving context.',
       statusTone: 'warning',
+      weavingMode: mode,
+      isCoolingDown: false,
+      warning,
+      shouldPoll: false,
+    };
+  }
+
+  if (mode === 'paused') {
+    return {
+      badge: { label: 'Paused', tone: 'muted' },
+      percent,
+      countsLabel,
+      statusLine: 'Context weaving paused manually · No background model calls will run.',
+      statusTone: 'muted',
+      weavingMode: mode,
+      isCoolingDown: false,
       warning,
       shouldPoll: false,
     };
   }
 
   if (p.pausedUntil) {
+    const cause = formatPauseCause(p.pauseReason);
     return {
-      badge: { label: 'Paused', tone: 'warning' },
+      badge: { label: 'Cooling down', tone: 'warning' },
       percent,
       countsLabel,
-      statusLine: `Paused until ${localTime(p.pausedUntil, now)} — resumes automatically.`,
+      statusLine: `Auto-paused until ${localTime(p.pausedUntil, now)}${cause ? ` (${cause})` : ''} — resumes automatically or click Resume now.`,
       statusTone: 'warning',
+      weavingMode: mode,
+      isCoolingDown: true,
       shouldPoll: true,
     };
   }
 
-  if (p.activeKind === 'map') {
+  if (p.activeKind === 'map' || p.activeKind === 'turn_headers') {
     return {
-      badge: { label: percent !== null ? `Mapping · ${percent}%` : 'Mapping', tone: 'accent' },
+      badge: { label: percent !== null ? `Weaving map · ${percent}%` : 'Weaving map', tone: 'accent' },
       percent,
       countsLabel,
-      statusLine: 'Mapping sessions now…',
+      statusLine: p.activeLabel ? `Weaving session map (${p.activeLabel})…` : 'Weaving session map…',
       statusTone: 'accent',
+      weavingMode: mode,
+      isCoolingDown: false,
       warning,
       shouldPoll: true,
     };
   }
 
-  if (allCaughtUp) {
+  if (p.activeKind !== null) {
     return {
-      badge: { label: 'All mapped', tone: 'success' },
+      badge: { label: percent !== null ? `Weaving context · ${percent}%` : 'Weaving context', tone: 'accent' },
       percent,
       countsLabel,
-      statusLine: p.total > 0 ? `All ${p.mapped} sessions mapped.` : 'No sessions with turns yet.',
+      statusLine: p.activeLabel
+        ? `Weaving context & memory (${p.activeLabel}) · Open any chat’s Map to prioritize it.`
+        : 'Weaving context & memory · Open any chat’s Map to prioritize it.',
+      statusTone: 'accent',
+      weavingMode: mode,
+      isCoolingDown: false,
+      warning,
+      shouldPoll: true,
+    };
+  }
+
+  if (mode === 'on_demand') {
+    if (allCaughtUp) {
+      return {
+        badge: { label: 'Memory woven', tone: 'success' },
+        percent,
+        countsLabel,
+        statusLine: p.total > 0
+          ? `All ${p.mapped} sessions woven · On-demand mode skips idle background calls.`
+          : 'On-demand mode · Open any chat’s Map to weave it.',
+        statusTone: 'success',
+        weavingMode: mode,
+        isCoolingDown: false,
+        shouldPoll: false,
+      };
+    }
+    return {
+      badge: { label: percent !== null ? `On-demand · ${percent}%` : 'On-demand', tone: 'muted' },
+      percent,
+      countsLabel,
+      statusLine: 'On-demand mode · Open any chat’s Map to weave it, or click Weave now below.',
+      statusTone: 'muted',
+      weavingMode: mode,
+      isCoolingDown: false,
+      warning,
+      shouldPoll: false,
+    };
+  }
+
+  if (allCaughtUp) {
+    return {
+      badge: { label: 'Memory woven', tone: 'success' },
+      percent,
+      countsLabel,
+      statusLine: p.total > 0 ? `All ${p.mapped} sessions woven into memory & maps.` : 'No sessions with turns yet.',
       statusTone: 'success',
+      weavingMode: mode,
+      isCoolingDown: false,
       shouldPoll: false,
     };
   }
@@ -183,6 +275,8 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
       countsLabel,
       statusLine: `${plural(counts.stopped, 'map', 'maps')} stopped after repeated failures. Click Retry below.`,
       statusTone: 'warning',
+      weavingMode: mode,
+      isCoolingDown: false,
       warning,
       shouldPoll: false,
     };
@@ -190,13 +284,15 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
 
   if (counts.due === 0 && counts.unmapped > 0) {
     return {
-      badge: { label: percent !== null ? `${percent}% mapped` : `${counts.unmapped} unmapped`, tone: 'muted' },
+      badge: { label: percent !== null ? `${percent}% woven` : `${counts.unmapped} unmapped`, tone: 'muted' },
       percent,
       countsLabel,
-      statusLine: `${plural(counts.unmapped, 'session has', 'sessions have')} not been queued for mapping yet · Click Generate now below.`,
+      statusLine: `${plural(counts.unmapped, 'session has', 'sessions have')} not been woven yet · Click Weave now below.`,
       statusTone: 'muted',
+      weavingMode: mode,
+      isCoolingDown: false,
       warning,
-      shouldPoll: p.activeKind !== null,
+      shouldPoll: false,
     };
   }
 
@@ -205,13 +301,11 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
     : p.aheadReviews + p.aheadCurates + p.aheadRealtimeDigests + p.aheadModules + p.aheadBackfillDigests;
   const badge: MapQueueSummary['badge'] = counts.stopped > 0
     ? { label: `${counts.stopped} stopped`, tone: 'warning' }
-    : { label: percent !== null ? `${percent}% mapped` : `${counts.due} queued`, tone: 'accent' };
+    : { label: percent !== null ? `Weaving · ${percent}%` : `${counts.due} queued`, tone: 'accent' };
   const prioritize = 'Open any chat’s Map to prioritize it.';
   const statusLine = aheadTotal > 0
-    ? `Processing ${plural(aheadTotal, 'earlier background task', 'earlier background tasks')} first · ${prioritize}`
-    : p.activeKind !== null
-      ? `Finishing another background task first · ${prioritize}`
-      : `Queued in the background · ${prioritize}`;
+    ? `Weaving context (${plural(aheadTotal, 'earlier task', 'earlier tasks')} ahead) · ${prioritize}`
+    : `Queued for context weaving · ${prioritize}`;
 
   return {
     badge,
@@ -219,12 +313,14 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
     countsLabel,
     statusLine,
     statusTone: 'accent',
+    weavingMode: mode,
+    isCoolingDown: false,
     warning,
     shouldPoll: true,
   };
 }
 
-/** Automatic Session Map progress, plus retry if any maps stopped after repeated failures. */
+/** Context weaving & Session Map controls: Auto / On-demand / Paused modes, Resume now, Weave now, and Retry. */
 export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement {
   const { colors, compact, font } = useSettingsLook();
   const readQueue = useRpc(baseMapQueue);
@@ -247,27 +343,46 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
     if (change === 'ready' || change.sessions.length > 0) void queue.refetch();
   });
   const [done, setDone] = useState('');
-  const syncCounts = ({ due, stopped, unmapped }: { due: number; stopped: number; unmapped: number }) => {
+  const syncCounts = ({ due, stopped, unmapped, weavingMode }: { due: number; stopped: number; unmapped: number; weavingMode?: WeavingMode }) => {
     cache.setQueryData(key, (prev: RpcOutput<typeof baseMapQueue> | undefined) => {
       const prevProgress = prev && 'value' in prev ? prev.value.progress : undefined;
-      return { value: prevProgress ? { due, stopped, unmapped, progress: { ...prevProgress, dueBackfill: due } } : { due, stopped, unmapped } };
+      return {
+        value: prevProgress
+          ? { due, stopped, unmapped, progress: { ...prevProgress, dueBackfill: due, ...(weavingMode ? { weavingMode } : {}) } }
+          : { due, stopped, unmapped },
+      };
     });
     void queue.refetch();
   };
   const backfill = useMutation({
     mutationFn: (limit: number) => sessionMaps({ action: 'backfill', limit }),
-    onSuccess({ changed, ...counts }) {
-      syncCounts(counts);
-      setDone(changed > 0 ? `Queued ${plural(changed, 'remaining map', 'unmapped maps')}.` : 'Nothing left to queue.');
+    onSuccess({ changed, ...rest }) {
+      syncCounts(rest);
+      setDone(changed > 0 ? `Queued ${plural(changed, 'remaining session', 'sessions')} for weaving.` : 'Started weaving queued sessions.');
     },
   });
   const retry = useMutation({
     mutationFn: () => sessionMaps({ action: 'retry' }),
-    onSuccess({ changed, ...counts }) {
-      syncCounts(counts);
+    onSuccess({ changed, ...rest }) {
+      syncCounts(rest);
       setDone(`${changed} stopped ${changed === 1 ? 'map gets' : 'maps get'} another round.`);
     },
   });
+  const setMode = useMutation({
+    mutationFn: (mode: WeavingMode) => sessionMaps({ action: 'set_mode', mode }),
+    onSuccess({ changed: _changed, ...rest }) {
+      syncCounts(rest);
+      setDone('');
+    },
+  });
+  const resume = useMutation({
+    mutationFn: () => sessionMaps({ action: 'resume' }),
+    onSuccess({ changed: _changed, ...rest }) {
+      syncCounts(rest);
+      setDone('Resumed context weaving.');
+    },
+  });
+
   const counts = queue.data && 'value' in queue.data ? queue.data.value : undefined;
   const summary = counts ? summarizeMapQueue(counts) : undefined;
   const allCaughtUp = counts !== undefined && counts.due === 0 && counts.stopped === 0 && counts.unmapped === 0;
@@ -281,9 +396,24 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
       }[summary.statusTone]
     : colors.foregroundMuted;
   const trailing = summary ? <SettingsBadge dot tone={summary.badge.tone} label={summary.badge.label} /> : undefined;
-  const errorText = queue.isError ? queue.error.message : backfill.isError ? backfill.error.message : retry.isError ? retry.error.message : undefined;
+  const busy = backfill.isPending || retry.isPending || setMode.isPending || resume.isPending;
+  const errorText = queue.isError
+    ? queue.error.message
+    : backfill.isError
+      ? backfill.error.message
+      : retry.isError
+        ? retry.error.message
+        : setMode.isError
+          ? setMode.error.message
+          : resume.isError
+            ? resume.error.message
+            : undefined;
+  const activeMode = summary?.weavingMode ?? 'auto';
+  const activeModeMeta = WEAVING_MODE_OPTIONS.find(m => m.id === activeMode) ?? WEAVING_MODE_OPTIONS[0];
+  const canWeaveNow = counts !== undefined && (counts.unmapped > 0 || (activeMode === 'on_demand' && counts.due > 0));
+  const pendingWeaveCount = counts ? Math.max(1, counts.unmapped || counts.due) : 1;
 
-  return <SettingsSection title="Session maps" trailing={trailing}>
+  return <SettingsSection title="Context weaving & maps" trailing={trailing}>
     {queue.data && 'reason' in queue.data ? (
       <SettingsRow label="Progress" hint={queue.data.reason} error={errorText} />
     ) : (
@@ -295,13 +425,13 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
         gap: 8,
       }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-          <Text style={{ ...font(), fontWeight: compact ? '400' : '500', color: colors.foreground }}>Progress</Text>
+          <Text style={{ ...font(), fontWeight: compact ? '400' : '500', color: colors.foreground }}>Memory &amp; map coverage</Text>
           {summary && <Text style={{ ...font(-1), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>{summary.countsLabel}</Text>}
         </View>
         {summary && summary.percent !== null && (
           <View
             accessibilityRole="progressbar"
-            accessibilityLabel="Session map progress"
+            accessibilityLabel="Context weaving progress"
             accessibilityValue={{ min: 0, max: 100, now: summary.percent }}
             style={{ width: '100%', height: 6, borderRadius: 3, overflow: 'hidden', backgroundColor: colors.surface2 }}
           >
@@ -309,7 +439,7 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
               width: `${summary.percent}%`,
               height: 6,
               borderRadius: 3,
-              backgroundColor: summary.percent === 100 ? colors.statusSuccess : colors.accent,
+              backgroundColor: summary.percent === 100 ? colors.statusSuccess : summary.isCoolingDown ? colors.statusWarning : colors.accent,
             }} />
           </View>
         )}
@@ -322,17 +452,93 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
         )}
       </View>
     )}
-    {counts !== undefined && counts.unmapped > 0 && (
+
+    {counts?.progress && (
+      <SettingsRow label="Weaving mode" hint={activeModeMeta.hint}>
+        <View
+          accessibilityRole="radiogroup"
+          accessibilityLabel="Weaving mode"
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 2,
+            padding: 3,
+            borderRadius: 8,
+            backgroundColor: colors.surface2,
+          }}
+        >
+          {WEAVING_MODE_OPTIONS.map(option => {
+            const selected = activeMode === option.id;
+            return <Pressable
+              key={option.id}
+              accessibilityRole="radio"
+              accessibilityLabel={option.label}
+              accessibilityState={{ checked: selected, disabled: busy }}
+              disabled={busy}
+              onPress={() => { if (!selected) setMode.mutate(option.id); }}
+              style={({ pressed }) => ({
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: selected ? colors.border : 'transparent',
+                backgroundColor: selected ? colors.surface0 : 'transparent',
+                opacity: busy ? 0.5 : pressed ? 0.78 : 1,
+              })}
+            >
+              <Text style={{
+                ...font(-1),
+                fontWeight: selected ? '600' : '400',
+                color: selected ? colors.foreground : colors.foregroundMuted,
+              }}>
+                {option.label}
+              </Text>
+            </Pressable>;
+          })}
+        </View>
+      </SettingsRow>
+    )}
+
+    {summary?.isCoolingDown && (
+      <SettingsRow
+        label="Provider cooldown active"
+        hint="Skip the wait window and attempt weaving immediately."
+      >
+        <SettingsButton
+          label={resume.isPending ? 'Resuming…' : 'Resume now'}
+          variant="accent"
+          disabled={busy}
+          onPress={() => resume.mutate()}
+        />
+      </SettingsRow>
+    )}
+
+    {activeMode === 'paused' && counts?.progress?.enabled && (
+      <SettingsRow
+        label="Weaving is paused"
+        hint="Resume automatic weaving or switch to On-demand above."
+      >
+        <SettingsButton
+          label={resume.isPending ? 'Resuming…' : 'Resume weaving'}
+          variant="accent"
+          disabled={busy}
+          onPress={() => resume.mutate()}
+        />
+      </SettingsRow>
+    )}
+
+    {canWeaveNow && activeMode !== 'paused' && (
       <SettingsAction
-        label={counts.unmapped === 1 ? 'Generate remaining map' : `Generate ${counts.unmapped} unmapped maps`}
-        actionLabel={backfill.isPending ? 'Queueing…' : 'Generate now'}
-        disabled={backfill.isPending}
-        hint="Queues sessions with turns that do not have a Session Map yet."
-        onPress={() => backfill.mutate(Math.min(Math.max(1, counts.unmapped), 500))}
+        label={counts!.unmapped === 1 ? 'Weave remaining session' : counts!.unmapped > 1 ? `Weave ${counts!.unmapped} unmapped sessions` : `Weave ${counts!.due} queued session${counts!.due === 1 ? '' : 's'}`}
+        actionLabel={backfill.isPending ? 'Weaving…' : 'Weave now'}
+        disabled={busy}
+        hint="Weaves pending sessions into Session Maps now without waiting for background backfill."
+        onPress={() => backfill.mutate(Math.min(pendingWeaveCount, 500))}
       />
     )}
+
     {counts !== undefined && counts.stopped > 0 && (
-      <SettingsAction label="Retry stopped maps" actionLabel={retry.isPending ? 'Retrying…' : 'Retry'} disabled={retry.isPending}
+      <SettingsAction label="Retry stopped maps" actionLabel={retry.isPending ? 'Retrying…' : 'Retry'} disabled={busy}
         hint="Maps that repeatedly fail pause until the session's next digest. Retry gives every stopped map another round now."
         onPress={() => retry.mutate()} />
     )}

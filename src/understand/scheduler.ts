@@ -50,8 +50,17 @@ export type TickResult = 'curated' | 'digested' | 'mapped' | 'filled' | 'restage
 
 export type ActiveWorkKind = 'map' | 'digest' | 'curate' | 'module' | 'turn_headers' | 'review' | 'restage';
 
+export const WEAVING_MODES = ['auto', 'on_demand', 'paused'] as const;
+export type WeavingMode = (typeof WEAVING_MODES)[number];
+const WEAVING_MODE_SETTING = 'weaving_mode';
+
+function parseWeavingMode(raw: unknown): WeavingMode {
+  return raw === 'on_demand' || raw === 'paused' ? raw : 'auto';
+}
+
 export type SchedulerActivity = {
   enabled: boolean;
+  weavingMode: WeavingMode;
   activeKind: ActiveWorkKind | null;
   activeSessionKey: string | null;
   activeProjectId: string | null;
@@ -69,6 +78,7 @@ export type SchedulerActivity = {
 export function disabledActivity(): SchedulerActivity {
   return {
     enabled: false,
+    weavingMode: 'auto',
     activeKind: null,
     activeSessionKey: null,
     activeProjectId: null,
@@ -174,6 +184,8 @@ export class Scheduler {
 
   private pausedUntil: number | null = null;
   private pauseReason: string | null = null;
+  private weavingMode: WeavingMode = 'auto';
+  private manualWeaveRequested = false;
   private backoffMs = BACKOFF_START_MS;
   private lastError: string | null = null;
   private lastErrorRecovery: Recovery | null = null;
@@ -209,6 +221,65 @@ export class Scheduler {
     this.decider = decider ?? llmDecider(db, deps, runner, () => this.modelsOf().curate);
     this.fillModules = options.fillModules ?? false;
     this.summarizeTurns = options.summarizeTurns ?? false;
+    this.weavingMode = this.readStoredWeavingMode();
+  }
+
+  private readStoredWeavingMode(): WeavingMode {
+    try {
+      const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(WEAVING_MODE_SETTING) as { value?: unknown } | undefined;
+      return parseWeavingMode(row?.value);
+    } catch {
+      return 'auto';
+    }
+  }
+
+  /** Returns the current weaving control mode (`auto`, `on_demand`, or `paused`). */
+  getWeavingMode(): WeavingMode {
+    return this.weavingMode;
+  }
+
+  /** Persists and applies a new weaving mode. Leaving `paused` clears transient backoff and wakes the scheduler. */
+  setWeavingMode(mode: WeavingMode): WeavingMode {
+    const next = parseWeavingMode(mode);
+    this.weavingMode = next;
+    try {
+      this.db
+        .prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
+        .run(WEAVING_MODE_SETTING, next, this.deps.now().toISOString());
+    } catch {
+      // Tests without a settings table still honor the in-memory mode cleanly.
+    }
+    if (next !== 'paused') {
+      this.pausedUntil = null;
+      this.pauseReason = null;
+      this.backoffMs = BACKOFF_START_MS;
+      if (this.timer !== null) queueMicrotask(() => void this.tick());
+    } else {
+      this.manualWeaveRequested = false;
+    }
+    return this.weavingMode;
+  }
+
+  /** Immediately clears any rate-limit/overload backoff; if manually paused, resumes in `auto` mode. */
+  resumeNow(): WeavingMode {
+    this.pausedUntil = null;
+    this.pauseReason = null;
+    this.backoffMs = BACKOFF_START_MS;
+    if (this.weavingMode === 'paused') {
+      return this.setWeavingMode('auto');
+    }
+    if (this.timer !== null) queueMicrotask(() => void this.tick());
+    return this.weavingMode;
+  }
+
+  /** Marks an explicit user-requested map weave (`Weave now` / `Retry`) so `on_demand` mode runs queued maps too. */
+  requestManualWeave(): void {
+    this.manualWeaveRequested = true;
+    this.pausedUntil = null;
+    this.pauseReason = null;
+    this.backoffMs = BACKOFF_START_MS;
+    if (this.weavingMode === 'paused') this.setWeavingMode('on_demand');
+    else if (this.timer !== null) queueMicrotask(() => void this.tick());
   }
 
   /**
@@ -397,6 +468,7 @@ export class Scheduler {
           : null;
     return {
       enabled: true,
+      weavingMode: this.weavingMode,
       activeKind,
       activeSessionKey,
       activeProjectId,
@@ -449,6 +521,7 @@ export class Scheduler {
 
   private async step(): Promise<TickResult> {
     const now = this.deps.now().getTime();
+    if (this.weavingMode === 'paused') return 'paused';
     if (this.pausedUntil !== null) {
       if (now < this.pausedUntil) return 'paused';
       this.pausedUntil = null;
@@ -456,6 +529,32 @@ export class Scheduler {
     }
 
     if (this.sync !== null && this.syncDone(this.sync, now)) this.sync = null;
+
+    if (this.weavingMode === 'on_demand') {
+      const priorityMap = this.pickPriorityMapSession();
+      if (priorityMap !== null) return this.sessionMap(now, priorityMap, true);
+
+      const priorityTurns = this.pickPriorityTurnHeaderSession(now);
+      if (priorityTurns !== null) return this.turnHeaders(now, priorityTurns, true);
+
+      if (this.manualWeaveRequested) {
+        closeEndedChapters(this.db);
+        const dueMap = pickSessionMap(this.db, false);
+        if (dueMap !== null) return this.sessionMap(now, dueMap, true);
+        const queuedMap = pickSessionMap(this.db, true);
+        if (queuedMap !== null) return this.sessionMap(now, queuedMap, true);
+        this.manualWeaveRequested = false;
+      }
+
+      if (this.sync !== null) {
+        const uncurated = this.db.prepare('SELECT count(*) AS n FROM digests WHERE curated = 0').get() as { n: number };
+        if (uncurated.n > 0 && !(this.curateWaitUntil !== null && now < this.curateWaitUntil)) return this.curate(now);
+        const realtime = this.pickRealtime(now);
+        if (realtime !== null) return this.digest(now, realtime);
+      }
+
+      return 'idle';
+    }
 
     const deferred: number[] = [];
     for (;;) {
@@ -565,7 +664,7 @@ export class Scheduler {
       if (isPriority) {
         const stillDue = this.db.prepare('SELECT due_since FROM session_maps WHERE session_key=?').get(key) as { due_since: string | null } | undefined;
         if (!stillDue?.due_since) this.priorityMaps.delete(key);
-        if (this.timer !== null && (stillDue?.due_since || this.priorityTurnHeaders.has(key))) {
+        if (this.timer !== null && (stillDue?.due_since || this.priorityTurnHeaders.has(key) || (this.weavingMode === 'on_demand' && this.manualWeaveRequested))) {
           queueMicrotask(() => void this.tick());
         }
       }

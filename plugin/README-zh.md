@@ -45,7 +45,7 @@ paseo plugin reload task-manager
 ### 五个 Paseo 原生设置标签页
 1. **General**（保留 `collection` screenId）：启动或续配初始化向导、切换 **Host Mode（主中心）** / **Client Mode（伴侣端）**、检查 GitHub 新版本、按需展开 **Release notes** 与 **Overview & Reference**。
 2. **Sources**：勾选要采集的本机或已配对 Paseo 主机、按需开启 **Import past conversations** 导入历史对话并查看进度、查看同步覆盖率与触发 **Sync now**。
-3. **Projects**：查看 **Session Map** 生成进度、手动为剩余未映射会话触发 **Generate now**、重试中止的 Map（**Retry**），以及管理自定义 **Areas**。
+3. **Projects**：控制 **Context weaving & maps** —— 在 **Auto（自动编织）**、**On-demand（仅打开 Map 或手动触发时编织）** 与 **Paused（完全暂停后台调用）** 之间切换，限流/过载冷却时可点 **Resume now** 跳过等待，也可随时 **Weave now** / **Retry**，并管理自定义 **Areas**。
 4. **Models**：启用分析 provider、加载可搜索与按子 provider 分组的模型列表、运行合成工具调用连通性 **Test**，并为 **Session digest**、**Project curator**、**Stage review** 与 **Steward** 分别指定模型。
 5. **System**：开启 **Accept client hosts** 并一键复制 `sw-pair://` 配对码（或查看 Bearer Token）、检查/恢复 SQLite 数据库状态，以及配置工具详情存储上限。
 
