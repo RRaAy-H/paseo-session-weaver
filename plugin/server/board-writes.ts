@@ -41,8 +41,9 @@ export function registerBoardWrites(server: Pick<PluginServerContext, 'handle'>,
     return sync;
   });
   server.handle(boardSessionMaps, async (request) => {
-    const { db, deps } = await ready();
+    const { db, deps, scheduler } = await ready();
     const changed = request.action === 'backfill' ? queueMapBackfill(db, deps.now(), request.limit) : retryFailedMaps(db);
+    if (request.action === 'retry') scheduler?.resetErrors?.();
     return { changed, ...mapQueue(db) };
   });
   server.handle(boardPreview, async ({ source, ...selection }) => {

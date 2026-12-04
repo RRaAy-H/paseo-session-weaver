@@ -301,4 +301,97 @@ describe('turn dossiers, caching, refresh, and batching', () => {
     expect(readSessionTurnHeaders(center.db, key)).toEqual([{ turn: 1, title: 'Redesign Overview and relocate Map legend' }]);
     expect(await scheduler.tick()).toBe('idle');
   });
+
+  test('refused turn headers cool down immediately without leaving a sticky global or map-progress error', async () => {
+    await pushEvents([
+      event('u:1', 1, { kind: 'user', turn_id: 't1', text: 'Trigger model refusal' }),
+      event('a:1', 2, { kind: 'assistant', turn_id: 't1', text: 'Done.' }),
+    ]);
+    let calls = 0;
+    const runner: LlmRunner = async () => {
+      calls += 1;
+      return { ok: false, kind: 'refused', message: "API Error: Haiku 5.5 can't help with this.", durationMs: 1 };
+    };
+    const scheduler = new Scheduler(center.db, deps, runner, { digest: MODEL, curate: MODEL }, undefined, {
+      fillModules: true,
+      summarizeTurns: true,
+    });
+    expect(await scheduler.tick()).toBe('skipped');
+    expect(calls).toBe(1);
+    expect(scheduler.status().last_error).toBeNull();
+    expect(scheduler.activity().lastError).toBeNull();
+    // Cooling down after a single refusal; does not waste 2 more retries.
+    expect(await scheduler.tick()).toBe('idle');
+    expect(calls).toBe(1);
+  });
+
+  test('transient turn-header failure clears upon recovery and never pollutes map-progress lastError', async () => {
+    await pushEvents([
+      event('u:1', 1, { kind: 'user', turn_id: 't1', text: 'Fix map progress error banner' }),
+      event('a:1', 2, { kind: 'assistant', turn_id: 't1', text: 'Fixed stale error banner.' }),
+    ]);
+    let healthy = false;
+    const runner: LlmRunner = async (call) => {
+      if (!healthy) return { ok: false, kind: 'other', message: 'transient blip', durationMs: 1 };
+      await call.tools?.[0]?.handler({ headers: [{ turn: 1, title: 'Fix stale map progress error' }] });
+      return SUCCESS;
+    };
+    const scheduler = new Scheduler(center.db, deps, runner, { digest: MODEL, curate: MODEL }, undefined, {
+      fillModules: true,
+      summarizeTurns: true,
+    });
+    expect(await scheduler.tick()).toBe('skipped');
+    expect(scheduler.status().last_error).toContain('回合标题生成失败');
+    expect(scheduler.activity().lastError).toBeNull();
+
+    healthy = true;
+    expect(await scheduler.tick()).toBe('mapped');
+    expect(scheduler.status().last_error).toBeNull();
+    expect(scheduler.activity().lastError).toBeNull();
+  });
+
+  test('map-progress lastError clears as soon as another map succeeds or resetErrors is called', async () => {
+    await writer.snapshot([
+      agent('a', { native_id: SHORT, native_id_origin: 'runtime', raw_status: 'idle', status: 'idle', title: 'Session A' }),
+      agent('b', { native_id: 'efgh5678', native_id_origin: 'runtime', raw_status: 'idle', status: 'idle', title: 'Session B' }),
+    ]);
+    const batchA = await writer.batch(writer.batchBody('a', null, { epoch: 'epoch-1', seq: 2 }, [
+      event('u:1', 1, { kind: 'user', turn_id: 't1', text: 'Work on Session A' }),
+      event('a:1', 2, { kind: 'assistant', turn_id: 't1', text: 'Finished Session A.' }),
+    ]));
+    const batchB = await writer.batch(writer.batchBody('b', null, { epoch: 'epoch-1', seq: 2 }, [
+      event('u:1', 1, { kind: 'user', turn_id: 't1', text: 'Work on Session B' }),
+      event('a:1', 2, { kind: 'assistant', turn_id: 't1', text: 'Finished Session B.' }),
+    ]));
+    const keyA = String(batchA.json.session_key);
+    const keyB = String(batchB.json.session_key);
+    const nowIso = center.now.toISOString();
+    center.db.prepare('INSERT INTO session_maps(session_key, due_since, backfill, failures, updated_at) VALUES (?, ?, 0, 0, ?)').run(keyA, '2026-12-03T00:00:01Z', nowIso);
+    center.db.prepare('INSERT INTO session_maps(session_key, due_since, backfill, failures, updated_at) VALUES (?, ?, 0, 0, ?)').run(keyB, '2026-12-03T00:00:02Z', nowIso);
+
+    const runner: LlmRunner = async (call) => {
+      if (call.prompt.includes('Work on Session A')) return { ok: false, kind: 'other', message: 'map failed on A', durationMs: 1 };
+      await call.tools?.[0]?.handler({
+        header: { goal: { text: 'Goal B', turns: [1] }, state: { text: 'Done B', turns: [1] }, next: null },
+        chapters: [{ title: 'Chapter B', first_turn: 1, last_turn: 1, asked: { text: 'Ask B', turns: [1] }, outcome: { text: 'Done B', turns: [1] }, key_moments: [] }],
+      });
+      return SUCCESS;
+    };
+    const scheduler = new Scheduler(center.db, deps, runner, { digest: MODEL, curate: MODEL }, undefined, { fillModules: true });
+
+    for (let i = 0; i < 3; i++) expect(await scheduler.tick()).toBe('skipped');
+    expect(scheduler.activity().lastError).toContain('map failed on A');
+
+    // Once Session B's map succeeds, the Progress bar's stale map error clears immediately.
+    expect(await scheduler.tick()).toBe('mapped');
+    expect(scheduler.activity().lastError).toBeNull();
+
+    // Resetting errors (e.g. model change or Retry) clears both status and map-progress errors immediately.
+    center.db.prepare('UPDATE session_maps SET failures=0 WHERE session_key=?').run(keyA);
+    expect(await scheduler.tick()).toBe('skipped');
+    expect(scheduler.activity().lastError).toContain('map failed on A');
+    scheduler.resetErrors();
+    expect(scheduler.activity().lastError).toBeNull();
+    expect(scheduler.status().last_error).toBeNull();
+  });
 });

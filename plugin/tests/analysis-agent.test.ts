@@ -241,3 +241,96 @@ test('auto-approves permission prompts for attached Paseo analysis tools and den
   ]);
   expect(archive).toHaveBeenCalledOnce();
 });
+
+test('archives the ephemeral analysis workspace after each run (including when creation fails after open)', async () => {
+  const root = makeRoot();
+  const archiveAgent = vi.fn(async () => ({}));
+  const archiveWorkspace = vi.fn(async () => ({}));
+  const create = vi.fn(async (options: PaseoAgentCreateOptions) => {
+    const request = {
+      agentId: options.agentId!, workspaceId: 'wks_ephemeral_1', background: options.background, provider: 'claude', purpose: 'interactive',
+      labels: options.labels, cwd: options.cwd, env: {}, tools: [],
+    } as unknown as PluginSessionOpenRequest;
+    const opened = worker.open(request)!;
+    const ctx = { agent: { id: options.agentId! } } as AgentToolContext;
+    return {
+      workspaceId: 'wks_ephemeral_1',
+      archive: archiveAgent,
+      run: async () => {
+        await opened.tools[0]!.execute({ text: 'ok' }, ctx);
+        return { status: 'idle', lastMessage: 'done', final: {} };
+      },
+    };
+  });
+  const client = {
+    connect: async () => {},
+    agents: { create, ref: () => ({ archive: archiveAgent }) },
+    workspaces: { archive: archiveWorkspace, list: vi.fn() },
+  } as unknown as PaseoClient;
+  const worker = analysisAgents(client, root);
+
+  const res = await worker.run(call);
+  expect(res).toMatchObject({ ok: true, structured: { text: 'ok' } });
+  expect(archiveAgent).toHaveBeenCalledOnce();
+  expect(archiveWorkspace).toHaveBeenCalledWith('wks_ephemeral_1');
+
+  // Even when create throws after agent.open.before fired, the workspace recorded during open is still archived.
+  create.mockImplementationOnce(async (options: PaseoAgentCreateOptions) => {
+    worker.open({
+      agentId: options.agentId!, workspaceId: 'wks_aborted_2', background: options.background, provider: 'claude', purpose: 'interactive',
+      labels: options.labels, cwd: options.cwd, env: {}, tools: [],
+    } as unknown as PluginSessionOpenRequest);
+    throw new Error('provider startup failed');
+  });
+  const failed = await worker.run(call);
+  expect(failed.ok).toBe(false);
+  expect(archiveWorkspace).toHaveBeenCalledWith('wks_aborted_2');
+});
+
+test('sweepOrphanWorkspaces archives only idle background analysis workspaces in this plugin state dir', async () => {
+  const root = makeRoot();
+  const analysisDir = join(root, 'analysis');
+  mkdirSync(analysisDir, { recursive: true });
+  const archiveWorkspace = vi.fn(async () => ({}));
+  const listWorkspaces = vi.fn(async () => ({
+    entries: [
+      { id: 'wks_orphan_1', background: true, archivingAt: null, workspaceDirectory: analysisDir, projectRootPath: analysisDir },
+      { id: 'wks_already_archiving', background: true, archivingAt: '2026-12-03T00:00:00Z', workspaceDirectory: analysisDir, projectRootPath: analysisDir },
+      { id: 'wks_foreground_user', background: false, archivingAt: null, workspaceDirectory: analysisDir, projectRootPath: analysisDir },
+      { id: 'wks_other_bg', background: true, archivingAt: null, workspaceDirectory: join(root, 'other'), projectRootPath: join(root, 'other') },
+      { id: 'wks_active_inflight', background: true, archivingAt: null, workspaceDirectory: analysisDir, projectRootPath: analysisDir },
+    ],
+    pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+  }));
+
+  let finishInFlight!: () => void;
+  let markStarted!: () => void;
+  const inFlightStarted = new Promise<void>(resolve => { markStarted = resolve; });
+  const create = vi.fn(async (options: PaseoAgentCreateOptions) => {
+    worker.open({
+      agentId: options.agentId!, workspaceId: 'wks_active_inflight', background: options.background, provider: 'claude', purpose: 'interactive',
+      labels: options.labels, cwd: options.cwd, env: {}, tools: [],
+    } as unknown as PluginSessionOpenRequest);
+    markStarted();
+    await new Promise<void>(done => { finishInFlight = done; });
+    throw new Error('done');
+  });
+
+  const client = {
+    connect: async () => {},
+    agents: { create, ref: () => ({ archive: vi.fn(async () => ({})) }) },
+    workspaces: { list: listWorkspaces, archive: archiveWorkspace },
+  } as unknown as PaseoClient;
+  const worker = analysisAgents(client, root);
+
+  const running = worker.run(call);
+  await inFlightStarted;
+  const swept = await worker.sweepOrphanWorkspaces();
+  expect(swept).toBe(1);
+  expect(archiveWorkspace).toHaveBeenCalledTimes(1);
+  expect(archiveWorkspace).toHaveBeenCalledWith('wks_orphan_1');
+
+  finishInFlight();
+  await running;
+  expect(archiveWorkspace).toHaveBeenCalledWith('wks_active_inflight');
+});

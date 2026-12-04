@@ -10,7 +10,7 @@ import { DEFAULT_LLM_TIMEOUT_MS } from '../../src/understand/agent-sdk.ts';
 import type { LlmCall, LlmErrorKind, LlmRunner } from '../../src/understand/llm.ts';
 import { ANALYSIS_ROLE_LABEL, formatPaseoModel, parsePaseoModel } from '../../src/shared/model-settings.ts';
 
-type Job = { call: LlmCall; provider: string; submitted: boolean; value?: unknown };
+type Job = { call: LlmCall; provider: string; workspaceId: string | null; submitted: boolean; value?: unknown };
 const submit = 'submit_analysis';
 function canonicalDir(dir: string): string {
   try { return realpathSync(dir); }
@@ -24,7 +24,7 @@ function failureKind(message: string): LlmErrorKind {
   return 'other';
 }
 
-type AnalysisClient = Pick<PaseoClient, 'connect' | 'agents'> & Partial<Pick<PaseoClient, 'providers'>>;
+type AnalysisClient = Pick<PaseoClient, 'connect' | 'agents'> & Partial<Pick<PaseoClient, 'providers' | 'workspaces'>>;
 
 function isAllowedAnalysisTool(
   req: { kind?: string; name?: string; description?: string; detail?: unknown; metadata?: Record<string, unknown> },
@@ -172,6 +172,7 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
     if (!job || !request.background || request.provider !== job.provider || canonicalDir(request.cwd) !== canonicalDir(cwd)) {
       throw new Error('No active Task Manager analysis job for this worker.');
     }
+    if (request.workspaceId) job.workspaceId = request.workspaceId;
     const expectsStructured = job.call.outputSchema !== undefined;
     const active = (id: string) => jobs.get(id) === job && !shutdown.signal.aborted && (!expectsStructured || !job.submitted);
     const tools = (job.call.tools ?? []).map(tool => defineAgentTool({
@@ -203,7 +204,7 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
     const started = Date.now();
     const id = randomUUID();
     const target = parsePaseoModel(call.model);
-    const job: Job = { call, provider: target.provider, submitted: false };
+    const job: Job = { call, provider: target.provider, workspaceId: null, submitted: false };
     const expectsStructured = call.outputSchema !== undefined;
     const timeout = call.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS;
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeout)]);
@@ -221,6 +222,7 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
         labels: { [ANALYSIS_ROLE_LABEL]: 'analysis' },
         config: workerConfig,
       });
+      if (handle.workspaceId) job.workspaceId = handle.workspaceId;
       if (signal.aborted) {
         await handle.archive();
         signal.throwIfAborted();
@@ -274,9 +276,54 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
     } finally {
       jobs.delete(id);
       signal.removeEventListener('abort', abort);
-      try { await client.agents.ref(id).archive(); }
+      const ref = client.agents.ref(id);
+      if (!job.workspaceId && typeof ref.refresh === 'function') {
+        try {
+          const snapshot = await ref.refresh();
+          if (snapshot?.agent?.workspaceId) job.workspaceId = snapshot.agent.workspaceId;
+        } catch { /* ignore lookup failure during cleanup */ }
+      }
+      try { await ref.archive(); }
       catch (error) { console.warn('Could not archive analysis worker', id, String(error)); }
+      if (job.workspaceId && client.workspaces) {
+        try { await client.workspaces.archive(job.workspaceId); }
+        catch (error) { console.warn('Could not archive analysis workspace', job.workspaceId, String(error)); }
+      }
     }
   };
-  return { open, run, stop: () => shutdown.abort() };
+  /** Archives any orphaned background analysis workspaces left behind by earlier runs or crashes. */
+  async function sweepOrphanWorkspaces(): Promise<number> {
+    if (!client.workspaces || shutdown.signal.aborted) return 0;
+    await client.connect();
+    const targetDir = canonicalDir(cwd);
+    const activeWorkspaceIds = new Set<string>();
+    for (const job of jobs.values()) {
+      if (job.workspaceId) activeWorkspaceIds.add(job.workspaceId);
+    }
+    let archived = 0;
+    let cursor: string | undefined;
+    for (let pageIndex = 0; pageIndex < 20; pageIndex += 1) {
+      if (shutdown.signal.aborted) break;
+      const page = await client.workspaces.list({
+        filter: { includeBackground: true },
+        page: { limit: 100, ...(cursor ? { cursor } : {}) },
+      });
+      for (const ws of page.entries) {
+        if (ws.background !== true || ws.archivingAt) continue;
+        if (activeWorkspaceIds.has(ws.id)) continue;
+        const dir = ws.workspaceDirectory ?? ws.projectRootPath;
+        if (!dir || canonicalDir(dir) !== targetDir) continue;
+        try {
+          await client.workspaces.archive(ws.id);
+          archived += 1;
+        } catch (error) {
+          console.warn('Could not archive orphaned analysis workspace', ws.id, String(error));
+        }
+      }
+      cursor = page.pageInfo?.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
+      if (!cursor) break;
+    }
+    return archived;
+  }
+  return { open, run, sweepOrphanWorkspaces, stop: () => shutdown.abort() };
 }

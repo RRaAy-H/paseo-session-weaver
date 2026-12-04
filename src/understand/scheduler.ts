@@ -134,10 +134,16 @@ type ModuleJob = { key: string; project: string } & ({ step: 'template' } | { st
  */
 type Stall = { firstChunk: number; cycles: number; cap?: number };
 /**
- * The success that makes `lastError` stale: a digest of that session, or a curate run. Unset when the error recorded
- * something that a later success does not undo (a skipped chunk, a given-up batch, a half-finished curate run).
+ * The success that makes `lastError` stale: a digest of that session, a curate run, a project review,
+ * turn headers for that session, or a module step. Unset when the error recorded something that a later
+ * success does not undo (a skipped chunk, a given-up batch, a half-finished curate run).
  */
-type Recovery = { kind: 'digest'; key: string } | { kind: 'curate' } | { kind: 'review'; project: string };
+type Recovery =
+  | { kind: 'digest'; key: string }
+  | { kind: 'curate' }
+  | { kind: 'review'; project: string }
+  | { kind: 'turn_headers'; key: string }
+  | { kind: 'module'; key: string };
 /** Realtime chunks with ids up to `chunk` existed when the sync was requested; only they get the sync treatment. */
 type SyncMarks = { chunk: number };
 
@@ -171,6 +177,8 @@ export class Scheduler {
   private backoffMs = BACKOFF_START_MS;
   private lastError: string | null = null;
   private lastErrorRecovery: Recovery | null = null;
+  /** Most recent Session Map failure; clears as soon as any Session Map succeeds or errors are reset. */
+  private lastMapError: string | null = null;
 
   private readonly sessionFailures = new Map<string, number>();
   private readonly cooldownUntil = new Map<string, number>();
@@ -307,6 +315,22 @@ export class Scheduler {
     await this.inFlight;
   }
 
+  /** Clears transient errors, pause backoff, and per-item cooldowns (e.g. after switching models or clicking Retry). */
+  resetErrors(): void {
+    this.lastError = null;
+    this.lastErrorRecovery = null;
+    this.lastMapError = null;
+    this.pausedUntil = null;
+    this.pauseReason = null;
+    this.backoffMs = BACKOFF_START_MS;
+    this.sessionFailures.clear();
+    this.cooldownUntil.clear();
+    this.curateFailures = 0;
+    this.curateWaitUntil = null;
+    this.restageFailures = 0;
+    this.restageWaitUntil = null;
+  }
+
   status(): SchedulerStatus {
     const now = this.deps.now().getTime();
     const paused = this.pausedUntil !== null && now < this.pausedUntil;
@@ -383,7 +407,7 @@ export class Scheduler {
       aheadBackfillDigests: this.candidates(true, now).length,
       pausedUntil: paused ? new Date(this.pausedUntil!).toISOString() : null,
       pauseReason: paused ? this.pauseReason : null,
-      lastError: this.lastError,
+      lastError: this.lastMapError,
     };
   }
 
@@ -536,6 +560,7 @@ export class Scheduler {
     const outcome = await runSessionMap(this.db, this.deps, this.runner, key, { model: this.modelsOf().digest });
     if (outcome.status === 'mapped') {
       this.backoffMs = BACKOFF_START_MS;
+      this.lastMapError = null;
       this.recovered({ kind: 'digest', key });
       if (isPriority) {
         const stillDue = this.db.prepare('SELECT due_since FROM session_maps WHERE session_key=?').get(key) as { due_since: string | null } | undefined;
@@ -550,7 +575,9 @@ export class Scheduler {
     if (isPausing(outcome.kind)) return this.pause(now, outcome.kind);
     // The failure is counted on the session's map; after `MAP_MAX_FAILURES` it waits for the session's next digest,
     // which is also the success that makes this error stale.
-    this.setLastError(`会话概要更新失败（${key}，${outcome.kind}）：${outcome.message}；连续 ${MAP_MAX_FAILURES} 次失败后等它的下一份摘要再试`, { kind: 'digest', key });
+    const message = `会话概要更新失败（${key}，${outcome.kind}）：${outcome.message}；连续 ${MAP_MAX_FAILURES} 次失败后等它的下一份摘要再试`;
+    this.lastMapError = message;
+    this.setLastError(message, { kind: 'digest', key });
     return 'skipped';
   }
 
@@ -577,11 +604,22 @@ export class Scheduler {
     if (outcome.status === 'summarized') {
       this.backoffMs = BACKOFF_START_MS;
       this.sessionFailures.delete(`turn_headers:${key}`);
+      this.recovered({ kind: 'turn_headers', key });
       if (isPriority) {
         if (outcome.remaining === 0) this.priorityTurnHeaders.delete(key);
         else if (this.timer !== null) queueMicrotask(() => void this.tick());
       }
       return 'mapped';
+    }
+    if (outcome.kind === 'refused') {
+      // Content refusals on optional turn headers shouldn't burn retries or stick a global error banner;
+      // cool down this session cleanly and let the UI fall back to the turn prompt.
+      const failKey = `turn_headers:${key}`;
+      this.priorityTurnHeaders.delete(key);
+      this.sessionFailures.delete(failKey);
+      this.cooldownUntil.set(failKey, now + SESSION_COOLDOWN_MS);
+      this.recovered({ kind: 'turn_headers', key });
+      return 'skipped';
     }
     if (isPausing(outcome.kind)) return this.pause(now, outcome.kind);
     this.turnHeadersFailed(now, key, outcome.kind, outcome.message);
@@ -590,7 +628,7 @@ export class Scheduler {
 
   private turnHeadersFailed(now: number, key: string, kind: LlmErrorKind, message: string): void {
     this.priorityTurnHeaders.delete(key);
-    this.setLastError(`回合标题生成失败（${key}，${kind}）：${message}`, null);
+    this.setLastError(`回合标题生成失败（${key}，${kind}）：${message}`, { kind: 'turn_headers', key });
     const failKey = `turn_headers:${key}`;
     const failures = (this.sessionFailures.get(failKey) ?? 0) + 1;
     if (failures < MAX_SESSION_FAILURES) {
@@ -637,6 +675,7 @@ export class Scheduler {
     if (!('kind' in outcome)) {
       this.backoffMs = BACKOFF_START_MS;
       this.sessionFailures.delete(job.key);
+      this.recovered({ kind: 'module', key: job.key });
       return 'filled';
     }
     if (isPausing(outcome.kind)) return this.pause(now, outcome.kind);
@@ -647,7 +686,7 @@ export class Scheduler {
   /** A module step that failed without pausing: counted under the job, which cools down after `MAX_SESSION_FAILURES`. */
   private moduleFailed(now: number, job: ModuleJob, kind: LlmErrorKind, message: string): void {
     const what = job.step === 'template' ? '选模板' : job.step === 'area' ? '选领域' : job.step === 'route' ? '分拣章节' : `填写模块 ${job.module}`;
-    this.setLastError(`${what}失败（${job.project}，${kind}）：${message}`, null);
+    this.setLastError(`${what}失败（${job.project}，${kind}）：${message}`, { kind: 'module', key: job.key });
     const failures = (this.sessionFailures.get(job.key) ?? 0) + 1;
     if (failures < MAX_SESSION_FAILURES) {
       this.sessionFailures.set(job.key, failures);
@@ -842,7 +881,11 @@ export class Scheduler {
     const pending = this.lastErrorRecovery;
     if (pending === null || pending.kind !== success.kind) return;
     if (pending.kind === 'review' && success.kind === 'review' && pending.project !== success.project) return;
-    if (pending.kind === 'digest' && success.kind === 'digest' && pending.key !== success.key) return;
+    if (
+      (pending.kind === 'digest' && success.kind === 'digest' && pending.key !== success.key) ||
+      (pending.kind === 'turn_headers' && success.kind === 'turn_headers' && pending.key !== success.key) ||
+      (pending.kind === 'module' && success.kind === 'module' && pending.key !== success.key)
+    ) return;
     this.lastError = null;
     this.lastErrorRecovery = null;
   }

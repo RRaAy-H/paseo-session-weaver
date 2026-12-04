@@ -257,6 +257,9 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     void checkRemote(remoteCenter);
   } else {
     void boot();
+    void analysis.sweepOrphanWorkspaces()
+      .then(count => { if (count > 0) log(`archived ${count} leftover analysis workspace${count === 1 ? '' : 's'}`); })
+      .catch(err => console.warn('Could not sweep leftover analysis workspaces', String(err)));
   }
   const deps = defaultDeps();
   const writer = async () => {

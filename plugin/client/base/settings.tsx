@@ -172,7 +172,6 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
       countsLabel,
       statusLine: p.total > 0 ? `All ${p.mapped} sessions mapped.` : 'No sessions with turns yet.',
       statusTone: 'success',
-      warning,
       shouldPoll: false,
     };
   }

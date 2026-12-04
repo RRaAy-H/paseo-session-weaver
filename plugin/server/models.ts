@@ -17,6 +17,7 @@ export function manageModels(center: RunningCenter, { change }: RpcInput<typeof 
     if (change.value === undefined) settings.removeSecret(change.slot);
     else settings.setSecret(change.slot, change.value);
   }
+  if (change && change.kind !== 'steward') center.scheduler?.resetErrors?.();
   return { steward: settings.stewardModel(), providers: MODEL_PROVIDERS.map((id) => providerState(settings, id)), ...status(center) };
 }
 
