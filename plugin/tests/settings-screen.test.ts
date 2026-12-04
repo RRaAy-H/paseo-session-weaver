@@ -4,7 +4,21 @@ import { resolve } from 'node:path';
 import { findSvgIconProblem } from '@getpaseo/plugin';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('react-native', () => ({ Image: 'Image', Platform: { OS: 'web' }, Pressable: 'Pressable', ScrollView: 'ScrollView', Switch: 'Switch', Text: 'Text', TextInput: 'TextInput', View: 'View' }));
+vi.mock('react-native', () => ({
+  ActivityIndicator: 'ActivityIndicator',
+  Animated: { Value: vi.fn(), timing: vi.fn(() => ({ start: vi.fn(), stop: vi.fn() })), View: 'AnimatedView' },
+  Easing: { out: vi.fn(), cubic: vi.fn() },
+  Image: 'Image',
+  Modal: 'Modal',
+  Platform: { OS: 'web' },
+  Pressable: 'Pressable',
+  ScrollView: 'ScrollView',
+  Switch: 'Switch',
+  Text: 'Text',
+  TextInput: 'TextInput',
+  useWindowDimensions: () => ({ width: 1200, height: 800 }),
+  View: 'View',
+}));
 vi.mock('@getpaseo/plugin/client', () => ({
   defineTranslations: (def: unknown) => def,
   useHosts: vi.fn(() => []),
@@ -14,131 +28,166 @@ vi.mock('@getpaseo/plugin/client', () => ({
   useSubscription: vi.fn(),
   useTranslation: vi.fn(),
 }));
-vi.mock('@getpaseo/plugin/client/ui', () => ({ ExternalLink: 'ExternalLink', Icon: 'Icon', Markdown: 'Markdown', SettingsRow: 'SettingsRow' }));
+vi.mock('@getpaseo/plugin/client/ui', () => ({
+  ExternalLink: 'ExternalLink',
+  Icon: 'Icon',
+  Markdown: 'Markdown',
+  Modal: Object.assign('Modal', { Content: 'ModalContent' }),
+  SettingsRow: 'SettingsRow',
+}));
 vi.mock('../OVERVIEW.md', () => ({ default: '# task-manager\n\nBody text. See [setup guide](README.md).\n![old](assets/x.png)\n' }));
 vi.mock('../CHANGELOG.md', () => ({ default: '# Changelog\n' }));
 vi.mock('../assets/icon-64.png', () => ({ default: 'data:image/png;base64,AA==' }));
 
-type SettingsTabName = 'Sources' | 'Projects' | 'Models' | 'System' | 'Version';
+type SettingsCategory = 'general' | 'sources' | 'projects' | 'models' | 'system';
 type SettingsTone = 'muted' | 'accent' | 'success' | 'warning' | 'danger';
 type SettingsScreenExports = {
-  SETTINGS_TABS: ReadonlyArray<{ name: SettingsTabName; icon: string; heading: string; hint: string }>;
-  CLIENT_SETTINGS_TABS: ReadonlyArray<{ name: 'Connection' | 'Version'; icon: string; heading: string; hint: string }>;
-  CORE_FEATURES: ReadonlyArray<{ id: string; icon: string; title: string; short: string; where: string; tab: SettingsTabName; tabCta: string; summary: string }>;
-  SECTION_MIN_HEIGHTS: { showcaseWide: number; tabPanelDesktop: number };
-  resolveSettingsTab(requested?: string): SettingsTabName;
+  SETTINGS_CATEGORIES: ReadonlyArray<{ id: SettingsCategory; screenId: string; title: string; icon: string; blurb: string }>;
+  resolveSettingsCategory(requested?: string): SettingsCategory;
   formatOverviewBody(raw: string): string;
   deriveSettingsStatus(input: {
     center?: { running: boolean; reason: string; mode?: 'local' | 'remote'; remoteUrl?: string; remoteConnected?: boolean };
     selectedHostsCount?: number;
     machines?: ReadonlyArray<{ state: string }>;
     stoppedMaps?: number;
-  }): { pill: { label: string; tone: SettingsTone }; tabAlerts: Partial<Record<SettingsTabName, SettingsTone>> };
+  }): { pill: { label: string; tone: SettingsTone }; categoryAlerts: Partial<Record<SettingsCategory, 'warning' | 'danger' | 'accent'>> };
 };
 
-// Keep react-native and *.md client imports out of server tsconfig while still exercising the live client module in Vitest.
+// Keep react-native and *.md client imports out of server tsconfig while still exercising live client modules in Vitest.
 const settingsScreenPath = ['..', 'client', 'settings-screen.tsx'].join('/');
+const settingsScreensPath = ['..', 'client', 'settings-screens.ts'].join('/');
 const brandPath = ['..', 'client', 'brand.ts'].join('/');
 const releaseNotesPath = ['..', 'client', 'release-notes.tsx'].join('/');
 const guidePath = ['..', 'client', 'guide.tsx'].join('/');
-const { CLIENT_SETTINGS_TABS, CORE_FEATURES, SECTION_MIN_HEIGHTS, deriveSettingsStatus, formatOverviewBody, resolveSettingsTab, SETTINGS_TABS } =
+const { SETTINGS_CATEGORIES, deriveSettingsStatus, formatOverviewBody, resolveSettingsCategory } =
   (await import(/* @vite-ignore */ settingsScreenPath)) as SettingsScreenExports;
+const { createSettings, hasNativeSettingsTabs, revealTab, tabSelector } = (await import(/* @vite-ignore */ settingsScreensPath)) as {
+  hasNativeSettingsTabs(client: object): boolean;
+  tabSelector(screenId: string): string;
+  revealTab(doc: { querySelector(q: string): { scrollIntoView?: (o: { block: string; inline: string }) => void } | null } | undefined, screenId: string): boolean;
+  createSettings(
+    client: { addSettingsScreen: (c: { id: string; title: string; icon: unknown; Component: unknown }) => () => void; openSettings: (id: string) => void; subscribe?: () => void; addSidebarView?: () => void },
+    Screen: unknown,
+  ): { native: boolean; open(category?: unknown): void; remove(): Promise<void> };
+};
 const { SESSION_WEAVER_ICON } = (await import(/* @vite-ignore */ brandPath)) as { SESSION_WEAVER_ICON: { svg: string } };
 const { RELEASE_NOTES_MAX_HEIGHT } = (await import(/* @vite-ignore */ releaseNotesPath)) as { RELEASE_NOTES_MAX_HEIGHT: { desktop: number; compact: number } };
-const { deriveQuickStartState, guideMessages, shouldShowSidebarRow } = (await import(/* @vite-ignore */ guidePath)) as {
+const { guideMessages, shouldShowSidebarRow } = (await import(/* @vite-ignore */ guidePath)) as {
   shouldShowSidebarRow(input: {
     mode?: 'local' | 'remote';
     remoteServerId?: string | null;
     showSidebarInRemote?: boolean;
     appHosts?: ReadonlyArray<{ serverId: string }>;
   }): boolean;
-  deriveQuickStartState(input: {
-    isRemoteMode: boolean;
-    remoteConnected: boolean;
-    selectedHostsCount?: number;
-    hasReadyProvider?: boolean;
-    otherHosts: ReadonlyArray<{ serverId: string; label: string }>;
-  }): { hostsDone: boolean; modelsDone: boolean; doneCount: number; totalCore: number; isComplete: boolean; showCompanionBanner: boolean };
   guideMessages: { resources: { en: Record<string, string>; 'zh-CN': Record<string, string>; zh: Record<string, string> } };
 };
 
 const PLUGIN_DIR = resolve(import.meta.dirname, '..');
 const readPluginFile = (relativePath: string) => readFileSync(resolve(PLUGIN_DIR, relativePath), 'utf8');
 
-describe('settings screen metadata & helpers', () => {
-  it('exposes the five Host Mode tabs and two Client Mode tabs in order and resolves tab params cleanly', () => {
-    expect(SETTINGS_TABS.map(tab => tab.name)).toEqual(['Sources', 'Projects', 'Models', 'System', 'Version']);
-    expect(CLIENT_SETTINGS_TABS.map(tab => tab.name)).toEqual(['Connection', 'Version']);
-    expect(resolveSettingsTab()).toBe('Sources');
-    expect(resolveSettingsTab('Version')).toBe('Version');
-    expect(resolveSettingsTab('projects')).toBe('Projects');
-    expect(resolveSettingsTab('MODELS')).toBe('Models');
-    expect(resolveSettingsTab('unknown-tab')).toBe('Sources');
+describe('settings screen metadata, native tabs & helpers', () => {
+  it('registers five Paseo-native settings tabs with collection mapped to General and resolves params cleanly', async () => {
+    expect(SETTINGS_CATEGORIES.map(cat => cat.id)).toEqual(['general', 'sources', 'projects', 'models', 'system']);
+    expect(SETTINGS_CATEGORIES.map(cat => cat.screenId)).toEqual(['collection', 'sources', 'projects', 'models', 'system']);
+    expect(resolveSettingsCategory()).toBe('general');
+    expect(resolveSettingsCategory('collection')).toBe('general');
+    expect(resolveSettingsCategory('Version')).toBe('general');
+    expect(resolveSettingsCategory('projects')).toBe('projects');
+    expect(resolveSettingsCategory('MODELS')).toBe('models');
+    expect(resolveSettingsCategory('unknown-tab')).toBe('general');
+
+    const added: string[] = [];
+    const opened: string[] = [];
+    const removed: string[] = [];
+    const nativeClient = {
+      subscribe: () => {},
+      addSidebarView: () => {},
+      addSettingsScreen: (c: { id: string }) => {
+        added.push(c.id);
+        return () => { removed.push(c.id); };
+      },
+      openSettings: (id: string) => { opened.push(id); },
+    };
+    expect(hasNativeSettingsTabs(nativeClient)).toBe(true);
+    const native = createSettings(nativeClient, () => null);
+    expect(native.native).toBe(true);
+    expect(added).toEqual(['collection', 'sources', 'projects', 'models', 'system']);
+    native.open('models');
+    native.open('collection');
+    expect(opened).toEqual(['models', 'collection']);
+    await native.remove();
+    expect(removed).toEqual(['system', 'models', 'projects', 'sources', 'collection']);
+
+    const legacyAdded: string[] = [];
+    const legacyOpened: string[] = [];
+    const legacyClient = {
+      addSettingsScreen: (c: { id: string }) => { legacyAdded.push(c.id); return () => {}; },
+      openSettings: (id: string) => { legacyOpened.push(id); },
+    };
+    expect(hasNativeSettingsTabs(legacyClient)).toBe(false);
+    const legacy = createSettings(legacyClient, () => null);
+    expect(legacy.native).toBe(false);
+    expect(legacyAdded).toEqual(['collection']);
+    legacy.open('models');
+    expect(legacyOpened).toEqual(['collection']);
+
+    const scrollIntoView = vi.fn();
+    expect(tabSelector('models')).toBe('[data-testid="plugin-settings-tabs"] [data-testid="plugin-settings-tab-models"]');
+    expect(revealTab({ querySelector: () => ({ scrollIntoView }) }, 'models')).toBe(true);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'center' });
+    expect(revealTab(undefined, 'models')).toBe(false);
   });
 
-  it('showcases all four core Task Manager capabilities and links each to a valid settings tab', () => {
-    const validTabs = new Set(SETTINGS_TABS.map(tab => tab.name));
-    expect(CORE_FEATURES.map(feature => feature.id)).toEqual(['home', 'projects', 'session-map', 'review-steward']);
-    for (const feature of CORE_FEATURES) {
-      expect(validTabs.has(feature.tab)).toBe(true);
-      expect(feature.title.length).toBeGreaterThan(0);
-      expect(feature.summary.length).toBeGreaterThan(20);
-      expect(feature.where.length).toBeGreaterThan(0);
-    }
-    expect(SECTION_MIN_HEIGHTS.showcaseWide).toBeGreaterThanOrEqual(300);
-    expect(SECTION_MIN_HEIGHTS.tabPanelDesktop).toBeGreaterThanOrEqual(400);
+  it('keeps brand icon, release notes scroll bounds, and overview markdown formatting intact', () => {
     expect(RELEASE_NOTES_MAX_HEIGHT.desktop).toBeGreaterThan(200);
-    expect(RELEASE_NOTES_MAX_HEIGHT.desktop).toBeLessThan(SECTION_MIN_HEIGHTS.tabPanelDesktop);
     expect(RELEASE_NOTES_MAX_HEIGHT.compact).toBeGreaterThan(180);
     expect(findSvgIconProblem(SESSION_WEAVER_ICON.svg)).toBeNull();
     expect(existsSync(resolve(PLUGIN_DIR, 'assets/icon-64.png'))).toBe(true);
-  });
 
-  it('formats overview markdown by removing top heading, images, and expanding README links', () => {
     const formatted = formatOverviewBody('# task-manager\n\nHello.\n![img](assets/foo.png)\nSee [guide](README.md).\n');
     expect(formatted).not.toContain('# task-manager');
     expect(formatted).not.toContain('assets/foo.png');
     expect(formatted).toContain('https://github.com/yiju-zhao/paseo-session-weaver/blob/main/plugin/README.md');
   });
 
-  it('derives live status pills and tab alerts accurately from host, center, and map states', () => {
+  it('derives live status pills and category alerts accurately from host, center, and map states', () => {
     expect(deriveSettingsStatus({ center: { running: false, reason: 'db missing' }, selectedHostsCount: 2 }))
-      .toEqual({ pill: { label: 'Center offline', tone: 'warning' }, tabAlerts: { System: 'warning' } });
+      .toEqual({ pill: { label: 'Center offline', tone: 'warning' }, categoryAlerts: { system: 'warning' } });
 
     expect(deriveSettingsStatus({ center: { running: true, reason: '' }, selectedHostsCount: 0 }))
-      .toEqual({ pill: { label: 'Select a host', tone: 'warning' }, tabAlerts: { Sources: 'warning' } });
+      .toEqual({ pill: { label: 'Select a host', tone: 'warning' }, categoryAlerts: { sources: 'warning' } });
 
     expect(deriveSettingsStatus({
       center: { running: true, reason: '' },
       selectedHostsCount: 2,
       machines: [{ state: 'ok' }, { state: 'ok' }],
       stoppedMaps: 0,
-    })).toEqual({ pill: { label: 'Online · 2 hosts', tone: 'success' }, tabAlerts: {} });
+    })).toEqual({ pill: { label: 'Online · 2 hosts', tone: 'success' }, categoryAlerts: {} });
 
     expect(deriveSettingsStatus({
       center: { running: true, reason: '' },
       selectedHostsCount: 2,
       machines: [{ state: 'ok' }, { state: 'offline' }],
       stoppedMaps: 3,
-    })).toEqual({ pill: { label: '1/2 hosts online', tone: 'warning' }, tabAlerts: { Sources: 'warning', Projects: 'warning' } });
+    })).toEqual({ pill: { label: '1/2 hosts online', tone: 'warning' }, categoryAlerts: { sources: 'warning', projects: 'warning' } });
 
     expect(deriveSettingsStatus({ center: { running: true, reason: '' }, selectedHostsCount: 1 }))
-      .toEqual({ pill: { label: 'Center online', tone: 'success' }, tabAlerts: {} });
+      .toEqual({ pill: { label: 'Center online', tone: 'success' }, categoryAlerts: {} });
 
     expect(deriveSettingsStatus({
       center: { running: true, reason: '', mode: 'remote', remoteUrl: 'http://mac-mini:7718', remoteConnected: true },
       selectedHostsCount: 0,
       stoppedMaps: 0,
-    })).toEqual({ pill: { label: 'Client mode · online', tone: 'success' }, tabAlerts: {} });
+    })).toEqual({ pill: { label: 'Client mode · online', tone: 'success' }, categoryAlerts: {} });
 
     expect(deriveSettingsStatus({
       center: { running: false, reason: 'ECONNREFUSED', mode: 'remote', remoteUrl: 'http://mac-mini:7718', remoteConnected: false },
       selectedHostsCount: 0,
       stoppedMaps: 2,
-    })).toEqual({ pill: { label: 'Client mode · offline', tone: 'warning' }, tabAlerts: { System: 'warning', Projects: 'warning' } });
+    })).toEqual({ pill: { label: 'Client mode · offline', tone: 'warning' }, categoryAlerts: { general: 'warning', system: 'warning', projects: 'warning' } });
   });
 
-  it('auto-hides duplicate sidebar rows on remote companion hosts and drives Quick Start state', () => {
+  it('auto-hides duplicate sidebar rows on remote companion hosts and keeps EN/zh-CN guide translations in sync', () => {
     expect(shouldShowSidebarRow({ mode: 'local', appHosts: [{ serverId: 'srv_primary' }] })).toBe(true);
     expect(shouldShowSidebarRow({
       mode: 'remote',
@@ -159,31 +208,9 @@ describe('settings screen metadata & helpers', () => {
       appHosts: [{ serverId: 'srv_mbp' }],
     })).toBe(true);
 
-    expect(deriveQuickStartState({
-      isRemoteMode: false,
-      remoteConnected: false,
-      selectedHostsCount: 0,
-      hasReadyProvider: false,
-      otherHosts: [{ serverId: 'srv_primary', label: 'Mac mini' }],
-    })).toEqual({ hostsDone: false, modelsDone: false, doneCount: 0, totalCore: 2, isComplete: false, showCompanionBanner: true });
-
-    expect(deriveQuickStartState({
-      isRemoteMode: false,
-      remoteConnected: false,
-      selectedHostsCount: 2,
-      hasReadyProvider: true,
-      otherHosts: [{ serverId: 'srv_gx10', label: 'gx10' }],
-    })).toEqual({ hostsDone: true, modelsDone: true, doneCount: 2, totalCore: 2, isComplete: true, showCompanionBanner: false });
-
-    expect(deriveQuickStartState({
-      isRemoteMode: true,
-      remoteConnected: true,
-      selectedHostsCount: 0,
-      hasReadyProvider: false,
-      otherHosts: [{ serverId: 'srv_primary', label: 'Mac mini' }],
-    })).toEqual({ hostsDone: true, modelsDone: true, doneCount: 1, totalCore: 1, isComplete: true, showCompanionBanner: false });
-
     expect(Object.keys(guideMessages.resources['zh-CN']).sort()).toEqual(Object.keys(guideMessages.resources.en).sort());
+    expect(guideMessages.resources.en.modelsPaseoDesc).toContain('Codex');
+    expect(guideMessages.resources['zh-CN'].modelsPaseoDesc).toContain('Codex');
   });
 });
 
@@ -207,11 +234,12 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       'Remote center',
       'explicit confirmation',
       'administrator authentication',
+      '**General**',
       '**Sources**',
       '**Projects**',
       '**Models**',
       '**System**',
-      '**Version**',
+      'Tailscale',
     ]) {
       expect(overview).toContain(phrase);
     }
@@ -237,11 +265,12 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       'Weekly Review',
       'Ask Steward',
       'Remote center',
+      '**General**',
       '**Sources**',
       '**Projects**',
       '**Models**',
       '**System**',
-      '**Version**',
+      'Tailscale',
       '确认',
     ]) {
       expect(overviewZh).toContain(phrase);
@@ -283,12 +312,18 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
     expect(manifest.description).toMatch(/session maps/i);
   });
 
-  it('keeps all edited settings files React Native compatible and free of stale previews or private names', () => {
+  it('keeps all edited settings and onboarding files React Native compatible and free of stale previews or private names', () => {
     const files = [
       'client/brand.ts',
       'client/guide.tsx',
+      'client/onboarding.tsx',
+      'client/setup-dialog.tsx',
+      'client/setup-gate.tsx',
+      'client/setup-ui.ts',
       'client/release-notes.tsx',
       'client/settings-screen.tsx',
+      'client/settings-screens.ts',
+      'client/settings-shell.tsx',
       'client/settings-look.tsx',
       'client/settings-controls.tsx',
       'client/source-settings.tsx',

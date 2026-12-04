@@ -1,60 +1,169 @@
 import type { PluginTheme } from '@getpaseo/plugin';
 import { defineTranslations, useTranslation, type PluginHostSummary } from '@getpaseo/plugin/client';
 import { Icon } from '@getpaseo/plugin/client/ui';
-import { useState, type ReactElement } from 'react';
+import type { ReactElement } from 'react';
 import { Pressable, Text, View } from 'react-native';
-
-import { SettingsBadge, useSettingsLook } from './settings-look.tsx';
 
 type Colors = PluginTheme['colors'];
 export type CenterUiMode = 'host' | 'client';
 
 const ZH_MESSAGES = {
+  // Setup dialog & cover
+  setupTitle: '配置 Session Weaver',
+  welcomeHeading: '欢迎使用 Session Weaver',
+  welcomeLead: '将多台 Paseo 主机的 Agent 会话自动编织为项目看板、工作区简报与实时 Session Map。',
+  welcomeMeta: '约 2 分钟完成。采集全程被动运行，不会主动向你的 Agent 发送提示词。',
+  welcomeStart: '开始配置',
+  featHomeTitle: 'Home 与 Areas',
+  featHomeLine: '按 Focus (P0/P1) 与 Later 整理跨主机项目，支持按领域与主机筛选。',
+  featProjectsTitle: '模块化项目页',
+  featProjectsLine: '6 套项目模板（Build / Research / Decision 等），带来源引用、字段锁定与撤销。',
+  featMapTitle: '实时 Session Map',
+  featMapLine: '每个 Agent 输入框上方添加 Map 按钮，在对话旁打开自动跟随的章节地图。',
+  featStewardTitle: '复盘与 Ask Steward',
+  featStewardLine: '每周复盘审计 AI 更新，支持带证据引用的跨项目问答与人工确认执行。',
+
+  // Wizard chrome
+  stepCounter: '第 {{current}} / {{total}} 步',
+  skipSetup: '跳过配置',
+  back: '上一步',
+  continue: '继续',
+  continueAnyway: '先继续',
+  finish: '完成配置',
+  doneHeading: '配置完成',
+  doneLeadHost: 'Session Weaver 正在后台被动同步你的会话，并持续生成 Session Map 与项目进展。',
+  doneLeadClient: '这台主机已以 Client Mode 接入主中心，本机会话将自动同步且不重复消耗 Token。',
+  doneHint: '随时可在 Session Weaver 设置中调整任意选项，或在 General 中重新打开配置向导。',
+  goToHome: '进入 Home',
+  doneClose: '完成',
+
+  // Step titles & leads
+  stepModeTitle: '选择这台机器的运行模式',
+  stepModeLead: '1 台常开主机开 Host Mode 即可管理全部主机；仅在需要本机聊天框原生 Map 按钮的其他常用机上开启 Client Mode。',
+  stepSourcesTitle: '选择要采集的主机',
+  stepSourcesLead: '勾选要同步会话的 Paseo 主机，修改会立即保存。之后随时可在 Sources 中增删或配对新主机。',
+  stepPairTitle: '连接到 Host Mode 主中心',
+  stepPairLead: '在你的 Host Mode 主机打开 Settings → System 点击「Copy pairing code」，粘贴到下方即可完成配对。',
+  stepModelsTitle: '启用并验证分析模型',
+  stepModelsLead: '推荐开启 Paseo（直接继承你在 Paseo 中配置好的 Claude、Codex、OpenCode、Antigravity 等模型，无需额外 API Key）。',
+  stepTourTitle: '日常使用入口',
+  stepTourLead: '记住这几个入口就够了，其余高级选项都在 Settings 中。',
+
+  // Mode cards
   modeHeading: '运行模式',
-  modeHint: '1 台常开主机开 Host Mode 就能管理并查看所有主机的看板与 Map；只有需要本机聊天框「Map」按钮的常用机才需装 Client Mode。',
+  modeHint: '1 台常开主机开 Host Mode 就能查看全部主机；需要本机聊天框 Map 按钮的辅助机选 Client Mode。',
   hostModeTitle: 'Host Mode（主中心）',
-  hostModeDesc: '运行唯一 SQLite 数据库、采集与模型分析，提供统一看板；仅装这 1 台即可在项目页直接点开所有已配对主机的 Session Map，也可生成配对码。',
+  hostModeDesc: '运行唯一 SQLite 数据库、采集器与模型分析，提供统一看板；也可生成 sw-pair:// 配对码供其他主机接入。',
   clientModeTitle: 'Client Mode（可选伴侣）',
-  clientModeDesc: '完全可选——仅当你想在这台机器的聊天框上方直接看到原生「Map」按钮时开启（Paseo 按主机隔离聊天框 UI）。不建本地库、自动隐藏重复侧栏并自动推送本机会话。',
+  clientModeDesc: '不建本地库、不重复消耗 Token，自动隐藏重复侧栏、自动推送本机会话，并在本机聊天框上方提供原生 Map 按钮。',
   modeActiveBadge: '当前运行',
   modePreviewBadge: '切换预览',
-  quickStartTitle: '快速上手与配置向导',
-  setupReady: '配置已就绪',
-  setupProgress: '已完成 {{done}} / {{total}} 项核心配置',
-  showGuide: '展开引导',
-  hideGuide: '收起引导',
-  companionBannerTitle: '已在其他主机（如 {{host}}）跑了 Host Mode 主中心？',
-  companionBannerBody: '不用在这台机器重复建库或消耗双份 Token。切到 Client Mode 粘贴一条 sw-pair:// 配对码，即可隐藏重复侧栏、自动同步本机会话并获得原生 Map 按钮。',
-  companionBannerCta: '切换到 Client Mode',
-  step1Title: '1. 选择要采集的主机',
-  step1Body: '在 Sources 中勾选当前或已配对的 Paseo 主机，后台自动同步会话（默认不打扰 Agent）。',
-  step1Done: '已选 {{count}} 台采集主机。',
-  step1Cta: '去 Sources 配置',
-  step2Title: '2. 启用并测试一个模型',
-  step2Body: '在 Models 中开启 Paseo（免 Key 用本机 Claude）、Anthropic（本地登录 / Setup Token / API Key）或 OpenAI / Gemini / OpenRouter / 自定义端点，点 Test 验证连通。',
-  step2Done: '已有可用分析模型。',
-  step2Cta: '去 Models 配置',
-  step3Title: '3. 在任意对话点 Map 按钮',
-  step3Body: '打开任意 Agent 对话，点击输入框上方的「Map」胶囊，即可在右侧 Explorer 展开自动跟随的实时 Session Map，点击条目直达对应对话回合。',
-  step3Tag: '输入框上方',
-  step4Title: '4. 邀请其他主机加入（可选）',
-  step4Body: '在 System 中开启「Accept client hosts」并点「Copy pairing code」，去其他主机切到 Client Mode 粘贴即可。',
-  step4Cta: '去 System 获取配对码',
-  clientStep1Title: '1. 粘贴 Host Mode 主机生成的配对码',
-  clientStep1Body: '在主中心的 Settings → System 点「Copy pairing code」，粘到下方 Connection 输入框并点 Connect。',
-  clientStep1Done: '已接入主中心 {{url}}，重复侧栏已自动隐藏。',
-  clientStep2Title: '2. 在本机任意对话点 Map 按钮',
-  clientStep2Body: '连上后本机会话会自动推送到主中心，打开任意 Agent 对话点击输入框上方「Map」即可查看实时 Session Map。',
-  homeEmptyTitle: '欢迎使用 Session Weaver',
-  homeEmptySubtitle: '3 步把多台主机的 Agent 会话编织成项目看板与实时 Session Map',
-  homeEmptyStep1: '① 主机模式：打开 Settings → Sources，勾选要采集的主机；',
-  homeEmptyStep2: '② 打开 Settings → Models，启用一个模型并点击 Test 验证；',
-  homeEmptyStep3: '③ 回到任意 Agent 对话，点输入框上方「Map」按钮即可实时查看章节地图与项目进展。',
-  homeEmptyCompanion: '如果你已在 {{host}} 上跑了 Host Mode 主中心，直接进 Settings 切到「Client Mode」粘贴 sw-pair:// 配对码即可，无需重复配置 Sources 和 Models。',
-  homeEmptyCta: '打开 Settings 开始配置',
+  modeRecommended: '主用机器推荐',
+  companionBannerTitle: '已在 {{host}} 上跑了 Host Mode 主中心？',
+  companionBannerBody: '切到 Client Mode 粘贴一条 sw-pair:// 配对码即可，避免重复建库和双份 Token 开销。',
+  companionBannerCta: '选择 Client Mode',
+
+  // Sources step
+  sourcesLoading: '正在读取 Paseo 主机列表…',
+  sourcesUnavailable: '暂时无法读取主机列表，请稍后重试。',
+  sourcesSelectAll: '全选所有已识别主机',
+  sourcesSelectedCount: '已选 {{count}} 台主机',
+  sourcesNoneSelected: '尚未选择主机（可先跳过，之后在 Sources 中选择）',
+  sourcesImportClosed: '导入已关闭和已归档的历史对话',
+  sourcesImportClosedHint: '默认只同步元数据；开启后可加载历史消息，不发送提示词也不产生模型费用。',
+  sourcesMoreHint: '需要配对新的远程 Paseo 守护进程？稍后可在 Settings → Sources 中手动添加。',
+
+  // Pair step
+  pairCodeLabel: '配对码（sw-pair://）',
+  pairCodePlaceholder: '粘贴 Host Mode 主机生成的 sw-pair:// 配对码',
+  pairManualToggle: '改为手动填写 URL 和 Token',
+  pairCodeToggle: '使用一键配对码',
+  pairUrlLabel: '主中心 URL',
+  pairTokenLabel: 'Bearer Token',
+  pairTest: '测试连通',
+  pairConnect: '连接并启用 Client Mode',
+  pairConnected: '已连接到主中心 {{target}}',
+  pairConnectedHint: '重复侧栏已自动隐藏，本机会话将自动同步到主中心。',
+  pairNeedHostHint: '还没有配对码？在主中心机器打开 Settings → System 开启「Accept client hosts」并复制配对码。',
+
+  // Models step
+  modelsLoading: '正在读取模型与服务商状态…',
+  modelsUnavailable: '主中心尚未就绪，稍后可在 Settings → Models 中配置。',
+  modelsReadySummary: '已就绪：{{providers}}',
+  modelsNoneReady: '尚未启用可用服务商。建议先打开 Paseo，或填写任意 API Key。',
+  modelsPaseoDesc: '直接继承本机 Paseo 已就绪的全部服务商（Claude、Codex、OpenCode、Antigravity 等），免填 Key。',
+  modelsAnthropicDesc: '使用本机 Claude Code 登录、Setup Token 或 Anthropic API Key。',
+  modelsOpenaiDesc: '使用 OpenAI API Key 调用 GPT 模型。',
+  modelsGeminiDesc: '使用 Google AI Studio API Key 调用 Gemini 模型。',
+  modelsOpenrouterDesc: '一个 OpenRouter Key 访问多家模型。',
+  modelsCustomDesc: '任意 OpenAI 兼容端点。',
+  modelsTest: '测试',
+  modelsTesting: '测试中…',
+  modelsFineTunePrefix: '各分析角色与 Steward 的独立模型分配可在 ',
+  modelsFineTuneLink: 'Settings → Models',
+  modelsFineTuneSuffix: ' 中细调。',
+
+  // Tour items
+  tourHomeTitle: 'Home 与 Areas',
+  tourHomeLine: '左侧栏点击 Session Weaver：Focus 优先区、需要你关注的项目与多主机下拉筛选都在这里。',
+  tourMapTitle: '实时 Session Map',
+  tourMapLine: '打开任意 Agent 对话，点击输入框上方的「Map」胶囊，即可在右侧 Explorer 查看自动跟随的章节地图与直达锚点。',
+  tourBriefTitle: '工作区 Project Brief',
+  tourBriefLine: '在代码工作区右侧打开「Project Brief」标签，随时查看当前仓库关联的进行中项目、下一步与关键决策。',
+  tourReviewTitle: 'Weekly Review 与 Ask Steward',
+  tourReviewLine: 'Home 顶部栏或 ⌘K 打开：每周复盘审计 AI 更新，或用 Ask Steward 带证据引用跨项目提问。',
+  tourPairingTitle: '多机 Client Mode（可选）',
+  tourPairingLine: '想在笔记本或其他常用机也拥有原生 Map 按钮？去 Settings → System 复制一条 sw-pair:// 配对码即可。',
+
+  // Done facts
+  doneFactHostMode: '运行模式：Host Mode（主中心）',
+  doneFactClientMode: '运行模式：Client Mode → {{url}}',
+  doneFactHosts: '正在采集 {{count}} 台主机',
+  doneFactNoHosts: '尚未选择采集主机 — 随时在 Settings → Sources 中勾选',
+  doneFactModels: '分析模型已就绪：{{providers}}',
+  doneFactNoModels: '尚未启用分析模型 — 随时在 Settings → Models 中开启',
+  doneFactMap: '在任意 Agent 对话输入框上方点击「Map」即可查看实时地图',
+
+  // Home offer / resume / empty bars
+  offerLine: 'Session Weaver 现已提供 2 分钟交互式配置向导，一站式完成模式、主机与模型检查。',
+  offerTitleCompact: '2 分钟配置向导',
+  offerMetaCompact: '检查模式、主机采集与分析模型',
+  offerOpen: '打开向导',
+  finishSetup: '继续配置',
+  finishSetupNotStarted: '配置尚未开始',
+  finishSetupNext: '下一步：{{title}}',
+  homeEmptyTitle: '尚未选择采集主机',
+  homeEmptyBody: '运行 2 分钟配置向导完成主机与模型设置，或直接前往 Settings 配置。',
+  homeEmptySetupCta: '打开配置向导',
+  homeEmptySettingsCta: '前往 Settings',
+
+  // Settings General → Setup card
+  settingsSetupSection: '初始化向导',
+  settingsSetupStartTitle: '配置 Session Weaver',
+  settingsSetupContinueTitle: '继续配置',
+  settingsSetupAgainTitle: '重新运行配置向导',
+  settingsSetupInProgressHint: '进行中（第 {{current}} / {{total}} 步）。检查运行模式、采集主机与分析模型，约 2 分钟。',
+  settingsSetupDoneHint: '已完成初始化。随时可重新检查运行模式、采集主机或分析模型。',
+  settingsSetupSkippedHint: '上次已跳过。交互式检查运行模式、采集主机与分析模型，约 2 分钟。',
+  settingsSetupIdleHint: '交互式引导选择 Host / Client 模式、采集主机与分析模型，约 2 分钟。',
+  settingsSetupActionOpen: '打开向导',
+  settingsSetupActionContinue: '继续',
+  settingsSetupBadgeReady: '已完成',
+  settingsSetupBadgeProgress: '进行中',
+  settingsSetupBadgePending: '待配置',
+
+  // Settings Client Mode notices in Host tabs
+  clientManagedSourcesTitle: '由 Host Mode 主中心统一管理采集主机',
+  clientManagedSourcesHint: '当前主机以 Client Mode 连接至 {{url}}，会自动推送本机会话；如需调整全机队采集主机，请在主中心设置。',
+  clientManagedModelsTitle: '分析模型在 Host Mode 主中心运行',
+  clientManagedModelsHint: '当前主机以 Client Mode 连接至 {{url}}，不启动本地模型任务，零重复 Token 消耗。',
+  clientManagedGoGeneral: '查看连接设置',
+
+  // Home quick guide drawer
   guideBtn: '使用指南',
   guideHeading: '日常使用速查',
   guideClose: '收起',
+  guideRunSetup: '运行配置向导',
   cardMapTitle: '实时 Session Map',
   cardMapWhere: 'Agent 输入框上方「Map」',
   cardMapBody: '自动跟随当前聊天标签页，顶部展示 Overview，下方按章节和回合提炼进度，点击任意要点直接跳转对话位置。',
@@ -62,86 +171,201 @@ const ZH_MESSAGES = {
   cardBriefWhere: '工作区右侧「Project Brief」标签',
   cardBriefBody: '在代码工作区旁直接查看关联到当前目录的所有进行中项目、下一步行动和关键决策。',
   cardReviewTitle: 'Weekly Review 每周复盘',
-  cardReviewWhere: 'Home 顶部「Weekly review」',
+  cardReviewWhere: 'Home 顶部「Review」',
   cardReviewBody: '逐一审计 AI 对 Focus 项目做的变更，支持一键撤销、锁定字段和快速调整 P0–P3 优先级。',
   cardStewardTitle: 'Ask Steward 与多机模式',
   cardStewardWhere: '「Ask Steward」/ Host & Client Mode',
-  cardStewardBody: '带可点击证据引用的跨项目问答（发消息或新建 Agent 前强制二次确认）；1 台 Host Mode + 多台 Client Mode，左侧只保留一个统一入口。',
+  cardStewardBody: '带可点击证据引用的跨项目问答（操作 Agent 前强制二次确认）；1 台 Host Mode + 可选 Client Mode，左侧只保留一个统一入口。',
   openSettingsLink: '前往 Settings →',
 } as const;
 
+const EN_MESSAGES: Record<keyof typeof ZH_MESSAGES, string> = {
+  // Setup dialog & cover
+  setupTitle: 'Set up Session Weaver',
+  welcomeHeading: 'Welcome to Session Weaver',
+  welcomeLead: 'Weave multi-host Paseo agent sessions into modular project boards, workspace briefs, and live Session Maps.',
+  welcomeMeta: 'About two minutes. Collection is passive and never prompts your agents.',
+  welcomeStart: 'Set up Session Weaver',
+  featHomeTitle: 'Home & Areas',
+  featHomeLine: 'Organize Focus (P0/P1) and Later projects across all hosts with area and host filters.',
+  featProjectsTitle: 'Project Pages',
+  featProjectsLine: 'Six template boards (Build, Research, Decision, and more) with citations, locks, and undo.',
+  featMapTitle: 'Live Session Map',
+  featMapLine: 'A Map button above every composer opens an auto-following roadmap with turn jump anchors.',
+  featStewardTitle: 'Review & Ask Steward',
+  featStewardLine: 'Audit AI updates weekly and ask cross-project questions with clickable citations.',
+
+  // Wizard chrome
+  stepCounter: '{{current}} of {{total}}',
+  skipSetup: 'Skip setup',
+  back: 'Back',
+  continue: 'Continue',
+  continueAnyway: 'Continue anyway',
+  finish: 'Finish',
+  doneHeading: 'You’re set up',
+  doneLeadHost: 'Session Weaver is collecting sessions passively in the background and building your Session Maps and project boards.',
+  doneLeadClient: 'This host is connected in Client Mode. Local sessions sync automatically with zero duplicate token spend.',
+  doneHint: 'Change any of this in Session Weaver settings. Setup is always available under General.',
+  goToHome: 'Go to Home',
+  doneClose: 'Done',
+
+  // Step titles & leads
+  stepModeTitle: 'Choose how this machine runs',
+  stepModeLead: 'One always-on Host Mode machine covers every host in the dashboard; use Client Mode on extra machines where you want native Map pills above composers.',
+  stepSourcesTitle: 'Choose hosts to collect',
+  stepSourcesLead: 'Pick which Paseo hosts to sync. Selections save right away and can be changed anytime in Sources.',
+  stepPairTitle: 'Connect to your Host Mode center',
+  stepPairLead: 'Open Settings → System on your Host Mode machine, click Copy pairing code, and paste it below.',
+  stepModelsTitle: 'Enable and test a model provider',
+  stepModelsLead: 'Paseo is recommended — it inherits every ready provider configured in Paseo (Claude, Codex, OpenCode, Antigravity, etc.) with no extra API key.',
+  stepTourTitle: 'Where to find things',
+  stepTourLead: 'A few places worth knowing. Everything else is in Settings.',
+
+  // Mode cards
+  modeHeading: 'Operating mode',
+  modeHint: 'One Host Mode machine covers all hosts; install Client Mode only where you want native Map pills above composers.',
+  hostModeTitle: 'Host Mode (Primary)',
+  hostModeDesc: 'Runs the single SQLite database, session collectors, analysis models, and unified dashboard. Can also generate sw-pair:// codes for companions.',
+  clientModeTitle: 'Client Mode (Optional Companion)',
+  clientModeDesc: 'No local database or duplicate token spend. Auto-hides the duplicate sidebar, auto-pushes local sessions, and adds native Map pills here.',
+  modeActiveBadge: 'Active',
+  modePreviewBadge: 'Switch',
+  modeRecommended: 'Recommended for main host',
+  companionBannerTitle: 'Already running Host Mode on {{host}}?',
+  companionBannerBody: 'Choose Client Mode and paste one sw-pair:// pairing code instead of running a second database or spending duplicate tokens.',
+  companionBannerCta: 'Choose Client Mode',
+
+  // Sources step
+  sourcesLoading: 'Loading Paseo hosts…',
+  sourcesUnavailable: 'Host directory unavailable right now. Retrying automatically.',
+  sourcesSelectAll: 'Select all available hosts',
+  sourcesSelectedCount: '{{count}} host(s) selected',
+  sourcesNoneSelected: 'No hosts selected yet (you can continue and pick hosts later in Sources)',
+  sourcesImportClosed: 'Import past conversations',
+  sourcesImportClosedHint: 'Metadata is collected by default. Enable to load closed/archived history without prompting agents or incurring model charges.',
+  sourcesMoreHint: 'Need to register another Paseo daemon? You can pair hosts manually anytime in Settings → Sources.',
+
+  // Pair step
+  pairCodeLabel: 'Pairing code (sw-pair://)',
+  pairCodePlaceholder: 'Paste the sw-pair:// code from your Host Mode machine',
+  pairManualToggle: 'Enter URL and token manually instead',
+  pairCodeToggle: 'Use one-click pairing code',
+  pairUrlLabel: 'Host center URL',
+  pairTokenLabel: 'Bearer token',
+  pairTest: 'Test',
+  pairConnect: 'Connect Client Mode',
+  pairConnected: 'Connected to {{target}}',
+  pairConnectedHint: 'Duplicate sidebar auto-hidden; this host’s sessions sync automatically.',
+  pairNeedHostHint: 'Need a code? On your Host Mode machine, open Settings → System, enable Accept client hosts, and click Copy pairing code.',
+
+  // Models step
+  modelsLoading: 'Loading providers and models…',
+  modelsUnavailable: 'Local center is not ready yet. You can configure providers later in Settings → Models.',
+  modelsReadySummary: 'Ready: {{providers}}',
+  modelsNoneReady: 'No provider is ready yet. Turn on Paseo (no key needed) or add an API key below.',
+  modelsPaseoDesc: 'Inherits every ready provider configured in Paseo (Claude, Codex, OpenCode, Antigravity, etc.). No key needed.',
+  modelsAnthropicDesc: 'Claude models via local Claude Code login, Setup token, or Anthropic API key.',
+  modelsOpenaiDesc: 'GPT models with an OpenAI API key.',
+  modelsGeminiDesc: 'Gemini models with a Google AI Studio API key.',
+  modelsOpenrouterDesc: 'Models from multiple vendors with one OpenRouter key.',
+  modelsCustomDesc: 'Any OpenAI-compatible API endpoint.',
+  modelsTest: 'Test',
+  modelsTesting: 'Testing…',
+  modelsFineTunePrefix: 'Per-role and Steward model picks live in ',
+  modelsFineTuneLink: 'Settings → Models',
+  modelsFineTuneSuffix: '.',
+
+  // Tour items
+  tourHomeTitle: 'Home & Areas',
+  tourHomeLine: 'Open Session Weaver in the sidebar for Focus (P0/P1), attention alerts, and multi-host filtering.',
+  tourMapTitle: 'Live Session Map',
+  tourMapLine: 'Click the Map pill above any agent composer to open an auto-following chapter roadmap with turn jump anchors.',
+  tourBriefTitle: 'Workspace Project Brief',
+  tourBriefLine: 'Open the Project Brief workspace tab beside your code for linked projects, next steps, and key decisions.',
+  tourReviewTitle: 'Weekly Review & Ask Steward',
+  tourReviewLine: 'From Home’s top bar or ⌘K: audit AI edits weekly, or ask cross-project questions with clickable citations.',
+  tourPairingTitle: 'Multi-host Client Mode (optional)',
+  tourPairingLine: 'Want native Map pills on another machine? Open Settings → System to copy one sw-pair:// pairing code.',
+
+  // Done facts
+  doneFactHostMode: 'Mode: Host Mode (Primary)',
+  doneFactClientMode: 'Mode: Client Mode → {{url}}',
+  doneFactHosts: 'Collecting from {{count}} host(s)',
+  doneFactNoHosts: 'No hosts selected yet — pick hosts anytime in Settings → Sources',
+  doneFactModels: 'Analysis ready via {{providers}}',
+  doneFactNoModels: 'No analysis provider ready yet — enable one in Settings → Models',
+  doneFactMap: 'Click Map above any agent composer to open a live Session Map',
+
+  // Home offer / resume / empty bars
+  offerLine: 'Session Weaver has a two-minute setup guide to check your mode, collection hosts, and models.',
+  offerTitleCompact: 'Two-minute setup',
+  offerMetaCompact: 'Checks mode, hosts, and analysis models',
+  offerOpen: 'Open setup',
+  finishSetup: 'Finish setup',
+  finishSetupNotStarted: 'Setup hasn’t started yet.',
+  finishSetupNext: 'Next: {{title}}',
+  homeEmptyTitle: 'No collection hosts selected yet',
+  homeEmptyBody: 'Run the two-minute setup guide to pick hosts and analysis models, or configure them directly in Settings.',
+  homeEmptySetupCta: 'Open setup',
+  homeEmptySettingsCta: 'Open Settings',
+
+  // Settings General → Setup card
+  settingsSetupSection: 'Setup',
+  settingsSetupStartTitle: 'Set up Session Weaver',
+  settingsSetupContinueTitle: 'Continue setup',
+  settingsSetupAgainTitle: 'Set up Session Weaver again',
+  settingsSetupInProgressHint: 'In progress, step {{current}} of {{total}}. Checks operating mode, collection hosts, and analysis models. About two minutes.',
+  settingsSetupDoneHint: 'Recheck your operating mode, collection hosts, or analysis providers anytime.',
+  settingsSetupSkippedHint: 'Skipped. Checks operating mode, collection hosts, and analysis models. About two minutes.',
+  settingsSetupIdleHint: 'Guided setup for operating mode, collection hosts, and analysis models. About two minutes.',
+  settingsSetupActionOpen: 'Open setup',
+  settingsSetupActionContinue: 'Continue',
+  settingsSetupBadgeReady: 'Set up',
+  settingsSetupBadgeProgress: 'In progress',
+  settingsSetupBadgePending: 'Not started',
+
+  // Settings Client Mode notices in Host tabs
+  clientManagedSourcesTitle: 'Collection hosts are managed on your Host Mode center',
+  clientManagedSourcesHint: 'This host connects in Client Mode to {{url}} and automatically pushes its own sessions. Adjust fleet collection hosts on your primary machine.',
+  clientManagedModelsTitle: 'Analysis models run on your Host Mode center',
+  clientManagedModelsHint: 'This host connects in Client Mode to {{url}} with no local model runner or duplicate token spend.',
+  clientManagedGoGeneral: 'Connection settings',
+
+  // Home quick guide drawer
+  guideBtn: 'Guide',
+  guideHeading: 'How to use Session Weaver',
+  guideClose: 'Hide',
+  guideRunSetup: 'Run setup guide',
+  cardMapTitle: 'Live Session Map',
+  cardMapWhere: 'Map pill above any composer',
+  cardMapBody: 'Follows your active chat tab automatically — Overview on top, recency-faded chapters, LLM turn headers, and one-click jump anchors back into chat.',
+  cardBriefTitle: 'Workspace Project Brief',
+  cardBriefWhere: 'Project Brief tab in workspace',
+  cardBriefBody: 'Inspect open projects, next steps, and key decisions linked to the repository you are currently working in.',
+  cardReviewTitle: 'Weekly Review',
+  cardReviewWhere: 'Review button on Home',
+  cardReviewBody: 'Audit AI updates across Focus projects, undo unwanted edits, lock curated fields, and adjust P0–P3 priorities.',
+  cardStewardTitle: 'Ask Steward & Multi-Host',
+  cardStewardWhere: 'Ask Steward · Host & Client Mode',
+  cardStewardBody: 'Ask cross-project questions with clickable citations (every agent action requires your confirmation); run 1 Host Mode machine + optional Client Mode companions with one sidebar entry.',
+  openSettingsLink: 'Open Settings →',
+};
+
 export const guideMessages = defineTranslations({
   resources: {
-    en: {
-      modeHeading: 'Operating Mode',
-      modeHint: 'One Host Mode machine covers all hosts in the dashboard and Session Maps; install Client Mode only on machines where you want native Map pills above chat composers.',
-      hostModeTitle: 'Host Mode (Primary)',
-      hostModeDesc: 'Runs the single SQLite database, session collectors, analysis models, and unified dashboard. Sufficient on its own to view every paired host’s projects and Session Maps.',
-      clientModeTitle: 'Client Mode (Optional Companion)',
-      clientModeDesc: 'Optional — only needed on machines where you want the native Map pill directly above chat composers (Paseo scopes composer UI per host). No local DB; auto-hides the duplicate sidebar and auto-pushes local sessions.',
-      modeActiveBadge: 'Active',
-      modePreviewBadge: 'Switch',
-      quickStartTitle: 'Quick Start & Setup Guide',
-      setupReady: 'Setup ready',
-      setupProgress: '{{done}} of {{total}} core steps complete',
-      showGuide: 'Show guide',
-      hideGuide: 'Hide guide',
-      companionBannerTitle: 'Already running Host Mode on {{host}}?',
-      companionBannerBody: 'Skip creating a second database or spending duplicate tokens. Switch to Client Mode and paste one sw-pair:// code to hide duplicate sidebar items, auto-sync sessions, and get native Map buttons.',
-      companionBannerCta: 'Switch to Client Mode',
-      step1Title: '1. Choose hosts to collect',
-      step1Body: 'Open Sources and select your local or paired Paseo hosts. Collection runs passively in the background without prompting your agents.',
-      step1Done: '{{count}} host(s) selected for collection.',
-      step1Cta: 'Open Sources',
-      step2Title: '2. Enable & test a model provider',
-      step2Body: 'Open Models and enable Paseo (uses local Claude, no key), Anthropic (Claude Code login, Setup token, or API key), or OpenAI / Gemini / OpenRouter / Custom endpoint, then click Test.',
-      step2Done: 'Analysis provider ready.',
-      step2Cta: 'Open Models',
-      step3Title: '3. Click Map in any agent chat',
-      step3Body: 'Open any agent conversation and click the Map pill above the composer to open an auto-following Session Map in Explorer. Click any chapter or item to jump straight to that turn.',
-      step3Tag: 'Above composer',
-      step4Title: '4. Pair Client Mode hosts (optional)',
-      step4Body: 'In System, enable Accept client hosts and click Copy pairing code, then switch your other machines to Client Mode and paste it.',
-      step4Cta: 'Open System',
-      clientStep1Title: '1. Paste the sw-pair:// code from your Host Mode machine',
-      clientStep1Body: 'Open Settings → System on your Host Mode machine, click Copy pairing code, paste it in Connection below, and click Connect.',
-      clientStep1Done: 'Connected to Host Mode center {{url}} (duplicate sidebar auto-hidden).',
-      clientStep2Title: '2. Click Map in any agent chat on this host',
-      clientStep2Body: 'This host’s sessions sync automatically to your Host Mode center. Click the Map pill above any composer for a live clickable Session Map.',
-      homeEmptyTitle: 'Welcome to Session Weaver',
-      homeEmptySubtitle: 'Turn multi-host Paseo agent sessions into modular project boards and live Session Maps in 3 steps',
-      homeEmptyStep1: '1. Host Mode: open Settings → Sources and select which hosts to collect.',
-      homeEmptyStep2: '2. Open Settings → Models, enable one provider, and click Test.',
-      homeEmptyStep3: '3. Open any agent chat and click the Map pill above the composer for a live clickable roadmap.',
-      homeEmptyCompanion: 'Already running Host Mode on {{host}}? Open Settings, switch to Client Mode, and paste its sw-pair:// pairing code — no need to configure Sources or Models here.',
-      homeEmptyCta: 'Open Settings to configure',
-      guideBtn: 'Guide',
-      guideHeading: 'How to use Session Weaver',
-      guideClose: 'Hide',
-      cardMapTitle: 'Live Session Map',
-      cardMapWhere: 'Map pill above any composer',
-      cardMapBody: 'Follows your active chat tab automatically — Overview on top, recency-faded chapters, LLM turn headers, and one-click jump anchors back into chat.',
-      cardBriefTitle: 'Workspace Project Brief',
-      cardBriefWhere: 'Project Brief tab in workspace',
-      cardBriefBody: 'Inspect open projects, next steps, and key decisions linked to the repository you are currently working in.',
-      cardReviewTitle: 'Weekly Review',
-      cardReviewWhere: 'Weekly review button on Home',
-      cardReviewBody: 'Audit AI updates across Focus projects, undo unwanted edits, lock curated fields, and adjust P0–P3 priorities.',
-      cardStewardTitle: 'Ask Steward & Multi-Host',
-      cardStewardWhere: 'Ask Steward · Host & Client Mode',
-      cardStewardBody: 'Ask cross-project questions with clickable citations (every agent action requires your confirmation); run 1 Host Mode machine + Client Mode companions with one sidebar dashboard.',
-      openSettingsLink: 'Open Settings →',
-    },
+    en: EN_MESSAGES,
     'zh-CN': ZH_MESSAGES,
     zh: ZH_MESSAGES,
   },
 });
 
+export type GuideKey = keyof typeof ZH_MESSAGES;
+
 export function useGuideT() {
   try {
     return useTranslation(guideMessages).t;
   } catch {
-    return ((key: keyof typeof ZH_MESSAGES, vars?: Record<string, string | number>) => {
+    return ((key: GuideKey, vars?: Record<string, string | number>) => {
       const en = guideMessages.resources.en[key];
       if (!vars) return en;
       return en.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k: string) => String(vars[k] ?? ''));
@@ -167,323 +391,39 @@ export function shouldShowSidebarRow(input: {
   return !hasPrimaryInApp;
 }
 
-export function deriveQuickStartState(input: {
-  isRemoteMode: boolean;
-  remoteConnected: boolean;
-  selectedHostsCount?: number;
-  hasReadyProvider?: boolean;
-  otherHosts: ReadonlyArray<{ serverId: string; label: string }>;
-}) {
-  const hostsDone = input.isRemoteMode ? input.remoteConnected : (input.selectedHostsCount ?? 0) > 0;
-  const modelsDone = input.isRemoteMode ? input.remoteConnected : Boolean(input.hasReadyProvider);
-  const doneCount = input.isRemoteMode ? Number(input.remoteConnected) : Number(hostsDone) + Number(modelsDone);
-  const totalCore = input.isRemoteMode ? 1 : 2;
-  const isComplete = input.isRemoteMode ? input.remoteConnected : (hostsDone && modelsDone);
-  const showCompanionBanner = !input.isRemoteMode && input.selectedHostsCount === 0 && input.otherHosts.length > 0;
-  return { hostsDone, modelsDone, doneCount, totalCore, isComplete, showCompanionBanner };
-}
-
-/** Explicit top-level Host Mode vs Client Mode selector so each mode only renders its own relevant configuration. */
-export function ModeSwitcher({
+/** Compact empty-state prompt on Home when no collection hosts are selected and the setup modal is not open. */
+export function HomeEmptyPrompt({
   colors,
-  compact,
-  actualMode,
-  selectedMode,
-  onSelectMode,
-}: {
-  colors: Colors;
-  compact: boolean;
-  actualMode: CenterUiMode;
-  selectedMode: CenterUiMode;
-  onSelectMode(mode: CenterUiMode): void;
-}): ReactElement {
-  const t = useGuideT();
-  const { font } = useSettingsLook();
-  const cards: ReadonlyArray<{
-    id: CenterUiMode;
-    icon: 'Server' | 'Laptop';
-    title: string;
-    desc: string;
-  }> = [
-    { id: 'host', icon: 'Server', title: t('hostModeTitle'), desc: t('hostModeDesc') },
-    { id: 'client', icon: 'Laptop', title: t('clientModeTitle'), desc: t('clientModeDesc') },
-  ];
-
-  return <View style={{ gap: 8, paddingHorizontal: compact ? 0 : 4 }}>
-    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-      <Text accessibilityRole="header" style={{ ...font(-1), fontWeight: '600', color: colors.foregroundMuted }}>{t('modeHeading')}</Text>
-      <Text style={{ ...font(-2), color: colors.foregroundMuted }}>{t('modeHint')}</Text>
-    </View>
-    <View accessibilityRole="radiogroup" accessibilityLabel={t('modeHeading')}
-      style={{ flexDirection: compact ? 'column' : 'row', gap: 10 }}>
-      {cards.map(card => {
-        const selected = selectedMode === card.id;
-        const isActive = actualMode === card.id;
-        return <Pressable
-          key={card.id}
-          accessibilityRole="radio"
-          accessibilityLabel={card.title}
-          accessibilityState={{ checked: selected }}
-          onPress={() => onSelectMode(card.id)}
-          style={({ pressed }) => ({
-            flex: 1, minWidth: 0, padding: compact ? 11 : 13, borderRadius: 10,
-            borderWidth: selected ? 1.5 : 1,
-            borderColor: selected ? colors.accent : colors.border,
-            backgroundColor: selected ? colors.surface1 : colors.surface0,
-            gap: 5, opacity: pressed ? 0.8 : 1,
-          })}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1 }}>
-              <View style={{
-                width: 14, height: 14, borderRadius: 7, borderWidth: 1.5,
-                borderColor: selected ? colors.accent : colors.foregroundMuted,
-                alignItems: 'center', justifyContent: 'center',
-              }}>
-                {selected && <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent }} />}
-              </View>
-              <Icon name={card.icon} size={14} color={selected ? colors.accent : colors.foregroundMuted} />
-              <Text numberOfLines={1} style={{ ...font(-1), fontWeight: '600', color: colors.foreground }}>{card.title}</Text>
-            </View>
-            {isActive
-              ? <SettingsBadge dot tone="success" label={t('modeActiveBadge')} />
-              : selected ? <SettingsBadge tone="accent" label={t('modePreviewBadge')} /> : null}
-          </View>
-          <Text style={{ ...font(-2), color: colors.foregroundMuted }}>{card.desc}</Text>
-        </Pressable>;
-      })}
-    </View>
-  </View>;
-}
-
-export function SettingsQuickStart({
-  colors,
-  compact,
-  viewMode,
-  isRemoteMode,
-  remoteConnected,
-  remoteUrl,
-  selectedHostsCount,
-  hasReadyProvider,
-  otherHosts,
-  onSelectTab,
-  onConnectCompanion,
-}: {
-  colors: Colors;
-  compact: boolean;
-  viewMode: CenterUiMode;
-  isRemoteMode: boolean;
-  remoteConnected: boolean;
-  remoteUrl: string;
-  selectedHostsCount?: number;
-  hasReadyProvider?: boolean;
-  otherHosts: ReadonlyArray<{ serverId: string; label: string }>;
-  onSelectTab(tab: 'Sources' | 'Projects' | 'Models' | 'System' | 'Version'): void;
-  onConnectCompanion(): void;
-}): ReactElement {
-  const t = useGuideT();
-  const { font } = useSettingsLook();
-  const state = deriveQuickStartState({
-    isRemoteMode: viewMode === 'client',
-    remoteConnected: isRemoteMode && remoteConnected,
-    selectedHostsCount,
-    hasReadyProvider,
-    otherHosts,
-  });
-  const [manualOpen, setManualOpen] = useState<boolean>();
-  const open = manualOpen ?? !state.isComplete;
-
-  const stepRow = (opts: {
-    key: string;
-    done: boolean;
-    optional?: boolean;
-    title: string;
-    body: string;
-    ctaLabel?: string;
-    tag?: string;
-    onPress?: () => void;
-    isFirst?: boolean;
-  }) => (
-    <View key={opts.key} style={{
-      flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingHorizontal: compact ? 12 : 14, paddingVertical: 10,
-      borderTopWidth: opts.isFirst ? 0 : 1, borderColor: colors.border,
-    }}>
-      <View style={{ paddingTop: 2 }}>
-        <Icon
-          name={opts.done ? 'CheckCircle2' : opts.optional ? 'Sparkles' : 'Circle'}
-          size={16}
-          color={opts.done ? colors.statusSuccess : opts.optional ? colors.accent : colors.foregroundMuted}
-        />
-      </View>
-      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text style={{ ...font(-1), fontWeight: '600', color: colors.foreground }}>{opts.title}</Text>
-        <Text style={{ ...font(-2), color: colors.foregroundMuted }}>{opts.body}</Text>
-      </View>
-      {opts.ctaLabel && opts.onPress && (
-        <Pressable accessibilityRole="button" accessibilityLabel={opts.ctaLabel} onPress={opts.onPress}
-          style={({ pressed }) => ({
-            paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, borderWidth: 1,
-            borderColor: opts.done ? colors.border : colors.accent,
-            backgroundColor: opts.done ? colors.surface0 : colors.surface1,
-            opacity: pressed ? 0.72 : 1, alignSelf: 'center',
-          })}>
-          <Text style={{ ...font(-2), fontWeight: '500', color: opts.done ? colors.foregroundMuted : colors.accent }}>{opts.ctaLabel}</Text>
-        </Pressable>
-      )}
-      {opts.tag && (
-        <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: 4, backgroundColor: colors.surface2, alignSelf: 'center' }}>
-          <Text style={{ ...font(-3), color: colors.foregroundMuted }}>{opts.tag}</Text>
-        </View>
-      )}
-    </View>
-  );
-
-  return <View style={{
-    borderRadius: 10, borderWidth: 1, borderColor: state.showCompanionBanner ? colors.accent : colors.border,
-    backgroundColor: colors.surface1, overflow: 'hidden',
-  }}>
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded: open }}
-      onPress={() => setManualOpen(!open)}
-      style={({ pressed }) => ({
-        flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8,
-        paddingHorizontal: compact ? 12 : 14, paddingVertical: 10,
-        backgroundColor: colors.surface1, opacity: pressed ? 0.8 : 1,
-      })}
-    >
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap', flexShrink: 1 }}>
-        <Icon name="Compass" size={15} color={colors.accent} />
-        <Text style={{ ...font(-1), fontWeight: '600', color: colors.foreground }}>{t('quickStartTitle')}</Text>
-        <SettingsBadge
-          dot
-          tone={state.isComplete ? 'success' : 'accent'}
-          label={state.isComplete ? t('setupReady') : t('setupProgress', { done: state.doneCount, total: state.totalCore })}
-        />
-      </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-        <Text style={{ ...font(-2), color: colors.foregroundMuted }}>{open ? t('hideGuide') : t('showGuide')}</Text>
-        <Icon name={open ? 'ChevronUp' : 'ChevronDown'} size={14} color={colors.foregroundMuted} />
-      </View>
-    </Pressable>
-
-    {open && <View style={{ borderTopWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-      {viewMode === 'client' ? <>
-        {stepRow({
-          key: 'client-pair',
-          isFirst: true,
-          done: isRemoteMode && remoteConnected,
-          title: t('clientStep1Title'),
-          body: isRemoteMode && remoteConnected
-            ? t('clientStep1Done', { url: remoteUrl || 'primary center' })
-            : t('clientStep1Body'),
-        })}
-        {stepRow({
-          key: 'client-map',
-          done: false,
-          optional: true,
-          title: t('clientStep2Title'),
-          body: t('clientStep2Body'),
-          tag: t('step3Tag'),
-        })}
-      </> : <>
-        {state.showCompanionBanner && (
-          <View style={{
-            flexDirection: compact ? 'column' : 'row', alignItems: compact ? 'flex-start' : 'center', gap: 10,
-            paddingHorizontal: compact ? 12 : 14, paddingVertical: 12,
-            borderBottomWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1,
-          }}>
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ ...font(-1), fontWeight: '600', color: colors.foreground }}>
-                {t('companionBannerTitle', { host: otherHosts[0]!.label })}
-              </Text>
-              <Text style={{ ...font(-2), color: colors.foregroundMuted }}>{t('companionBannerBody')}</Text>
-            </View>
-            <Pressable accessibilityRole="button" onPress={onConnectCompanion}
-              style={({ pressed }) => ({
-                paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6,
-                backgroundColor: colors.accent, opacity: pressed ? 0.78 : 1, flexShrink: 0,
-              })}>
-              <Text style={{ ...font(-2), fontWeight: '600', color: colors.accentForeground }}>{t('companionBannerCta')}</Text>
-            </Pressable>
-          </View>
-        )}
-        {stepRow({
-          key: 'sources',
-          isFirst: true,
-          done: state.hostsDone,
-          title: t('step1Title'),
-          body: state.hostsDone ? t('step1Done', { count: selectedHostsCount ?? 0 }) : t('step1Body'),
-          ctaLabel: t('step1Cta'),
-          onPress: () => onSelectTab('Sources'),
-        })}
-        {stepRow({
-          key: 'models',
-          done: state.modelsDone,
-          title: t('step2Title'),
-          body: state.modelsDone ? t('step2Done') : t('step2Body'),
-          ctaLabel: t('step2Cta'),
-          onPress: () => onSelectTab('Models'),
-        })}
-        {stepRow({
-          key: 'map',
-          done: false,
-          optional: true,
-          title: t('step3Title'),
-          body: t('step3Body'),
-          tag: t('step3Tag'),
-        })}
-        {stepRow({
-          key: 'multihost',
-          done: false,
-          optional: true,
-          title: t('step4Title'),
-          body: t('step4Body'),
-          ctaLabel: t('step4Cta'),
-          onPress: () => onSelectTab('System'),
-        })}
-      </>}
-    </View>}
-  </View>;
-}
-
-export function HomeOnboardingCard({
-  colors,
-  otherHosts,
+  onOpenSetup,
   onOpenSettings,
 }: {
   colors: Colors;
-  otherHosts: ReadonlyArray<{ serverId: string; label: string }>;
+  onOpenSetup(): void;
   onOpenSettings(): void;
 }): ReactElement {
   const t = useGuideT();
   return <View style={{
-    marginBottom: 16, padding: 16, borderRadius: 10, borderWidth: 1,
+    marginBottom: 16, padding: 14, borderRadius: 10, borderWidth: 1,
     borderColor: colors.border, backgroundColor: colors.surface1, gap: 10,
   }}>
     <View style={{ gap: 2 }}>
-      <Text style={{ fontSize: 15, fontWeight: '600', color: colors.foreground }}>{t('homeEmptyTitle')}</Text>
-      <Text style={{ fontSize: 13, color: colors.foregroundMuted }}>{t('homeEmptySubtitle')}</Text>
+      <Text style={{ fontSize: 14, fontWeight: '600', color: colors.foreground }}>{t('homeEmptyTitle')}</Text>
+      <Text style={{ fontSize: 12.5, lineHeight: 18, color: colors.foregroundMuted }}>{t('homeEmptyBody')}</Text>
     </View>
-    <View style={{ gap: 5 }}>
-      <Text style={{ fontSize: 13, color: colors.foreground }}>{t('homeEmptyStep1')}</Text>
-      <Text style={{ fontSize: 13, color: colors.foreground }}>{t('homeEmptyStep2')}</Text>
-      <Text style={{ fontSize: 13, color: colors.foreground }}>{t('homeEmptyStep3')}</Text>
-    </View>
-    {otherHosts.length > 0 && (
-      <View style={{ padding: 10, borderRadius: 8, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}>
-        <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>
-          {t('homeEmptyCompanion', { host: otherHosts[0]!.label })}
-        </Text>
-      </View>
-    )}
-    <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-      <Pressable accessibilityRole="button" onPress={onOpenSettings}
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      <Pressable accessibilityRole="button" onPress={onOpenSetup}
         style={({ pressed }) => ({
-          paddingHorizontal: 12, paddingVertical: 7, borderRadius: 6,
+          paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6,
           backgroundColor: colors.accent, opacity: pressed ? 0.78 : 1,
         })}>
-        <Text style={{ fontSize: 13, fontWeight: '600', color: colors.accentForeground }}>{t('homeEmptyCta')}</Text>
+        <Text style={{ fontSize: 12.5, fontWeight: '600', color: colors.accentForeground }}>{t('homeEmptySetupCta')}</Text>
+      </Pressable>
+      <Pressable accessibilityRole="button" onPress={onOpenSettings}
+        style={({ pressed }) => ({
+          paddingHorizontal: 12, paddingVertical: 6, borderRadius: 6, borderWidth: 1,
+          borderColor: colors.border, backgroundColor: colors.surface0, opacity: pressed ? 0.72 : 1,
+        })}>
+        <Text style={{ fontSize: 12.5, fontWeight: '500', color: colors.foreground }}>{t('homeEmptySettingsCta')}</Text>
       </Pressable>
     </View>
   </View>;
@@ -493,11 +433,13 @@ export function HomeQuickGuide({
   colors,
   narrow,
   onClose,
+  onOpenSetup,
   onOpenSettings,
 }: {
   colors: Colors;
   narrow: boolean;
   onClose(): void;
+  onOpenSetup?(): void;
   onOpenSettings(): void;
 }): ReactElement {
   const t = useGuideT();
@@ -511,14 +453,19 @@ export function HomeQuickGuide({
     marginBottom: 16, padding: 14, borderRadius: 10, borderWidth: 1,
     borderColor: colors.border, backgroundColor: colors.surface1, gap: 10,
   }}>
-    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <Icon name="BookOpen" size={14} color={colors.accent} />
         <Text style={{ fontSize: 13, fontWeight: '600', color: colors.foreground }}>{t('guideHeading')}</Text>
       </View>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        {onOpenSetup && (
+          <Pressable accessibilityRole="button" onPress={onOpenSetup} style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>
+            <Text style={{ fontSize: 12, fontWeight: '500', color: colors.accent }}>{t('guideRunSetup')}</Text>
+          </Pressable>
+        )}
         <Pressable accessibilityRole="button" onPress={onOpenSettings} style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>
-          <Text style={{ fontSize: 12, fontWeight: '500', color: colors.accent }}>{t('openSettingsLink')}</Text>
+          <Text style={{ fontSize: 12, fontWeight: '500', color: colors.foregroundMuted }}>{t('openSettingsLink')}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" onPress={onClose} style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>
           <Text style={{ fontSize: 12, color: colors.foregroundMuted }}>{t('guideClose')}</Text>

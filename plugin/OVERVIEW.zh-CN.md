@@ -11,21 +11,21 @@ Session Weaver 还会在每个工作区内提供 **Project Brief** 面板，展�
 
 ## 配置与设置项
 
-需要 Paseo 0.17 及以上版本与 Node.js 26 及以上版本。从插件页或 Home 顶部栏打开 **Settings** 即可配置五个标签页：
+需要 Paseo 0.17 及以上版本与 Node.js 26 及以上版本。全新安装后在 Home 会打开交互式 **Setup 配置向导**（之后随时可从 **Settings → General** 或命令面板「Session Weaver: Set up again」重新打开），**Settings** 分为五个原生标签页：
 
+- **General**：启动或继续交互式 **Setup 配置向导**，在 **Host Mode（本地主中心）** 与 **Client Mode（远程中心伴侣）** 之间切换，检查 GitHub 新版本并查看离线更新记录。
 - **Sources**：选择要采集的本机或已配对 Paseo 主机，按需导入已关闭/已归档会话的历史对话，并查看实时同步状态、摘要覆盖率与手动同步操作。
-- **Projects**：管理 Home 页筛选用的 **Areas**，将历史会话加入 **Session Map** 生成队列，并在队列面板中重试中止的 Map。
-- **Models**：启用分析 provider（**Paseo**、**Anthropic**、**OpenAI**、**Gemini**、**OpenRouter** 或任意 OpenAI 兼容的 **Custom endpoint**），加载可搜索模型列表、使用合成工具调用测试连通性，并为各分析角色与 **Steward** 分别指定模型。
-- **System**：在 **Local primary（本地主中心）** 与 **Remote center（远程中心轻量模式）** 之间切换——让辅助主机通过带 Bearer Token 认证的 HTTP/SSE 直连主中心，无需启动重复的本地数据库、采集器或消耗重复模型 Token；同时提供数据库健康检查、恢复操作与工具详情存储上限控制。
-- **Version**：离线查看当前已安装版本的更新记录，并检查 GitHub 上是否有新版本发布。
+- **Projects**：查看 **Session Map** 自动生成进度（支持手动为剩余未映射会话触发生成以及重试中止的 Map），并管理 Home 页筛选用的 **Areas**。
+- **Models**：启用分析 provider（**Paseo**——直接继承本机 Paseo 已就绪的 Claude、Codex、OpenCode、Antigravity 等模型、**Anthropic**、**OpenAI**、**Gemini**、**OpenRouter** 或任意 OpenAI 兼容的 **Custom endpoint**），加载可搜索模型列表、使用合成工具调用测试连通性，并为各分析角色与 **Steward** 分别指定模型。
+- **System**：为 **Remote center（Client Mode）** 辅助主机生成一键 `sw-pair://` 配对码（辅助主机通过带 Bearer Token 认证的 HTTP/SSE 转发看板读写并自动推送本机会话，无需启动本地数据库或消耗重复模型 Token）；同时提供数据库健康检查、恢复操作与工具详情存储上限控制。
 
 在插件页中，Paseo 的 **Details** 卡片会展示包版本、源码修订、manifest ID、Paseo 与 Node.js 版本要求以及当前连接主机。在 **Local primary** 模式下，插件会在独立进程中运行中心、网页界面与 MCP 端点，即使关闭应用也会继续在后台采集。详见[安装与使用说明](README.md)。
 
 ## 数据访问与权限边界
 
-在 **Local primary** 模式下，采集器读取本机 daemon 及该 daemon 已配对主机上的会话，将会话元数据、对话文本与有上限限制的工具详情写入本地中心。首次生成的配置默认仅监听 `127.0.0.1`，除非你在 **System** 中主动开启 **Accept remote hosts** 允许局域网/私网配对主机接入；中心所有 HTTP 读写接口均要求管理员认证（浏览器会话 Cookie 或中心生成的 Bearer `userToken`）。每个采集来源都会从中心最后确认的位置断点续传，并由你配置的模型 provider 提炼为 Session Map 与模块化项目更新。
+在 **Local primary** 模式下，采集器读取本机 daemon 及该 daemon 已配对主机上的会话，将会话元数据、对话文本与有上限限制的工具详情写入本地中心。首次生成的配置默认仅监听 `127.0.0.1`，除非你在 **System** 中主动开启 **Accept client hosts** 允许局域网/私网配对主机接入；中心所有 HTTP 读写接口均要求管理员认证（浏览器会话 Cookie 或中心生成的 Bearer `userToken`）。每个采集来源都会从中心最后确认的位置断点续传，并由你配置的模型 provider 提炼为 Session Map 与模块化项目更新。
 
-在 **Remote center** 模式下，当前主机不会启动本地 SQLite 数据库或模型分析任务；只需粘贴主中心生成的 `sw-pair://` 一键配对码（或手填 URL 与以 `0600` 权限保存的 Bearer Token），插件即会将看板、Session Map 请求与 SSE 实时事件转发至主中心，并在主中心尚未直接采集本机时自动通过同一 Bearer 通道将本机 Paseo 会话推送到主中心（无需单独执行 daemon 配对）。
+在 **Remote center** 模式下，当前主机不会启动本地 SQLite 数据库或模型分析任务；只需粘贴主中心生成的 `sw-pair://` 一键配对码（或手填 URL 与以 `0600` 权限保存的 Bearer Token），插件即会将看板、Session Map 请求与 SSE 实时事件转发至主中心，并在主中心尚未直接采集本机时自动通过同一 Bearer 通道将本机 Paseo 会话推送到主中心（无需单独执行 daemon 配对）。由于多机直连采用 `http://`，在普通局域网上不经加密传输，跨不可信网络配对时请使用 Tailscale 等加密组网。
 
 默认情况下，已关闭与已归档会话仅同步元数据。你可在 **Sources** 中按需开启历史对话导入并观察进度；Paseo 读取已保存会话时不会发送提示词或产生模型费用，且归档会话会保留原有归档标记。
 

@@ -1,0 +1,155 @@
+import { SETUP_CLOSED_KEY } from './onboarding.ts';
+
+/**
+ * Settings categories and per-device UI state for Session Weaver, modeled on Follow-up's
+ * Paseo-native settings structure.
+ *
+ * `general` keeps the legacy screen id `collection` so every existing `openSettings('collection')`
+ * link and restored route lands on the first tab automatically.
+ */
+
+export const PRIMARY_SETTINGS_SCREEN = 'collection';
+
+export const SETTINGS_CATEGORIES = [
+  {
+    id: 'general',
+    screenId: PRIMARY_SETTINGS_SCREEN,
+    title: 'General',
+    icon: 'Settings2',
+    blurb: 'Setup guide, mode, version & updates',
+  },
+  {
+    id: 'sources',
+    screenId: 'sources',
+    title: 'Sources',
+    icon: 'Server',
+    blurb: 'Collection hosts, history import & sync',
+  },
+  {
+    id: 'projects',
+    screenId: 'projects',
+    title: 'Projects',
+    icon: 'FolderKanban',
+    blurb: 'Areas & Session Map progress',
+  },
+  {
+    id: 'models',
+    screenId: 'models',
+    title: 'Models',
+    icon: 'Cpu',
+    blurb: 'Providers, analysis models & Steward',
+  },
+  {
+    id: 'system',
+    screenId: 'system',
+    title: 'System',
+    icon: 'HardDrive',
+    blurb: 'Client host pairing, database & storage',
+  },
+] as const;
+
+export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number]['id'];
+export const DEFAULT_CATEGORY: SettingsCategory = 'general';
+
+export const isSettingsCategory = (value: unknown): value is SettingsCategory =>
+  typeof value === 'string' && SETTINGS_CATEGORIES.some(c => c.id === value);
+
+export function resolveSettingsCategory(requested?: string): SettingsCategory {
+  if (!requested) return DEFAULT_CATEGORY;
+  const lowered = requested.trim().toLowerCase();
+  if (lowered === 'collection' || lowered === 'general' || lowered === 'version' || lowered === 'connection') {
+    return 'general';
+  }
+  const match = SETTINGS_CATEGORIES.find(
+    c => c.id === lowered || c.screenId === lowered || c.title.toLowerCase() === lowered,
+  );
+  return match?.id ?? DEFAULT_CATEGORY;
+}
+
+export function categoryScreenId(id: SettingsCategory): string {
+  return SETTINGS_CATEGORIES.find(c => c.id === id)?.screenId ?? PRIMARY_SETTINGS_SCREEN;
+}
+
+export function categoryTitle(id: SettingsCategory): string {
+  return SETTINGS_CATEGORIES.find(c => c.id === id)?.title ?? 'General';
+}
+
+export type KeyValue = { get(key: string): string | null; set(key: string, value: string): void };
+
+const memory = new Map<string, string>();
+const viewListeners = new Set<() => void>();
+let viewVersion = 0;
+
+export function viewChanged(): void {
+  viewVersion += 1;
+  for (const listener of viewListeners) listener();
+}
+
+export const subscribeView = (listener: () => void): (() => void) => {
+  viewListeners.add(listener);
+  return () => { viewListeners.delete(listener); };
+};
+
+export const viewSnapshot = (): number => viewVersion;
+
+function webStorage(): Storage | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    return (globalThis as { localStorage?: Storage }).localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+export const deviceStorage: KeyValue = {
+  get(key: string): string | null {
+    try {
+      const value = webStorage()?.getItem(key);
+      if (value != null) return value;
+    } catch { /* fall back to memory */ }
+    return memory.get(key) ?? null;
+  },
+  set(key: string, value: string): void {
+    memory.set(key, value);
+    try {
+      const storage = webStorage();
+      if (storage) {
+        if (value === '') storage.removeItem(key);
+        else storage.setItem(key, value);
+      }
+    } catch { /* memory only */ }
+    viewChanged();
+  },
+};
+
+export const CATEGORY_KEY = 'session-weaver.settings.category';
+export const collapseKey = (id: string): string => `session-weaver.settings.fold.${id}`;
+
+export function readCategory(store: KeyValue = deviceStorage): SettingsCategory {
+  const value = store.get(CATEGORY_KEY);
+  return isSettingsCategory(value) ? value : DEFAULT_CATEGORY;
+}
+
+export const hasSavedCategory = (store: KeyValue = deviceStorage): boolean =>
+  isSettingsCategory(store.get(CATEGORY_KEY));
+
+export const writeCategory = (id: SettingsCategory, store: KeyValue = deviceStorage): void =>
+  store.set(CATEGORY_KEY, id);
+
+export function readOpen(id: string, fallback: boolean, store: KeyValue = deviceStorage): boolean {
+  const value = store.get(collapseKey(id));
+  return value === '1' ? true : value === '0' ? false : fallback;
+}
+
+export const writeOpen = (id: string, open: boolean, store: KeyValue = deviceStorage): void =>
+  store.set(collapseKey(id), open ? '1' : '0');
+
+export const isSetupClosed = (store: KeyValue = deviceStorage): boolean =>
+  store.get(SETUP_CLOSED_KEY) === '1';
+
+export const markSetupClosed = (store: KeyValue = deviceStorage): void =>
+  store.set(SETUP_CLOSED_KEY, '1');
+
+export const clearSetupClosed = (store: KeyValue = deviceStorage): void => {
+  if (store.get(SETUP_CLOSED_KEY) === '1') store.set(SETUP_CLOSED_KEY, '');
+};

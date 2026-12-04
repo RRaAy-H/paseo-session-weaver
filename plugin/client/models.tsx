@@ -306,7 +306,7 @@ export function ModelSettings({ wide }: { wide: boolean }) {
   const loaded = (catalog.data?.providers ?? []).flatMap(entry => entry.status === 'ready' && state?.providers.find(provider => provider.provider === entry.provider)?.enabled ? [entry] : []);
   const reload = () => void list({ refresh: true }).then(fresh => { cache.setQueryData(key, fresh); setReloadFailed(false); }, () => setReloadFailed(true));
 
-  return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 24 : 12 }}>
+  return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 24 : 18 }}>
     {state && <View style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Providers">
       {state.providers.map(provider => <Provider key={provider.provider} provider={provider} catalog={entry(provider.provider)} saving={saving} save={save} />)}
       {error?.where === 'providers' && <SettingsRow label={error.text} />}

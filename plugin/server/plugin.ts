@@ -18,6 +18,7 @@ import { ToolStorage } from '../../src/server/tool-storage.ts';
 import { askSteward, modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
 import { listCatalog, manageModels, probeModel, type Probe } from './models.ts';
 import { formatPaseoModel, modelRef, type CatalogModel, type ModelProvider } from '../../src/shared/model-settings.ts';
+import { classifyInstall, onboardingAct, onboardingStatus } from '../shared/onboarding.ts';
 import { catalogOverview, centerStatus, importProgress, remoteCenterConfig, storageState, settings, type Preferences } from '../shared/settings.ts';
 import { defaultDeps } from '../../src/domain/types.ts';
 import { disabledActivity } from '../../src/understand/scheduler.ts';
@@ -35,6 +36,7 @@ import { pluginPaths } from './config.ts';
 import { DatabaseProblem, openPluginDatabase, pluginConfig } from './database.ts';
 import { inProcessClient } from './in-process.ts';
 import { analysisAgents } from './analysis-agent.ts';
+import { OnboardingStore } from './onboarding.ts';
 import { createSteward, openSteward } from './steward.ts';
 import { latestRelease } from '../shared/releases.ts';
 import { readLatestRelease } from './releases.ts';
@@ -252,6 +254,37 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
       remoteError = result.error;
     }
   }
+  // Capture pre-boot disk signals before boot() creates a new database so fresh installs are detected accurately.
+  const hadPriorDatabase = existsSync(join(dirname(cfg.configPath), 'database.json'))
+    || existsSync(join(cfg.stateRoot, 'task-manager.db'));
+  const onboarding = new OnboardingStore(cfg.stateRoot);
+  let onboardingInit: Promise<void> | undefined;
+  const ensureOnboarding = () => {
+    onboardingInit ??= (async () => {
+      let hasSelectedHosts = prefs.selectedHosts.length > 0;
+      if (!hasSelectedHosts && !settingsReady) {
+        try {
+          const initial = await stored.read();
+          if (initial.status === 'ready') hasSelectedHosts = initial.values.selectedHosts.length > 0;
+        } catch { /* fall back to disk signals */ }
+      }
+      onboarding.init(classifyInstall({
+        hasRemoteCenter: Boolean(remoteCenter),
+        hasSelectedHosts,
+        hasDatabase: hadPriorDatabase,
+      }));
+    })();
+    return onboardingInit;
+  };
+  server.handle(onboardingStatus, async () => {
+    await ensureOnboarding();
+    return onboarding.view();
+  });
+  server.handle(onboardingAct, async ({ action, step }) => {
+    await ensureOnboarding();
+    return onboarding.act(action, step ?? null);
+  });
+
   if (remoteCenter) {
     log(`using remote Session Weaver center at ${remoteCenter.url}`);
     void checkRemote(remoteCenter);

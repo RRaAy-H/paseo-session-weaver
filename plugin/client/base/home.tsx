@@ -1,16 +1,21 @@
 import type { RpcOutput } from '@getpaseo/plugin';
 import { useHosts, useRpc, useSettings, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
 import { SidebarRow } from '@getpaseo/plugin/client/ui';
-import { useQuery } from '@tanstack/react-query';
-import { useDeferredValue, useState, type ReactElement, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useDeferredValue, useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import { Image, Pressable, Text, TextInput, View } from 'react-native';
 
 import { TEMPLATE_IDS, TEMPLATES, type TemplateId } from '../../../src/domain/modules/templates.ts';
 import { PRIORITIES, type Priority } from '../../../src/shared/vocab.ts';
 import { baseAreas, baseHome, baseSearch } from '../../shared/base.ts';
+import { onboardingAct } from '../../shared/onboarding.ts';
 import { centerStatus, settings } from '../../shared/settings.ts';
+import { categoryScreenId } from '../../shared/settings-nav.ts';
 import { SESSION_WEAVER_ICON, SESSION_WEAVER_MARK_URI } from '../brand.ts';
-import { HomeOnboardingCard, HomeQuickGuide, shouldShowSidebarRow, useGuideT } from '../guide.tsx';
+import { HomeEmptyPrompt, HomeQuickGuide, shouldShowSidebarRow, useGuideT } from '../guide.tsx';
+import { FinishSetupLine, onboardingQueryKey, SetupOffer, useOnboarding } from '../onboarding.tsx';
+import { SetupGate } from '../setup-gate.tsx';
+import { reopenSetup } from '../setup-ui.ts';
 import { useOpenSteward } from '../steward.tsx';
 
 import { projectRoute, recordRoute, SCREENS } from './address.ts';
@@ -465,7 +470,7 @@ function SearchResults({ query, area, onClear }: { query: string; area: string |
 }
 
 /** Balanced responsive Overview body: Attention spotlight, full-width multi-column Focus & Later grids, Host multi-select. */
-function HomeBody({ home, area, setArea, areaNames, template, toggleTemplate, selectedHosts, toggleHost, clearHosts, searched, clearSearch, isLaterExpanded, setLaterExpanded, isClosedOpen, setClosedOpen, otherHosts, onOpenSettings }: {
+function HomeBody({ home, area, setArea, areaNames, template, toggleTemplate, selectedHosts, toggleHost, clearHosts, searched, clearSearch, isLaterExpanded, setLaterExpanded, isClosedOpen, setClosedOpen, showEmptySetupPrompt, onOpenSetup, onOpenSettings }: {
   home: Home;
   area: string;
   setArea(area: string): void;
@@ -481,7 +486,8 @@ function HomeBody({ home, area, setArea, areaNames, template, toggleTemplate, se
   setLaterExpanded(expanded: boolean): void;
   isClosedOpen: boolean;
   setClosedOpen(open: boolean): void;
-  otherHosts: ReadonlyArray<{ serverId: string; label: string }>;
+  showEmptySetupPrompt: boolean;
+  onOpenSetup(): void;
   onOpenSettings(): void;
 }): ReactElement {
   const { theme: { colors } } = useBase();
@@ -526,7 +532,9 @@ function HomeBody({ home, area, setArea, areaNames, template, toggleTemplate, se
   const hasFilterRow = hasAreas || hasHosts || hasTemplates;
 
   return <>
-    {needsOnboarding && <HomeOnboardingCard colors={colors} otherHosts={otherHosts} onOpenSettings={onOpenSettings} />}
+    {needsOnboarding && showEmptySetupPrompt && (
+      <HomeEmptyPrompt colors={colors} onOpenSetup={onOpenSetup} onOpenSettings={onOpenSettings} />
+    )}
 
     {hasFilterRow && (
       <View style={{
@@ -640,17 +648,34 @@ function HomeBody({ home, area, setArea, areaNames, template, toggleTemplate, se
   </>;
 }
 
-function HomeGuideDrawer({ onClose, onOpenSettings }: { onClose(): void; onOpenSettings(): void }): ReactElement {
+function HomeGuideDrawer({ onClose, onOpenSetup, onOpenSettings }: { onClose(): void; onOpenSetup(): void; onOpenSettings(): void }): ReactElement {
   const { theme: { colors } } = useBase();
   const isNarrow = useLayout() !== 'desktop';
-  return <HomeQuickGuide colors={colors} narrow={isNarrow} onClose={onClose} onOpenSettings={onOpenSettings} />;
+  return <HomeQuickGuide colors={colors} narrow={isNarrow} onClose={onClose} onOpenSetup={onOpenSetup} onOpenSettings={onOpenSettings} />;
 }
 
 /** The home page: attention spotlight, balanced full-width multi-column Focus & Later grids, and multi-select Host filtering. */
-export function Home(): ReactElement {
-  const { openSettings, host } = useBase();
-  const appHosts = useHosts();
-  const otherHosts = appHosts.filter(h => h.serverId !== host.id);
+export function Home({ params }: { params?: Record<string, string> } = {}): ReactElement {
+  const { openSettings, openScreen, host, theme: { colors }, layout } = useBase();
+  const onboarding = useOnboarding(host.id);
+  const actOnboarding = useRpc(onboardingAct);
+  const cache = useQueryClient();
+  const { refetch: refetchOnboarding } = onboarding;
+
+  useEffect(() => {
+    if (params?.setup) {
+      reopenSetup();
+      void refetchOnboarding();
+    }
+  }, [params?.setup, refetchOnboarding]);
+
+  const startSetup = () => {
+    reopenSetup();
+    void actOnboarding({ action: 'restart' })
+      .then(next => cache.setQueryData(onboardingQueryKey(host.id), next))
+      .catch(() => {});
+  };
+
   const [area, setArea] = useState(ALL_AREAS);
   const [template, setTemplate] = useState<TemplateId>();
   const [selectedHosts, setSelectedHosts] = useState<string[]>([]);
@@ -670,7 +695,15 @@ export function Home(): ReactElement {
 
   return <Screen bar={bar}>
     <View style={{ width: '100%' }}>
-      {guideOpen && <HomeGuideDrawer onClose={() => setGuideOpen(false)} onOpenSettings={() => openSettings('collection')} />}
+      <FinishSetupLine colors={colors} compact={layout.compact} view={onboarding.data} />
+      <SetupOffer colors={colors} compact={layout.compact} hostId={host.id} view={onboarding.data} />
+      {guideOpen && (
+        <HomeGuideDrawer
+          onClose={() => setGuideOpen(false)}
+          onOpenSetup={() => { setGuideOpen(false); startSetup(); }}
+          onOpenSettings={() => openSettings('collection')}
+        />
+      )}
       {isCreating && <NewProject onClose={() => setCreating(false)} />}
       <Loaded query={everything}>{(home) => (
         <HomeBody
@@ -689,10 +722,20 @@ export function Home(): ReactElement {
           setLaterExpanded={setLaterExpanded}
           isClosedOpen={isClosedOpen}
           setClosedOpen={setClosedOpen}
-          otherHosts={otherHosts}
+          showEmptySetupPrompt={!onboarding.data?.show}
+          onOpenSetup={startSetup}
           onOpenSettings={() => openSettings('collection')}
         />
       )}</Loaded>
     </View>
+    <SetupGate
+      surface="home"
+      hostId={host.id}
+      colors={colors}
+      compact={layout.compact}
+      autoOpen
+      openSettings={(cat) => openSettings(cat ? categoryScreenId(cat) : 'collection')}
+      openHome={() => openScreen({ screenId: SCREENS.home })}
+    />
   </Screen>;
 }
