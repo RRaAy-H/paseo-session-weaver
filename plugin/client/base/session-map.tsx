@@ -1,43 +1,47 @@
 import type { PluginCleanup } from '@getpaseo/plugin';
 import {
-  useComposers, useRpc,
+  useRpc,
   type PluginButtonIconProps, type PluginClientContext, type PluginComposer,
 } from '@getpaseo/plugin/client';
 import { Icon } from '@getpaseo/plugin/client/ui';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { Platform, Pressable, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { Pressable, Text, View } from 'react-native';
 
-import { baseRecord, baseSessionMap } from '../../shared/base.ts';
+import { baseSessionMap } from '../../shared/base.ts';
 import { boardSessionMaps } from '../../shared/board-writes.ts';
 
 import { projectRoute, recordRoute, SCREENS } from './address.ts';
 import { BaseSurface, useBase, useBaseQuery } from './data.ts';
 import { addressLabel } from './record-model.ts';
-import { Frame, ScrollTarget, type Chapter, type SessionMap } from './record.tsx';
 import {
-  buildDirectAnchors, buildTurnAnchors, detectActiveAgentInDom, jumpToTurnInChat,
-  observePillVisibility, subscribeActiveAgentDomEvents, type TurnAnchor,
-} from './session-chat-jump.ts';
+  ComposerFocusBridge, createWorkspaceAgentTracker, followAgents, useActiveWorkspaceAgent, useAgentPillAnchor, useChatJump,
+  type HostViewHandle, type JumpController, type WorkspaceAgentTracker,
+} from './session-chat-bridge.ts';
 import {
-  chapterTopicOf, collectChapterTopics, createWorkspaceAgentTracker, filterChaptersByTopic, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, railTitleOpacity, roadmapChildren, shortTurnSpan, turnOf,
-  type ChapterTopic, type RoadmapChild, type RoadmapChildKind, type TurnGroup, type WorkspaceAgentTracker,
+  advanceReweave, chaptersSignature, chapterTopicOf, collectChapterTopics, filterChaptersByTopic, groupByTurn,
+  IDLE_REWEAVE_STATE, liveRoadmapChildren, railDotOpacity, railTitleOpacity, REWEAVE_POLL_INTERVAL_MS, reweaveNoteOf,
+  roadmapChildren, shortTurnSpan, startReweave, turnOf,
+  type Chapter, type ChapterTopic, type ReweaveNote, type ReweaveState, type RoadmapChild, type RoadmapChildKind,
+  type SessionMap, type TurnGroup,
 } from './session-map-model.ts';
 import {
-  Button, HeaderBar, LinkButton, Loaded, Screen, SESSION_STATE_LABELS, SessionMark, SourceChip, SourceList, Spacer, ToneChip, Txt, useLayout, useUiFont, type SessionState,
+  Button, Frame, HeaderBar, LinkButton, Loaded, Screen, ScrollTarget, SESSION_STATE_LABELS, SessionMark, SourceChip,
+  SourceList, Spacer, ToneChip, Txt, useLayout, useUiFont, type SessionState,
 } from './ui.tsx';
 
-// The Session map: two clean visual sections beside the conversation:
-//   1. Overview section (surface1): stacked editorial Overview summary (+ optional active `/goal` callout).
-//   2. Outline section (surface0): pinned Outline header + topic filter strip, followed by Legend + 3-level rail:
-//        Level 1: Chapters along a recency-faded dot rail (single-row number + solid tag badge + title + turn span).
-//        Level 2: High-level LLM-summarized turn headers inside each chapter (history collapsed, only latest expanded).
-//        Level 3: Item-level anchors (prompt, output, tool, error, subagent, question) that jump directly in Paseo chat.
+// Session map UI: Overview (+ optional active `/goal`) paired with a pinned Outline header, topic filter strip,
+// legend, and 3-level chronological rail whose items jump directly into Paseo's conversation window via session-chat-bridge.
 
 const PANEL_ID = 'session-map';
 const PILL_ID = 'session-map';
-const LOCATING_BANNER_DELAY_MS = 250;
-const LOCATED_BADGE_MS = 1600;
+const EMPTY_CHAPTERS: readonly Chapter[] = [];
+const FILTERED_MIN_DOT_OPACITY = 0.88;
+const FILTERED_MIN_TITLE_OPACITY = 0.94;
+const ACTIVE_MIN_TITLE_OPACITY = 0.92;
+const POSITION_OPACITY_BOOST = 0.12;
+const MIN_TAG_OPACITY = 0.62;
+const TAG_OPACITY_BOOST = 0.1;
 
 type LegendKey = 'user' | 'output' | 'tool_ok' | 'tool_failed' | 'subagent' | 'question';
 
@@ -52,66 +56,12 @@ const LEGEND_META: Record<LegendKey, { label: string; kind: RoadmapChildKind; st
 
 const LEGEND_ORDER: readonly LegendKey[] = ['user', 'output', 'tool_ok', 'tool_failed', 'subagent', 'question'];
 
-type JumpNotice = {
-  turn: number;
-  address: string;
-  reason: 'no_chat' | 'no_record' | 'not_in_chat';
+type ReweaveController = {
+  isBusy: boolean;
+  note: ReweaveNote;
+  error?: string;
+  trigger(): void;
 };
-
-type JumpRequest = {
-  key: string;
-  address: string;
-  turn: number;
-  kind?: RoadmapChildKind;
-  matchTexts?: readonly string[];
-  fallbackSummary?: string;
-};
-
-type JumpController = {
-  locatingKey: string | undefined;
-  locatingTurn: number | undefined;
-  showLocatingBanner: boolean;
-  locatedKey: string | undefined;
-  notice: JumpNotice | undefined;
-  jump(input: JumpRequest): void;
-  cancel(): void;
-  dismissNotice(): void;
-};
-
-/** Swallows missing-provider errors if an older host or test renders without `PluginComposersProvider`. */
-class OptionalComposerBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  override state = { failed: false };
-  static getDerivedStateFromError(): { failed: boolean } { return { failed: true }; }
-  override render(): ReactNode { return this.state.failed ? null : this.props.children; }
-}
-
-/** Subscribes to Paseo's focused agent tab via `useComposers({ focused: true })` and maps it to its `agentId`. */
-function FocusedComposerBridge({
-  agents,
-  resolveByAgent,
-  onFocusedAgent,
-}: {
-  agents: readonly string[];
-  resolveByAgent: ((agentId: string) => PluginComposer | undefined) | undefined;
-  onFocusedAgent(agentId: string | null): void;
-}): null {
-  const [focused] = useComposers({ focused: true });
-  useEffect(() => {
-    if (!focused || !resolveByAgent) {
-      onFocusedAgent(null);
-      return;
-    }
-    let matched: string | null = null;
-    for (const agentId of agents) {
-      if (resolveByAgent(agentId) === focused) {
-        matched = agentId;
-        break;
-      }
-    }
-    onFocusedAgent(matched);
-  }, [focused, agents, resolveByAgent, onFocusedAgent]);
-  return null;
-}
 
 /** Renders the Map pill icon while registering its mounted anchor + visibility transitions with `tracker`. */
 function createTrackedMapIcon(tracker: WorkspaceAgentTracker, fallbackWorkspaceId: string, fallbackAgentId: string) {
@@ -119,17 +69,7 @@ function createTrackedMapIcon(tracker: WorkspaceAgentTracker, fallbackWorkspaceI
     const workspaceId = props.workspaceId || fallbackWorkspaceId;
     const agentId = props.context === 'agent' ? props.agentId : fallbackAgentId;
     const ref = useRef<View>(null);
-    useEffect(() => {
-      const node = ref.current;
-      tracker.setPillElement(workspaceId, agentId, node);
-      const stopObserve = Platform.OS === 'web'
-        ? observePillVisibility(node, () => tracker.ping())
-        : () => {};
-      return () => {
-        stopObserve();
-        tracker.setPillElement(workspaceId, agentId, null);
-      };
-    }, [workspaceId, agentId]);
+    useAgentPillAnchor(tracker, workspaceId, agentId, ref);
     return <View ref={ref} collapsable={false}>
       <Icon name="Map" size={props.size} color={props.color} />
     </View>;
@@ -137,9 +77,8 @@ function createTrackedMapIcon(tracker: WorkspaceAgentTracker, fallbackWorkspaceI
 }
 
 /**
- * Registers ONE workspace-scoped Session map panel in the Explorer (never duplicating tabs across agents in the same
- * workspace) plus the composer `Map` pill on every agent. The single Explorer panel automatically follows whichever
- * agent session window is currently active in that workspace.
+ * Registers one workspace-scoped Session map panel in the Explorer (never duplicating tabs across agents in the same
+ * workspace) plus the composer `Map` pill on every agent. The Explorer panel follows whichever agent is active.
  */
 export function registerSessionMap(
   client: Pick<PluginClientContext, 'addWorkspacePanel' | 'addComposerPill' | 'openPanel' | 'paseo' | 'openScreen' | 'openSettings'> &
@@ -152,7 +91,6 @@ export function registerSessionMap(
 
   return [
     client.addWorkspacePanel({
-      // One Explorer tab per workspace that automatically follows the workspace's active agent session.
       id: PANEL_ID, title: 'Session map', icon: 'Map', locations: ['explorer', 'workspace'],
       Component: (props) => <BaseSurface surface={{ ...props, openScreen: client.openScreen, openSettings: client.openSettings }}>
         <WorkspaceSessionMapPanel workspaceId={props.workspaceId} serverId={props.host.id}
@@ -174,7 +112,7 @@ export function registerSessionMap(
   ];
 }
 
-/** Single Explorer Session map panel for a workspace: silently tracks and follows whichever agent tab is active. */
+/** Single Explorer Session map panel for a workspace: follows whichever agent session window is active. */
 function WorkspaceSessionMapPanel({
   workspaceId,
   serverId,
@@ -187,45 +125,29 @@ function WorkspaceSessionMapPanel({
   resolveByAgent: ((agentId: string) => PluginComposer | undefined) | undefined;
 }): ReactElement {
   const panelRef = useRef<View>(null);
-  const trackerVersion = useSyncExternalStore(tracker.subscribe, tracker.getVersion, tracker.getVersion);
   const [focusedAgentId, setFocusedAgentId] = useState<string | null>(null);
-  const [domTick, setDomTick] = useState(0);
-
-  const agents = useMemo(() => tracker.agentsIn(workspaceId), [tracker, workspaceId, trackerVersion]);
   const handleFocusedAgent = useCallback((agentId: string | null) => {
     setFocusedAgentId((prev) => (prev === agentId ? prev : agentId));
   }, []);
 
-  useEffect(() => {
-    if (Platform.OS !== 'web') return;
-    return subscribeActiveAgentDomEvents(() => setDomTick((tick) => tick + 1));
-  }, []);
-
-  const domAgentId = useMemo(() => {
-    if (Platform.OS !== 'web') return null;
-    const panelEl = panelRef.current as unknown as HTMLElement | null;
-    return detectActiveAgentInDom(agents, tracker.pillElementsIn(workspaceId), panelEl);
-  }, [agents, tracker, workspaceId, trackerVersion, domTick]);
-
-  const detectedAgentId = focusedAgentId ?? domAgentId;
-  useEffect(() => {
-    if (detectedAgentId) tracker.select(workspaceId, detectedAgentId);
-  }, [tracker, workspaceId, detectedAgentId]);
-
-  const activeAgentId = tracker.resolveActive(workspaceId, detectedAgentId);
-  const agentAnchorElement = activeAgentId ? tracker.getPillElement(workspaceId, activeAgentId) : null;
+  const { agents, activeAgentId, agentAnchorElement } = useActiveWorkspaceAgent({
+    workspaceId,
+    tracker,
+    panelRef,
+    focusedAgentId,
+  });
 
   return <View ref={panelRef} collapsable={false} style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-    {resolveByAgent && <OptionalComposerBoundary>
-      <FocusedComposerBridge agents={agents} resolveByAgent={resolveByAgent} onFocusedAgent={handleFocusedAgent} />
-    </OptionalComposerBoundary>}
+    {resolveByAgent && (
+      <ComposerFocusBridge agents={agents} resolveByAgent={resolveByAgent} onFocusedAgent={handleFocusedAgent} />
+    )}
     {activeAgentId
       ? <SessionMapPanel agentId={activeAgentId} serverId={serverId} panelRef={panelRef} agentAnchorElement={agentAnchorElement} />
       : <Frame top={<View />}><Empty title="No active session" text="Select or start an agent in this workspace to view its Session map." /></Frame>}
   </View>;
 }
 
-/** The map of the session that runs in one agent, sitting right beside Paseo's conversation window. */
+/** Map of the session running in one agent, sitting beside Paseo's conversation window. */
 function SessionMapPanel({
   agentId,
   serverId,
@@ -235,7 +157,7 @@ function SessionMapPanel({
   agentId: string;
   serverId: string;
   panelRef: RefObject<View | null>;
-  agentAnchorElement: unknown;
+  agentAnchorElement: HostViewHandle;
 }): ReactElement {
   const query = useBaseQuery(baseSessionMap, { agentId, serverId });
   const map = query.data && 'value' in query.data && query.data.value !== null ? query.data.value : undefined;
@@ -246,7 +168,7 @@ function SessionMapPanel({
     emptyText="Session Weaver has no record of this session. It appears here once its first turns are collected from this host." />;
 }
 
-/** The map of a session opened standalone by its short address (`s:<short>`), e.g. from a Steward citation. */
+/** Map of a session opened standalone by its short address (`s:<short>`), e.g. from a Steward citation. */
 export function SessionMapByAddress({ address }: { address: string }): ReactElement {
   const { navigation } = useBase();
   const query = useBaseQuery(baseSessionMap, { session: address });
@@ -262,7 +184,7 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
   query: ReturnType<typeof useBaseQuery<typeof baseSessionMap.input, typeof baseSessionMap.output>>;
   inAgentPanel: boolean;
   panelRef?: RefObject<View | null>;
-  agentAnchorElement?: unknown;
+  agentAnchorElement?: HostViewHandle;
   onOpen: (() => void) | undefined;
   emptyTitle: string;
   emptyText: string;
@@ -274,23 +196,23 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
   const panelRef = externalPanelRef ?? ownPanelRef;
   const jump = useChatJump(map, panelRef, inAgentPanel, agentAnchorElement);
   const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
-  const [reweaveNote, setReweaveNote] = useState<'weaving' | 'paused' | null>(null);
-  const [reweaveBase, setReweaveBase] = useState<{ signature: string; sawEmpty: boolean } | null>(null);
+  const [reweaveState, setReweaveState] = useState<ReweaveState>(IDLE_REWEAVE_STATE);
 
+  const chapters = map?.chapters ?? EMPTY_CHAPTERS;
   const sessionNodes = map?.nodes ?? [];
   const chapterGroups = map ? map.chapters.map((chapter) => ({ chapter, children: roadmapChildren(chapter, sessionNodes) })) : [];
-  const topics = useMemo(() => collectChapterTopics(map?.chapters ?? []), [map?.chapters]);
+  const topics = useMemo(() => collectChapterTopics(chapters), [chapters]);
   const liveChildren = liveRoadmapChildren(sessionNodes);
-  const allShown: RoadmapChild[] = [...chapterGroups.flatMap((g) => g.children), ...liveChildren];
-  const chaptersSignature = useMemo(
-    () => (map?.chapters ?? []).map((c) => `${c.position}:${c.tag ?? ''}:${c.title}:${c.last_turn}`).join('|'),
-    [map?.chapters],
-  );
+  const allShown: RoadmapChild[] = [...chapterGroups.flatMap((group) => group.children), ...liveChildren];
+  const currentSignature = useMemo(() => chaptersSignature(chapters), [chapters]);
+  const reweaveNote = reweaveNoteOf(reweaveState);
+
+  const chaptersRef = useRef(chapters);
+  chaptersRef.current = chapters;
 
   useEffect(() => {
     setSelectedTopic(null);
-    setReweaveNote(null);
-    setReweaveBase(null);
+    setReweaveState(IDLE_REWEAVE_STATE);
   }, [map?.session]);
 
   useEffect(() => {
@@ -300,24 +222,22 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
   }, [selectedTopic, topics]);
 
   useEffect(() => {
-    if (reweaveNote !== 'weaving' || reweaveBase === null) return;
-    if ((map?.chapters.length ?? 0) === 0) {
-      if (!reweaveBase.sawEmpty) setReweaveBase({ ...reweaveBase, sawEmpty: true });
-      return;
-    }
-    if (reweaveBase.sawEmpty || chaptersSignature !== reweaveBase.signature) {
-      setReweaveNote(null);
-      setReweaveBase(null);
-    }
-  }, [reweaveNote, reweaveBase, map?.chapters.length, chaptersSignature]);
+    if (reweaveState.status !== 'weaving') return;
+    setReweaveState((prev) => advanceReweave(prev, chapters, Date.now()));
+  }, [reweaveState.status, chapters, currentSignature]);
 
   useEffect(() => {
-    if (reweaveNote !== 'weaving') return;
+    if (reweaveState.status !== 'weaving') return;
     const timer = setInterval(() => {
+      const next = advanceReweave(reweaveState, chaptersRef.current, Date.now());
+      if (next.status !== 'weaving') {
+        setReweaveState(next);
+        return;
+      }
       void cache.invalidateQueries({ queryKey: ['task-base', host.id, 'session-map'] });
-    }, 3_500);
+    }, REWEAVE_POLL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [reweaveNote, cache, host.id]);
+  }, [reweaveState, cache, host.id]);
 
   const reweave = useMutation({
     mutationFn: () => {
@@ -326,13 +246,7 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
     },
     onSuccess(result) {
       setSelectedTopic(null);
-      if (result.weavingMode === 'paused') {
-        setReweaveNote('paused');
-        setReweaveBase(null);
-      } else {
-        setReweaveNote('weaving');
-        setReweaveBase({ signature: chaptersSignature, sawEmpty: false });
-      }
+      setReweaveState(startReweave(result.weavingMode, currentSignature, Date.now()));
       void cache.invalidateQueries({ queryKey: ['task-base', host.id, 'session-map'] });
     },
   });
@@ -380,6 +294,76 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
   </View>;
 }
 
+/** Accent-bar uppercase eyebrow shared by Overview and Outline headers. */
+function SectionEyebrow({ label, trailing }: { label: string; trailing?: ReactNode }): ReactElement {
+  const { colors } = useBase().theme;
+  return <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+    <View style={{ width: 2.5, height: 11, borderRadius: 1.5, backgroundColor: colors.accent }} />
+    <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>{label}</Txt>
+    {trailing !== undefined && <><Spacer />{trailing}</>}
+  </View>;
+}
+
+/** Shared Overview statement + optional active `/goal` callout used by both Explorer banner and Standalone rail. */
+function SessionOverviewSection({
+  header,
+  activeGoal,
+  showEmptyOverview = false,
+  compact = false,
+}: {
+  header: SessionMap['header'] | undefined;
+  activeGoal: string | null;
+  showEmptyOverview?: boolean;
+  compact?: boolean;
+}): ReactElement {
+  const { colors } = useBase().theme;
+  const [isSourcesOpen, setSourcesOpen] = useState(false);
+  const statement = header?.goal;
+
+  useEffect(() => {
+    setSourcesOpen(false);
+  }, [statement?.text]);
+
+  return <>
+    {statement ? (
+      <View style={{ gap: 4 }}>
+        <SectionEyebrow
+          label="Overview"
+          trailing={statement.sources.length > 0
+            ? <SourceChip count={statement.sources.length} isOpen={isSourcesOpen} onPress={() => setSourcesOpen(!isSourcesOpen)} />
+            : undefined}
+        />
+        <Txt size="small" style={{ fontWeight: '500' }}>{statement.text}</Txt>
+        {isSourcesOpen && <View style={{ marginTop: 2 }}>
+          <SourceList addresses={statement.sources} label={addressLabel} />
+        </View>}
+      </View>
+    ) : showEmptyOverview ? (
+      <View style={{ gap: 4 }}>
+        <SectionEyebrow label="Overview" />
+        <Txt size="row" tone="muted">No overview summary generated yet for this session.</Txt>
+      </View>
+    ) : null}
+    {activeGoal && (
+      <View style={{
+        paddingVertical: compact ? 7 : 8,
+        paddingHorizontal: compact ? 10 : 11,
+        borderRadius: 7,
+        borderWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.surface0,
+        gap: 5,
+      }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <ToneChip label="/goal" tone="accent" />
+          <Txt size="tiny" tone="muted" style={{ letterSpacing: 0.4 }}>Active goal</Txt>
+        </View>
+        <Txt size="row">{activeGoal}</Txt>
+      </View>
+    )}
+  </>;
+}
+
 /** Unified full-width header bar when Session Map is opened as a standalone dashboard screen. */
 function StandaloneHeader({ map, onOpen }: { map: SessionMap | undefined; onOpen: (() => void) | undefined }): ReactElement {
   const { openScreen } = useBase();
@@ -407,14 +391,14 @@ function StandaloneHeader({ map, onOpen }: { map: SessionMap | undefined; onOpen
   );
 }
 
-/** Standalone full-width workspace layout: Map timeline in main column, Overview & session context in side rail. */
+/** Standalone full-width workspace layout: Outline timeline in main column, Overview & session context in side rail. */
 function StandaloneMapBody({ map, topics, selectedTopic, onSelectTopic, outlineHeader, reweaveNote, chapterGroups, liveChildren, allShown, jump }: {
   map: SessionMap;
   topics: readonly ChapterTopic[];
   selectedTopic: string | null;
   onSelectTopic(key: string | null): void;
   outlineHeader: ReactNode;
-  reweaveNote: 'weaving' | 'paused' | null;
+  reweaveNote: ReweaveNote;
   chapterGroups: ReadonlyArray<{ chapter: Chapter; children: readonly RoadmapChild[] }>;
   liveChildren: readonly RoadmapChild[];
   allShown: readonly RoadmapChild[];
@@ -422,7 +406,6 @@ function StandaloneMapBody({ map, topics, selectedTopic, onSelectTopic, outlineH
 }): ReactElement {
   const { openScreen, theme: { colors } } = useBase();
   const isDesktop = useLayout() === 'desktop';
-  const activeGoal = map.active_goal ?? null;
   const state = map.bucket === 'done' ? undefined : (map.bucket as SessionState);
 
   const overviewCard = (
@@ -435,30 +418,7 @@ function StandaloneMapBody({ map, topics, selectedTopic, onSelectTopic, outlineH
       paddingVertical: 14,
       gap: 12,
     }}>
-      {map.header ? (
-        <OverviewBlock statement={map.header.goal} />
-      ) : (
-        <View style={{ gap: 4 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <View style={{ width: 2.5, height: 11, borderRadius: 1.5, backgroundColor: colors.accent }} />
-            <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Overview</Txt>
-          </View>
-          <Txt size="row" tone="muted">No overview summary generated yet for this session.</Txt>
-        </View>
-      )}
-      {activeGoal && (
-        <View style={{
-          paddingVertical: 8, paddingHorizontal: 11, borderRadius: 7,
-          borderWidth: 1, borderColor: colors.border,
-          backgroundColor: colors.surface0, gap: 5,
-        }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <ToneChip label="/goal" tone="accent" />
-            <Txt size="tiny" tone="muted" style={{ letterSpacing: 0.4 }}>Active goal</Txt>
-          </View>
-          <Txt size="row">{activeGoal}</Txt>
-        </View>
-      )}
+      <SessionOverviewSection header={map.header} activeGoal={map.active_goal ?? null} showEmptyOverview />
       <View style={{
         flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8,
         paddingTop: 10, borderTopWidth: 1, borderColor: colors.border,
@@ -509,189 +469,14 @@ function StandaloneMapBody({ map, topics, selectedTopic, onSelectTopic, outlineH
   );
 }
 
-function anchorSourceFor(kind: RoadmapChildKind | undefined): TurnAnchor['source'] {
-  if (kind === 'user') return 'user';
-  if (kind === 'tool' || kind === 'subagent' || kind === 'question') return 'tool';
-  return 'assistant';
-}
-
-/** Coordinates jumping from a roadmap item straight to that exact item inside the adjacent Paseo conversation window. */
-function useChatJump(
-  map: SessionMap | undefined,
-  panelRef: RefObject<View | null>,
-  inAgentPanel: boolean,
-  agentAnchorElement?: unknown,
-): JumpController {
-  const { host, openScreen } = useBase();
-  const readRecord = useRpc(baseRecord);
-  const cache = useQueryClient();
-
-  const [locating, setLocating] = useState<{ key: string; turn: number }>();
-  const [showLocatingBanner, setShowLocatingBanner] = useState(false);
-  const [locatedKey, setLocatedKey] = useState<string>();
-  const [notice, setNotice] = useState<JumpNotice>();
-
-  const abortRef = useRef<AbortController | null>(null);
-  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const locatedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearTimers = (): void => {
-    if (bannerTimerRef.current !== null) { clearTimeout(bannerTimerRef.current); bannerTimerRef.current = null; }
-    if (locatedTimerRef.current !== null) { clearTimeout(locatedTimerRef.current); locatedTimerRef.current = null; }
-  };
-
-  useEffect(() => {
-    abortRef.current?.abort();
-    clearTimers();
-    setLocating(undefined);
-    setShowLocatingBanner(false);
-    setLocatedKey(undefined);
-    setNotice(undefined);
-  }, [map?.session]);
-
-  useEffect(() => () => {
-    abortRef.current?.abort();
-    clearTimers();
-  }, []);
-
-  const cancel = (): void => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    if (bannerTimerRef.current !== null) { clearTimeout(bannerTimerRef.current); bannerTimerRef.current = null; }
-    setLocating(undefined);
-    setShowLocatingBanner(false);
-  };
-
-  const jump: JumpController['jump'] = ({ key, address, turn, kind, matchTexts, fallbackSummary }) => {
-    if (!inAgentPanel) {
-      const route = recordRoute(address);
-      if (route) openScreen(route);
-      return;
-    }
-
-    cancel();
-    setNotice(undefined);
-    setLocatedKey(undefined);
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setLocating({ key, turn });
-    bannerTimerRef.current = setTimeout(() => {
-      if (!controller.signal.aborted) setShowLocatingBanner(true);
-    }, LOCATING_BANNER_DELAY_MS);
-
-    void (async () => {
-      try {
-        const panelElement = panelRef.current as unknown as HTMLElement | null;
-        const turnRatio = Math.max(0, Math.min(1, turn / Math.max(1, map?.turns ?? turn)));
-
-        if (Platform.OS !== 'web') {
-          if (bannerTimerRef.current !== null) { clearTimeout(bannerTimerRef.current); bannerTimerRef.current = null; }
-          setLocating(undefined);
-          setShowLocatingBanner(false);
-          setNotice({ turn, address, reason: 'no_chat' });
-          return;
-        }
-
-        // Fast path: server-extracted item needles jump directly to that exact message/tool with zero extra RPC.
-        let anchors = buildDirectAnchors(matchTexts ?? [], anchorSourceFor(kind), fallbackSummary);
-        if (anchors.length === 0) {
-          const res = await cache.fetchQuery({
-            queryKey: ['task-base', host.id, 'record', { address }],
-            queryFn: () => readRecord({ address }),
-            staleTime: Infinity,
-          });
-          if (controller.signal.aborted) return;
-          const record = res && 'value' in res ? res.value : null;
-          if (record?.kind === 'item') {
-            anchors = buildDirectAnchors([record.text], anchorSourceFor(kind), fallbackSummary);
-          } else if (record?.kind === 'turn') {
-            anchors = buildTurnAnchors(record.items, fallbackSummary);
-          }
-        }
-
-        const outcome = await jumpToTurnInChat({ panelElement, agentAnchorElement, anchors, turnRatio, signal: controller.signal });
-        if (controller.signal.aborted) return;
-
-        if (bannerTimerRef.current !== null) { clearTimeout(bannerTimerRef.current); bannerTimerRef.current = null; }
-        setLocating(undefined);
-        setShowLocatingBanner(false);
-
-        if (outcome.status === 'jumped') {
-          setLocatedKey(key);
-          locatedTimerRef.current = setTimeout(() => setLocatedKey((cur) => (cur === key ? undefined : cur)), LOCATED_BADGE_MS);
-        } else if (outcome.status === 'not_found') {
-          setNotice({ turn, address, reason: outcome.reason });
-        }
-      } catch {
-        if (controller.signal.aborted) return;
-        if (bannerTimerRef.current !== null) { clearTimeout(bannerTimerRef.current); bannerTimerRef.current = null; }
-        setLocating(undefined);
-        setShowLocatingBanner(false);
-        setNotice({ turn, address, reason: 'no_record' });
-      }
-    })();
-  };
-
-  return {
-    locatingKey: locating?.key,
-    locatingTurn: locating?.turn,
-    showLocatingBanner,
-    locatedKey,
-    notice,
-    jump,
-    cancel,
-    dismissNotice: () => setNotice(undefined),
-  };
-}
-
-/**
- * Overview section (top surface1 banner pinned above the Explorer Outline): stacked editorial Overview summary,
- * plus an optional accented `/goal` callout card only when `/goal` is active.
- */
-function Top({ map }: {
-  map: SessionMap | undefined;
-}): ReactElement {
-  const { colors } = useBase().theme;
-  const hasOverview = Boolean(map?.header);
+/** Top surface1 banner pinned above the Explorer Outline. */
+function Top({ map }: { map: SessionMap | undefined }): ReactElement {
   const activeGoal = map?.active_goal ?? null;
-
-  if (!hasOverview && !activeGoal) {
+  if (!map?.header && !activeGoal) {
     return <View />;
   }
-
   return <View style={{ paddingVertical: 11, gap: 8 }}>
-    {map?.header && <OverviewBlock statement={map.header.goal} />}
-    {activeGoal && <View style={{
-      paddingVertical: 7, paddingHorizontal: 10, borderRadius: 7,
-      borderWidth: 1, borderColor: colors.border,
-      backgroundColor: colors.surface0, gap: 5,
-    }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        <ToneChip label="/goal" tone="accent" />
-        <Txt size="tiny" tone="muted" style={{ letterSpacing: 0.4 }}>Active goal</Txt>
-      </View>
-      <Txt size="row">{activeGoal}</Txt>
-    </View>}
-  </View>;
-}
-
-/** Stacked editorial Overview block: crisp tracked eyebrow + right-aligned source count + full-width wrapped text. */
-function OverviewBlock({ statement }: { statement: SessionMap['chapters'][number]['asked'] }): ReactElement {
-  const { colors } = useBase().theme;
-  const [isOpen, setOpen] = useState(false);
-  return <View style={{ gap: 4 }}>
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-      <View style={{ width: 2.5, height: 11, borderRadius: 1.5, backgroundColor: colors.accent }} />
-      <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Overview</Txt>
-      <Spacer />
-      {statement.sources.length > 0 && <SourceChip count={statement.sources.length} isOpen={isOpen} onPress={() => setOpen(!isOpen)} />}
-    </View>
-    <Txt size="small" style={{ fontWeight: '500' }}>
-      {statement.text}
-    </Txt>
-    {isOpen && <View style={{ marginTop: 2 }}>
-      <SourceList addresses={statement.sources} label={addressLabel} />
-    </View>}
+    <SessionOverviewSection header={map?.header} activeGoal={activeGoal} compact />
   </View>;
 }
 
@@ -744,7 +529,7 @@ function JumpLink({ label, accessibilityLabel, isActive, onPress }: {
   </Pressable>;
 }
 
-/** Subtle pinned footer bar shown only while paging older history or if a turn cannot be matched in the chat window. */
+/** Subtle pinned footer bar shown while paging older history or when a turn cannot be matched in chat. */
 function JumpBanner({ jump }: { jump: JumpController }): ReactElement | null {
   const { openScreen, theme: { colors } } = useBase();
   if (jump.showLocatingBanner && jump.locatingTurn !== undefined) {
@@ -930,17 +715,9 @@ function TopicFilterStrip({
   );
 }
 
-type ReweaveController = {
-  isBusy: boolean;
-  note: 'weaving' | 'paused' | null;
-  error?: string;
-  trigger(): void;
-};
-
 /**
  * Header of the Outline section: `OUTLINE` eyebrow + `Re-weave` action + session-wide topic filter strip.
- * Pinned directly above the scrollable timeline in Explorer mode so users always keep 1-click topic filtering
- * within reach even on 30+ chapter sessions.
+ * Pinned directly above the scrollable timeline in Explorer mode so 1-click topic filtering stays within reach.
  */
 function OutlineHeader({
   hasChapters,
@@ -964,11 +741,9 @@ function OutlineHeader({
 
   return (
     <View style={{ gap: 7, paddingTop: pinned ? 10 : 0, paddingBottom: pinned ? 9 : 8 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-        <View style={{ width: 2.5, height: 11, borderRadius: 1.5, backgroundColor: colors.accent }} />
-        <Txt size="tiny" tone="muted" style={{ fontWeight: '700', letterSpacing: 0.9, textTransform: 'uppercase' }}>Outline</Txt>
-        <Spacer />
-        {hasChapters && (
+      <SectionEyebrow
+        label="Outline"
+        trailing={hasChapters ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Re-weave session map"
@@ -993,8 +768,8 @@ function OutlineHeader({
               {reweave.isBusy ? 'Weaving…' : 'Re-weave'}
             </Txt>
           </Pressable>
-        )}
-      </View>
+        ) : undefined}
+      />
       {reweave.note === 'paused' && (
         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
           <Txt size="label" tone="warning">Queued — context weaving is paused.</Txt>
@@ -1013,10 +788,7 @@ function OutlineHeader({
 }
 
 /**
- * Outline section body (surface0): Legend + 3-level chronological timeline:
- *   Level 1: Chapters along a recency-graded timeline rail (single-row number + solid tag badge + title + turn span).
- *   Level 2: LLM-summarized turn headers inside each chapter (history collapsed, only current turn expanded by default).
- *   Level 3: Item-level anchors that jump directly inside Paseo's conversation window.
+ * Outline section body: Legend + 3-level chronological timeline (chapters -> LLM turn headers -> item anchors).
  */
 function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, reweaveNote, chapterGroups, liveChildren, allShown, jump, standalone = false }: {
   map: SessionMap;
@@ -1024,7 +796,7 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
   selectedTopic: string | null;
   onSelectTopic(key: string | null): void;
   outlineHeader?: ReactNode;
-  reweaveNote: 'weaving' | 'paused' | null;
+  reweaveNote: ReweaveNote;
   chapterGroups: ReadonlyArray<{ chapter: Chapter; children: readonly RoadmapChild[] }>;
   liveChildren: readonly RoadmapChild[];
   allShown: readonly RoadmapChild[];
@@ -1055,7 +827,6 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
       ? `chapter/${visibleChapterGroups[visibleChapterGroups.length - 1]!.chapter.position}`
       : '';
 
-  // Default-open turn: only the very latest turn inside the current/latest Level-1 node.
   const latestChildren = hasLiveSection
     ? liveChildren
     : visibleChapterGroups.length > 0
@@ -1084,8 +855,8 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
       const isCurrentNode = chapterKey === currentChapterKey;
       const rawDotOpacity = railDotOpacity(index, totalTimelineNodes);
       const rawTitleOpacity = railTitleOpacity(index, totalTimelineNodes);
-      const dotOpacity = isTopicFiltered ? Math.max(rawDotOpacity, 0.88) : rawDotOpacity;
-      const titleOpacity = isTopicFiltered ? Math.max(rawTitleOpacity, 0.94) : rawTitleOpacity;
+      const dotOpacity = isTopicFiltered ? Math.max(rawDotOpacity, FILTERED_MIN_DOT_OPACITY) : rawDotOpacity;
+      const titleOpacity = isTopicFiltered ? Math.max(rawTitleOpacity, FILTERED_MIN_TITLE_OPACITY) : rawTitleOpacity;
       const topic = chapterTopicOf(chapter.tag, topics);
       const node = <ChapterNode key={chapter.position} chapter={chapter} topic={topic} canFilterTopics={canFilterTopics}
         isTopicSelected={topic !== undefined && selectedTopic === topic.key} onToggleTopic={toggleTopic}
@@ -1106,10 +877,7 @@ function Roadmap({ map, topics, selectedTopic, onSelectTopic, outlineHeader, rew
   </View>;
 }
 
-/**
- * Vertical timeline rail beside a Level-1 node: current dot is accented at full opacity; historical dots use
- * `colors.foreground` faded smoothly from near (darker/crisper) to far (lighter/softer) via `dotOpacity`.
- */
+/** Vertical timeline rail beside a Level-1 node with recency-faded historical dots and accented current dot. */
 function Rail({ isFirst, isLast, isCurrent, dotOpacity, surfaceBg }: {
   isFirst: boolean; isLast: boolean; isCurrent: boolean; dotOpacity: number; surfaceBg: string;
 }): ReactElement {
@@ -1208,7 +976,7 @@ function TurnNode({ group, isOpen, onToggle, jump }: {
 }
 
 /**
- * Level-1 chapter node on the roadmap rail: compact single-row header with chapter number, optional solid-color topic
+ * Level-1 chapter node on the roadmap rail: single-row header with chapter number, optional solid-color topic
  * tag badge, full title on the same line, optional `open` chip, and right-aligned turn-span jump.
  */
 function ChapterNode({
@@ -1241,9 +1009,9 @@ function ChapterNode({
   const chapterSuffix = isLocating ? ' …' : isLocated ? ' ✓' : ' ›';
   const firstChild = turnGroups[0]?.items[0];
   const hasChildren = turnGroups.length > 0;
-  const effectiveTitleOpacity = isCurrent ? 1 : (isOpen || isHovered) ? Math.max(titleOpacity, 0.92) : titleOpacity;
-  const positionOpacity = isCurrent ? 1 : Math.min(1, effectiveTitleOpacity + 0.12);
-  const tagOpacity = isCurrent || isOpen || isHovered || isTopicSelected ? 1 : Math.max(0.62, titleOpacity + 0.1);
+  const effectiveTitleOpacity = isCurrent ? 1 : (isOpen || isHovered) ? Math.max(titleOpacity, ACTIVE_MIN_TITLE_OPACITY) : titleOpacity;
+  const positionOpacity = isCurrent ? 1 : Math.min(1, effectiveTitleOpacity + POSITION_OPACITY_BOOST);
+  const tagOpacity = isCurrent || isOpen || isHovered || isTopicSelected ? 1 : Math.max(MIN_TAG_OPACITY, titleOpacity + TAG_OPACITY_BOOST);
 
   const jumpButton = (
     <JumpLink label={`${turnsLabel}${chapterSuffix}`}
@@ -1353,7 +1121,7 @@ function LiveChapterNode({ turnGroups, isFirst, isOpen, onToggle, isTurnOpen, on
   </View>;
 }
 
-/** Compact one-line legend placed below Overview and above the timeline, showing only node kinds in this session. */
+/** Compact one-line legend placed above the timeline, showing only node kinds present in this session. */
 function RoadmapLegend({ items }: { items: readonly RoadmapChild[] }): ReactElement | null {
   const present = new Set<LegendKey>();
   for (const item of items) {

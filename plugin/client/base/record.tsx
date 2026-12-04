@@ -1,8 +1,8 @@
 import type { RpcOutput } from '@getpaseo/plugin';
 import type { PluginScreenProps } from '@getpaseo/plugin/client';
 import { Markdown } from '@getpaseo/plugin/client/ui';
-import { useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { Pressable, ScrollView, View } from 'react-native';
+import { useState, type ReactElement, type ReactNode } from 'react';
+import { Pressable, View } from 'react-native';
 
 import { chapterAddress } from '../../../src/context/address.ts';
 import { baseRecord, baseSessionMap } from '../../shared/base.ts';
@@ -10,68 +10,25 @@ import { actorLabel, opLabel } from '../labels.ts';
 
 import { projectRoute, recordRoute, SCREENS, sessionMapRoute } from './address.ts';
 import { useBase, useBaseQuery, useNow } from './data.ts';
-import { layoutFor } from './layout.ts';
 import { addressLabel, citedRange, sessionOf } from './record-model.ts';
-import { stamp, timeSpan, turnOf, turnSpan } from './session-map-model.ts';
+import { stamp, timeSpan, turnOf, turnSpan, type Chapter, type MomentKind, type SessionMap } from './session-map-model.ts';
 import {
-  Button, HeaderBar, LayoutProvider, LinkButton, Loaded, Screen, ScrollTarget, ScrollTargetsProvider, SESSION_STATE_LABELS, SessionMark, SourceChip, SourceList, Spacer,
+  Button, HeaderBar, LinkButton, Loaded, Screen, ScrollTarget, SESSION_STATE_LABELS, SessionMark, SourceChip, SourceList, Spacer,
   ToneChip, Txt, useUiFont, type SessionState,
 } from './ui.tsx';
 
-export { ScrollTarget };
-
-// The record viewer: one screen for every evidence address `base.record` reads, a turn, one item of a turn, a chapter,
-// an excerpt, a digest, a change or a question. Refused text is flagged where it stands, never hidden or reworded.
-// `RecordBody` is the record alone, for a page or the Session map to show in place.
+// Record viewer screen for evidence addresses read through `base.record`. Refused text stays flagged in place.
 
 type Evidence = NonNullable<Extract<RpcOutput<typeof baseRecord>, { value: unknown }>['value']>;
 type Of<Kind extends Evidence['kind']> = Extract<Evidence, { kind: Kind }>;
-export type SessionMap = NonNullable<Extract<RpcOutput<typeof baseSessionMap>, { value: unknown }>['value']>;
-export type Chapter = SessionMap['chapters'][number];
-type MomentKind = Chapter['key_moments'][number]['kind'];
 
 const KIND_LABELS: Record<Evidence['kind'], string> = {
   turn: 'Turn', item: 'Item', chapter: 'Chapter', chunk: 'Source excerpt', digest: 'Session digest', event: 'Change', question: 'Question',
 };
 const MOMENT_LABELS: Record<MomentKind, string> = { decision: 'decision', result: 'result', failure: 'failure', pivot: 'turn of direction' };
 const DIGEST_SECTIONS = { decisions: 'Decisions', progress: 'Progress', todos_added: 'Tasks added', todos_done: 'Tasks done', blockers: 'Blockers' } as const;
-// Compact frame used by the Explorer side panel beside Paseo's chat window.
-const COLUMN_WIDTH = 760;
-// The width of the "You" and "Agent" column of a turn.
+// Width of the "You" / "Agent" speaker column inside a turn.
 const SPEAKER_WIDTH = 50;
-
-/**
- * Compact side-panel frame used when the Session map sits beside Paseo's chat in the Explorer: `top` stays put
- * (or scrolls with the body on a phone when `scrollTopOnPhone` is set), the rest scrolls, and `ScrollTarget`
- * scrolls into view once laid out. Standalone dashboard screens use `Screen` + `HeaderBar` instead.
- */
-export function Frame({ top, subheader, scrollTopOnPhone = false, children }: { top: ReactNode; subheader?: ReactNode; scrollTopOnPhone?: boolean; children: ReactNode }): ReactElement {
-  const { theme: { colors }, layout: host } = useBase();
-  const [width, setWidth] = useState<number>();
-  const scroll = useRef<ScrollView>(null);
-  const content = useRef<View>(null);
-  const layout = width === undefined ? undefined : layoutFor(width, host.compact);
-  const column = { width: '100%', maxWidth: COLUMN_WIDTH, alignSelf: 'center', paddingHorizontal: layout === 'desktop' ? 16 : 12 } as const;
-  const isScrollingTop = scrollTopOnPhone && layout === 'phone';
-  const header = <View style={{ backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}><View style={column}>{top}</View></View>;
-  const pinnedSubheader = subheader ? <View style={{ backgroundColor: colors.surface0, borderBottomWidth: 1, borderColor: colors.border }}><View style={column}>{subheader}</View></View> : null;
-  return <View onLayout={(event) => {
-    const next = Math.round(event.nativeEvent.layout.width);
-    setWidth((prev) => (prev === next ? prev : next));
-  }} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
-    {layout && <LayoutProvider value={layout}><ScrollTargetsProvider value={{ scroll, content }}>
-      {!isScrollingTop && header}
-      {!isScrollingTop && pinnedSubheader}
-      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isScrollingTop ? 0 : 8, paddingBottom: 20 }}>
-        <View ref={content} collapsable={false}>
-          {isScrollingTop && header}
-          {isScrollingTop && pinnedSubheader}
-          <View style={column}>{children}</View>
-        </View>
-      </ScrollView>
-    </ScrollTargetsProvider></LayoutProvider>}
-  </View>;
-}
 
 /** The kind of a key moment as a mark: a diamond, a green dot, a red square, a corner turning. */
 function MomentMark({ kind }: { kind: MomentKind }): ReactElement {
@@ -88,8 +45,8 @@ function MomentMark({ kind }: { kind: MomentKind }): ReactElement {
   }[kind]]} />;
 }
 
-/** A key moment: its mark, what happened, and its kind and turn. Pressed, it opens that turn, in place or in the viewer. */
-export function MomentRow({ moment, isOpen, onPress }: { moment: Chapter['key_moments'][number]; isOpen: boolean; onPress(): void }): ReactElement {
+/** A key moment: its mark, what happened, and its kind and turn. */
+function MomentRow({ moment, isOpen, onPress }: { moment: Chapter['key_moments'][number]; isOpen: boolean; onPress(): void }): ReactElement {
   const { colors } = useBase().theme;
   const [isHovered, setHovered] = useState(false);
   return <Pressable accessibilityRole="button" accessibilityState={{ expanded: isOpen }} accessibilityLabel={`${MOMENT_LABELS[moment.kind]}: ${moment.text}, turn ${turnOf(moment.turn)}`}
@@ -103,17 +60,8 @@ export function MomentRow({ moment, isOpen, onPress }: { moment: Chapter['key_mo
   </Pressable>;
 }
 
-/** What each mark means, under a list of chapters. */
-export function MomentLegend(): ReactElement {
-  return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, rowGap: 4, marginTop: 10 }}>
-    {(Object.keys(MOMENT_LABELS) as MomentKind[]).map((kind) => <View key={kind} style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-      <MomentMark kind={kind} /><Txt size="label" tone="muted">{MOMENT_LABELS[kind]}</Txt>
-    </View>)}
-  </View>;
-}
-
 /** A label and its sentence, as a chapter states what was asked and how it ended. */
-export function Statement({ label, text, width, trailing }: { label: string; text: string; width: number; trailing?: ReactNode }): ReactElement {
+function Statement({ label, text, width, trailing }: { label: string; text: string; width: number; trailing?: ReactNode }): ReactElement {
   return <View style={{ flexDirection: 'row', alignItems: 'flex-start', columnGap: 8 }}>
     <Txt size="row" tone="muted" style={{ width, flexShrink: 0 }}>{label}</Txt>
     <Txt size="row" style={{ flex: 1, minWidth: 0 }}>{text}</Txt>
@@ -223,8 +171,8 @@ function TurnView({ record, hasHeading }: { record: Of<'turn'>; hasHeading: bool
   </View>;
 }
 
-/** One turn read on its own, for the Session map and a chapter's outline to show in place. */
-export function TurnRecord({ address, hasHeading = true }: { address: string; hasHeading?: boolean }): ReactElement {
+/** One turn read on its own, shown in place under an item or chapter turn outline. */
+function TurnRecord({ address, hasHeading = true }: { address: string; hasHeading?: boolean }): ReactElement {
   const turn = useBaseQuery(baseRecord, { address });
   return <Loaded query={turn}>{(record) => record?.kind === 'turn'
     ? <TurnView record={record} hasHeading={hasHeading} />
@@ -295,14 +243,6 @@ function TurnOutline({ record }: { record: Of<'chapter'> }): ReactElement {
     })}
     {record.turns.length === 0 && <Txt size="small" tone="muted">No turn of this chapter is recorded.</Txt>}
   </View>;
-}
-
-/** The outline of a chapter's turns, read by its address: what the Session map opens under a chapter. */
-export function ChapterOutline({ address }: { address: string }): ReactElement {
-  const chapter = useBaseQuery(baseRecord, { address });
-  return <Loaded query={chapter}>{(record) => record?.kind === 'chapter'
-    ? <TurnOutline record={record} />
-    : <Txt size="small" tone="muted">This chapter is no longer in the session’s map.</Txt>}</Loaded>;
 }
 
 function ChapterView({ record }: { record: Of<'chapter'> }): ReactElement {
@@ -392,8 +332,8 @@ function EventView({ record }: { record: Of<'event' | 'question'> }): ReactEleme
   </View>;
 }
 
-/** The record at `address`, drawn by its kind; what a page embeds to show evidence in place. */
-export function RecordBody({ address }: { address: string }): ReactElement {
+/** The record at `address`, drawn by its kind. */
+function RecordBody({ address }: { address: string }): ReactElement {
   const query = useBaseQuery(baseRecord, { address });
   return <Loaded query={query}>{(record) => {
     if (record === null) return <View style={{ paddingTop: 10 }}><Txt tone="muted">Nothing is recorded at {address} any more.</Txt></View>;

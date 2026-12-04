@@ -1,14 +1,40 @@
-import type { PluginButton, PluginButtonRegistration, PluginClientContext } from '@getpaseo/plugin/client';
+import type { RpcOutput } from '@getpaseo/plugin';
 
-// What the Session map panel and the record viewer compute for display, kept apart from their views so it can be
-// tested: how times and turn spans are formatted, how each chapter's Level-2 item-level roadmap nodes are assembled
-// for direct jumping inside Paseo's session window, and the composer pill that follows Paseo's agents.
+import type { baseSessionMap } from '../../shared/base.ts';
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const pad = (value: number): string => String(value).padStart(2, '0');
+// Pure Session Map domain model: contract types, timestamp/turn formatting, topic palette & filtering,
+// outline node assembly, recency rail opacity curves, and the reweave completion state machine.
 
-export type MomentKind = 'decision' | 'result' | 'failure' | 'pivot';
-export type SessionNodeKind = 'user' | 'output' | 'tool' | 'subagent' | 'question';
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const SINGLE_HISTORY_DOT_OPACITY = 0.72;
+const MIN_HISTORY_DOT_OPACITY = 0.2;
+const HISTORY_DOT_OPACITY_SPAN = 0.62;
+const SINGLE_HISTORY_TITLE_OPACITY = 0.78;
+const MIN_HISTORY_TITLE_OPACITY = 0.38;
+const HISTORY_TITLE_OPACITY_SPAN = 0.5;
+
+export const REWEAVE_POLL_INTERVAL_MS = 3_500;
+export const REWEAVE_TIMEOUT_MS = 120_000;
+
+/**
+ * Eight rich, high-contrast hues assigned in order of first appearance within a session, engineered for
+ * crisp white label text (`#ffffff`) across both light and dark Paseo themes without hash collisions.
+ */
+export const CHAPTER_TAG_PALETTE = [
+  '#4f6ef7',
+  '#0f8f66',
+  '#c97214',
+  '#7c5ce0',
+  '#cf4877',
+  '#0e8599',
+  '#cf5c36',
+  '#5c6b82',
+] as const;
+
+export type SessionMap = NonNullable<Extract<RpcOutput<typeof baseSessionMap>, { value: unknown }>['value']>;
+export type Chapter = SessionMap['chapters'][number];
+export type MomentKind = Chapter['key_moments'][number]['kind'];
+export type SessionNodeKind = NonNullable<SessionMap['nodes']>[number]['kind'];
 export type RoadmapChildKind = SessionNodeKind | 'summary';
 
 /** Minimal key-moment shape used when falling back on maps with no raw turn items stored. */
@@ -27,27 +53,61 @@ export type MapChapter = {
   closed: boolean;
 };
 
-/**
- * Eight rich, high-contrast hues assigned in order of first appearance within a session, engineered specifically for
- * crisp white label text (`#ffffff`) across both light and dark Paseo themes without hash collisions.
- */
-export const CHAPTER_TAG_PALETTE = [
-  '#4f6ef7',
-  '#0f8f66',
-  '#c97214',
-  '#7c5ce0',
-  '#cf4877',
-  '#0e8599',
-  '#cf5c36',
-  '#5c6b82',
-] as const;
-
 export type ChapterTopic = {
   key: string;
   label: string;
   color: string;
   count: number;
 };
+
+/** Server-extracted item-level node belonging to a chapter (or live unmapped turn when `chapter === null`). */
+export type SessionNode = {
+  key: string;
+  chapter: number | null;
+  kind: SessionNodeKind;
+  status?: 'ok' | 'failed';
+  text: string;
+  turn: number;
+  address: string;
+  match_texts: readonly string[];
+};
+
+/** One Level-3 item anchor inside a Level-2 turn group, jumping directly to its item/turn inside Paseo chat. */
+export type RoadmapChild = {
+  key: string;
+  kind: RoadmapChildKind;
+  status?: 'ok' | 'failed';
+  text: string;
+  turn: number;
+  address: string;
+  matchTexts: readonly string[];
+};
+
+/** One LLM-generated high-level header for a single turn. */
+export type TurnHeader = {
+  turn: number;
+  title: string;
+};
+
+/** One Level-2 turn header inside a Level-1 chapter, expanding to show that turn's Level-3 item anchors. */
+export type TurnGroup = {
+  key: string;
+  turn: number;
+  title: string;
+  items: RoadmapChild[];
+};
+
+export type ReweaveWeavingMode = 'auto' | 'on_demand' | 'paused';
+export type ReweaveNote = 'weaving' | 'paused' | null;
+
+export type ReweaveState =
+  | { status: 'idle' }
+  | { status: 'paused' }
+  | { status: 'weaving'; baselineSignature: string; sawEmpty: boolean; startedAt: number };
+
+export const IDLE_REWEAVE_STATE: ReweaveState = { status: 'idle' };
+
+export type ReweaveChapterSnapshot = Pick<MapChapter, 'position' | 'tag' | 'title' | 'last_turn'>;
 
 /** Canonical lookup key for a chapter topic tag (`null` when absent or blank). */
 export function normalizeTopicKey(tag: string | null | undefined): string | null {
@@ -99,53 +159,18 @@ export function filterChaptersByTopic<T extends { chapter: { tag?: string | null
   return groups.filter((group) => normalizeTopicKey(group.chapter.tag) === selectedKey);
 }
 
-/** Server-extracted item-level node belonging to a chapter (or live unmapped turn when `chapter === null`). */
-export type SessionNode = {
-  key: string;
-  chapter: number | null;
-  kind: SessionNodeKind;
-  status?: 'ok' | 'failed';
-  text: string;
-  turn: number;
-  address: string;
-  match_texts: readonly string[];
-};
-
-/** One Level-3 item anchor inside a Level-2 turn group, jumping directly to its item/turn inside Paseo chat. */
-export type RoadmapChild = {
-  key: string;
-  kind: RoadmapChildKind;
-  status?: 'ok' | 'failed';
-  text: string;
-  turn: number;
-  address: string;
-  matchTexts: readonly string[];
-};
-
-/** One LLM-generated high-level header for a single turn. */
-export type TurnHeader = {
-  turn: number;
-  title: string;
-};
-
-/** One Level-2 turn header inside a Level-1 chapter, expanding to show that turn's Level-3 item anchors. */
-export type TurnGroup = {
-  key: string;
-  turn: number;
-  title: string;
-  items: RoadmapChild[];
-};
-
-/** A moment in the reader's time zone, as the mockups write it: `28 Nov 09:15`, with the year when it is not this one. */
+/** A moment in the reader's time zone (`28 Nov 09:15`, with the year only when it differs from `now`). */
 export function stamp(at: string, now: number): string {
   const date = new Date(at);
   const year = date.getFullYear() === new Date(now).getFullYear() ? '' : ' ' + date.getFullYear();
-  return `${date.getDate()} ${MONTHS[date.getMonth()]}${year} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${date.getDate()} ${MONTHS[date.getMonth()]}${year} ${hours}:${minutes}`;
 }
 
 /**
- * When a chapter ran: `28 Nov 09:15–17:30`, `22 Nov 11:05–24 Nov 16:20` across days, `30 Nov 09:40–now` while it is
- * open. `null` when its first turn has no time.
+ * When a chapter ran: `28 Nov 09:15–17:30`, `22 Nov 11:05–24 Nov 16:20` across days, `30 Nov 09:40–now` while open.
+ * Returns `null` when its first turn has no timestamp.
  */
 export function timeSpan(startedAt: string | null, endedAt: string | null, isOpen: boolean, now: number): string | null {
   if (startedAt === null) return null;
@@ -153,8 +178,9 @@ export function timeSpan(startedAt: string | null, endedAt: string | null, isOpe
   if (isOpen) return start + '–now';
   const end = endedAt === null ? start : stamp(endedAt, now);
   if (end === start) return start;
-  const day = (text: string): string => text.slice(0, text.lastIndexOf(' '));
-  return start + '–' + (day(end) === day(start) ? end.slice(end.lastIndexOf(' ') + 1) : end);
+  const startDay = start.slice(0, start.lastIndexOf(' '));
+  const endDay = end.slice(0, end.lastIndexOf(' '));
+  return start + '–' + (endDay === startDay ? end.slice(end.lastIndexOf(' ') + 1) : end);
 }
 
 /** The number of the turn an address names: `44` for `s:9e3779b1#44` or `s:9e3779b1@studio#44.2`. */
@@ -194,9 +220,8 @@ function toChild(node: SessionNode): RoadmapChild {
 }
 
 /**
- * Derives the Level-2 child nodes shown under a chapter in the Session map roadmap.
- * Prefers server-extracted item-level nodes (5 structural roles with exact `turn.item` addresses and match needles).
- * Falls back to `key_moments` or `chapterSummary` when a session has no extracted raw item events.
+ * Derives the item-level child nodes shown under a chapter in the Session map outline.
+ * Prefers server-extracted item-level nodes, falling back to `key_moments` or a single summary node.
  */
 export function roadmapChildren(chapter: MapChapter, sessionNodes: readonly SessionNode[] = []): RoadmapChild[] {
   const extracted = sessionNodes.filter((node) => node.chapter === chapter.position);
@@ -251,7 +276,7 @@ export function liveRoadmapChildren(sessionNodes: readonly SessionNode[] = []): 
 /**
  * Groups a chapter's Level-3 item anchors into chronological Level-2 turn headers (`t<N>`).
  * Prefers the LLM-synthesized high-level turn header when available, falling back to the turn's
- * user prompt, primary output, or first item while a new turn is still awaiting summarization.
+ * user prompt, primary output, or first item while a new turn awaits summarization.
  */
 export function groupByTurn(
   children: readonly RoadmapChild[],
@@ -287,242 +312,71 @@ export function groupByTurn(
   });
 }
 
-/**
- * Computes timeline rail dot opacity by recency (newest = 1.0, fading smoothly from 0.82 for the most recent
- * historical chapter down to 0.20 for the earliest chapter). Works naturally in both light and dark themes.
- */
+function recencyOpacity(
+  index: number,
+  total: number,
+  singleHistoryOpacity: number,
+  minHistoryOpacity: number,
+  historySpan: number,
+): number {
+  if (total <= 1 || index >= total - 1) return 1;
+  const historyCount = total - 1;
+  if (historyCount === 1) return singleHistoryOpacity;
+  const recency = Math.max(0, Math.min(1, index / (historyCount - 1)));
+  return Number((minHistoryOpacity + historySpan * recency).toFixed(2));
+}
+
+/** Timeline rail dot opacity by recency (newest = 1.0, fading from 0.82 down to 0.20 for earliest history). */
 export function railDotOpacity(index: number, total: number): number {
-  if (total <= 1 || index >= total - 1) return 1;
-  const historyCount = total - 1;
-  if (historyCount === 1) return 0.72;
-  const recency = Math.max(0, Math.min(1, index / (historyCount - 1)));
-  return Number((0.2 + 0.62 * recency).toFixed(2));
+  return recencyOpacity(index, total, SINGLE_HISTORY_DOT_OPACITY, MIN_HISTORY_DOT_OPACITY, HISTORY_DOT_OPACITY_SPAN);
 }
 
-/**
- * Computes chapter title opacity by recency to mirror `railDotOpacity` in a readable grayscale curve:
- * newest/current = 1.0, fading smoothly from 0.88 for the most recent historical chapter down to 0.38
- * for the earliest historical chapter. Works naturally in both light and dark themes.
- */
+/** Chapter title opacity by recency mirroring `railDotOpacity` (newest = 1.0, fading from 0.88 down to 0.38). */
 export function railTitleOpacity(index: number, total: number): number {
-  if (total <= 1 || index >= total - 1) return 1;
-  const historyCount = total - 1;
-  if (historyCount === 1) return 0.78;
-  const recency = Math.max(0, Math.min(1, index / (historyCount - 1)));
-  return Number((0.38 + 0.5 * recency).toFixed(2));
+  return recencyOpacity(index, total, SINGLE_HISTORY_TITLE_OPACITY, MIN_HISTORY_TITLE_OPACITY, HISTORY_TITLE_OPACITY_SPAN);
 }
 
-type Agent = {
-  id: string;
-  workspaceId?: string | null;
-  background?: boolean;
-  lastActivityAt?: string | null;
-  updatedAt?: string | null;
-};
-
-export type WorkspaceAgentInfo = {
-  id: string;
-  workspaceId: string;
-  background?: boolean;
-  activityAt?: string | null;
-};
-
-/**
- * Tracks all agents per workspace, mounted composer pill anchors, and the last active agent for each workspace so a
- * single Explorer `Session map` panel cleanly follows whichever agent window is active without duplicating tabs.
- */
-export type WorkspaceAgentTracker = {
-  setAgents(agents: readonly WorkspaceAgentInfo[]): void;
-  upsertAgent(agent: WorkspaceAgentInfo): void;
-  removeAgent(agentId: string): void;
-  agentsIn(workspaceId: string): readonly string[];
-  select(workspaceId: string, agentId: string): void;
-  setPillElement(workspaceId: string, agentId: string, element: unknown): void;
-  getPillElement(workspaceId: string, agentId: string): unknown;
-  pillElementsIn(workspaceId: string): ReadonlyArray<{ agentId: string; element: unknown }>;
-  /** Notifies subscribers that a mounted pill's visibility changed without replacing its element ref. */
-  ping(): void;
-  resolveActive(workspaceId: string, detectedAgentId?: string | null): string | undefined;
-  subscribe(listener: () => void): () => void;
-  getVersion(): number;
-};
-
-function compareActivityDesc(a: WorkspaceAgentInfo, b: WorkspaceAgentInfo): number {
-  const ta = a.activityAt ? Date.parse(a.activityAt) : 0;
-  const tb = b.activityAt ? Date.parse(b.activityAt) : 0;
-  if (tb !== ta) return tb - ta;
-  return a.id.localeCompare(b.id);
+/** Stable fingerprint of a session's chapters used to detect when a background reweave produces fresh output. */
+export function chaptersSignature(chapters: readonly ReweaveChapterSnapshot[]): string {
+  return chapters
+    .map((chapter) => `${chapter.position}:${chapter.tag ?? ''}:${chapter.title}:${chapter.last_turn}`)
+    .join('|');
 }
 
-/** Creates an isolated reactive tracker for workspace agents and the active session inside each workspace. */
-export function createWorkspaceAgentTracker(): WorkspaceAgentTracker {
-  const agents = new Map<string, WorkspaceAgentInfo>();
-  const selected = new Map<string, string>();
-  const pillElements = new Map<string, { workspaceId: string; element: unknown }>();
-  const listeners = new Set<() => void>();
-  let version = 0;
-
-  const notify = (): void => {
-    version += 1;
-    for (const listener of [...listeners]) listener();
-  };
-
-  const agentsIn = (workspaceId: string): readonly string[] => {
-    const inWorkspace: WorkspaceAgentInfo[] = [];
-    for (const info of agents.values()) {
-      if (info.workspaceId === workspaceId) inWorkspace.push(info);
-    }
-    const foreground = inWorkspace.filter((info) => !info.background);
-    const ordered = (foreground.length > 0 ? foreground : inWorkspace).sort(compareActivityDesc);
-    return ordered.map((info) => info.id);
-  };
-
-  const pruneStaleSelections = (): void => {
-    for (const [workspaceId, agentId] of [...selected.entries()]) {
-      const info = agents.get(agentId);
-      if (!info || info.workspaceId !== workspaceId) selected.delete(workspaceId);
-    }
-  };
-
-  return {
-    setAgents(list) {
-      agents.clear();
-      for (const info of list) agents.set(info.id, info);
-      pruneStaleSelections();
-      notify();
-    },
-    upsertAgent(info) {
-      const prev = agents.get(info.id);
-      if (prev && prev.workspaceId !== info.workspaceId && selected.get(prev.workspaceId) === info.id) {
-        selected.delete(prev.workspaceId);
-      }
-      agents.set(info.id, info);
-      notify();
-    },
-    removeAgent(agentId) {
-      const prev = agents.get(agentId);
-      agents.delete(agentId);
-      pillElements.delete(agentId);
-      if (prev && selected.get(prev.workspaceId) === agentId) selected.delete(prev.workspaceId);
-      notify();
-    },
-    agentsIn,
-    select(workspaceId, agentId) {
-      if (selected.get(workspaceId) === agentId) return;
-      selected.set(workspaceId, agentId);
-      notify();
-    },
-    setPillElement(workspaceId, agentId, element) {
-      if (element === null || element === undefined) {
-        if (pillElements.delete(agentId)) notify();
-        return;
-      }
-      const prev = pillElements.get(agentId);
-      if (prev && prev.workspaceId === workspaceId && prev.element === element) return;
-      pillElements.set(agentId, { workspaceId, element });
-      notify();
-    },
-    getPillElement(workspaceId, agentId) {
-      const entry = pillElements.get(agentId);
-      return entry && entry.workspaceId === workspaceId ? entry.element : null;
-    },
-    pillElementsIn(workspaceId) {
-      const result: Array<{ agentId: string; element: unknown }> = [];
-      for (const [agentId, entry] of pillElements.entries()) {
-        if (entry.workspaceId === workspaceId && entry.element) {
-          result.push({ agentId, element: entry.element });
-        }
-      }
-      return result;
-    },
-    ping() {
-      notify();
-    },
-    resolveActive(workspaceId, detectedAgentId) {
-      const known = agentsIn(workspaceId);
-      const knownSet = new Set(known);
-      if (detectedAgentId && (knownSet.size === 0 || knownSet.has(detectedAgentId))) {
-        return detectedAgentId;
-      }
-      const explicit = selected.get(workspaceId);
-      if (explicit && (knownSet.size === 0 || knownSet.has(explicit))) {
-        return explicit;
-      }
-      return known[0];
-    },
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-    getVersion: () => version,
-  };
+/** Transitions the reweave state machine after the server accepts a `reweave` RPC. */
+export function startReweave(
+  weavingMode: ReweaveWeavingMode | undefined,
+  baselineSignature: string,
+  now: number,
+): ReweaveState {
+  if (weavingMode === 'paused') return { status: 'paused' };
+  return { status: 'weaving', baselineSignature, sawEmpty: false, startedAt: now };
 }
 
 /**
- * Puts `button` on the composer of every agent Paseo lists, and keeps it there as agents come, move workspace and go:
- * a pill belongs to one agent in one workspace. Optionally feeds live workspace agent membership into `tracker`.
- * Returns what removes them all and stops following.
+ * Advances an active reweave state when fresh chapter data or a poll tick arrives:
+ * records an empty intermediate wipe (`sawEmpty`), clears back to `idle` once rebuilt chapters appear,
+ * or stops polling after `timeoutMs` so a stalled/identical reweave never polls indefinitely.
  */
-export function followAgents(
-  client: Pick<PluginClientContext, 'paseo' | 'addComposerPill'>,
-  id: string,
-  button: (agent: { agentId: string; workspaceId: string }) => PluginButton,
-  tracker?: Pick<WorkspaceAgentTracker, 'setAgents' | 'upsertAgent' | 'removeAgent'>,
-): () => void {
-  const pills = new Map<string, { workspaceId: string; registration: PluginButtonRegistration }>();
-  const lifetime = new AbortController();
-  const toInfo = (agent: Agent): WorkspaceAgentInfo | null => (
-    agent.workspaceId
-      ? {
-        id: agent.id,
-        workspaceId: agent.workspaceId,
-        background: agent.background,
-        activityAt: agent.lastActivityAt ?? agent.updatedAt ?? null,
-      }
-      : null
-  );
-  const remove = (agentId: string): void => {
-    pills.get(agentId)?.registration.remove();
-    pills.delete(agentId);
-  };
-  const add = (agent: Agent): void => {
-    const { id: agentId, workspaceId } = agent;
-    // An agent still being created has no workspace yet, and an update can arrive after the cleanup.
-    if (!workspaceId || lifetime.signal.aborted || pills.get(agentId)?.workspaceId === workspaceId) return;
-    remove(agentId);
-    pills.set(agentId, { workspaceId, registration: client.addComposerPill({ id, workspaceId, agentId, button: button({ agentId, workspaceId }) }) });
-  };
-  void client.paseo.agents.list({ subscribe: {}, signal: lifetime.signal }).then(({ subscription }) => {
-    subscription.subscribe({
-      snapshot({ entries }) {
-        const listed = new Set(entries.map(({ agent }) => agent.id));
-        for (const agentId of [...pills.keys()]) if (!listed.has(agentId)) remove(agentId);
-        const infos: WorkspaceAgentInfo[] = [];
-        for (const { agent } of entries) {
-          add(agent);
-          const info = toInfo(agent);
-          if (info) infos.push(info);
-        }
-        tracker?.setAgents(infos);
-      },
-      update(message) {
-        if (message.type !== 'agent_update') return;
-        if (message.payload.kind === 'remove') {
-          remove(message.payload.agentId);
-          tracker?.removeAgent(message.payload.agentId);
-        } else {
-          add(message.payload.agent);
-          const info = toInfo(message.payload.agent);
-          if (info) tracker?.upsertAgent(info);
-        }
-      },
-    });
-  }).catch((error: unknown) => {
-    // The host went away or the plugin stopped; the pills come back with the next start.
-    if (!lifetime.signal.aborted) console.error('Task Manager could not follow the agent list', error);
-  });
-  return () => {
-    lifetime.abort();
-    for (const agentId of [...pills.keys()]) remove(agentId);
-  };
+export function advanceReweave(
+  state: ReweaveState,
+  chapters: readonly ReweaveChapterSnapshot[],
+  now: number,
+  timeoutMs: number = REWEAVE_TIMEOUT_MS,
+): ReweaveState {
+  if (state.status !== 'weaving') return state;
+  if (now - state.startedAt >= timeoutMs) return IDLE_REWEAVE_STATE;
+  if (chapters.length === 0) {
+    return state.sawEmpty ? state : { ...state, sawEmpty: true };
+  }
+  if (state.sawEmpty || chaptersSignature(chapters) !== state.baselineSignature) {
+    return IDLE_REWEAVE_STATE;
+  }
+  return state;
+}
+
+/** Derives the user-visible reweave status banner note from the state machine. */
+export function reweaveNoteOf(state: ReweaveState): ReweaveNote {
+  if (state.status === 'idle') return null;
+  return state.status;
 }

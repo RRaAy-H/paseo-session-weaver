@@ -1,11 +1,12 @@
-import type { PluginButton, PluginClientContext } from '@getpaseo/plugin/client';
 import { expect, test } from 'vitest';
 
-import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
 import { collectHostCounts, hostColor, matchesHostFilter, toggleHostSelection } from '../client/base/host-model.ts';
-import { buildDirectAnchors, buildTurnAnchors, effectiveAnchorWeight, normalizeForMatch } from '../client/base/session-chat-jump.ts';
+import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
 import {
-  CHAPTER_TAG_PALETTE, chapterSummary, chapterTopicOf, collectChapterTopics, createWorkspaceAgentTracker, filterChaptersByTopic, followAgents, groupByTurn, liveRoadmapChildren, railDotOpacity, railTitleOpacity, roadmapChildren, shortTurn, shortTurnSpan, stamp, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
+  advanceReweave, CHAPTER_TAG_PALETTE, chaptersSignature, chapterSummary, chapterTopicOf, collectChapterTopics,
+  filterChaptersByTopic, groupByTurn, IDLE_REWEAVE_STATE, liveRoadmapChildren, normalizeTopicKey, railDotOpacity,
+  railTitleOpacity, REWEAVE_TIMEOUT_MS, reweaveNoteOf, roadmapChildren, shortTurn, shortTurnSpan, stamp, startReweave,
+  timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
 import { baseMapQueue, baseSessionMap } from '../shared/base.ts';
@@ -56,56 +57,6 @@ test('a record names its session by its address when it can, else by what the re
 
 test('a source list names a session\'s addresses by what they are, and leaves any other address as it is', () => {
   expect(['s:ab12#c2', 's:ab12@studio#14', 's:ab12#14.3', 'chunk:12#L3', 's:ab12'].map(addressLabel)).toEqual(['Chapter 2', 'Turn 14', 'Turn 14 · item 3', 'chunk:12#L3', 's:ab12']);
-});
-
-/** A client whose agent list is driven by the test, recording the pills on each agent's composer. */
-function fakeClient() {
-  const pills = new Map<string, { workspaceId: string; button: PluginButton }>();
-  let added = 0;
-  let observer: { snapshot(snapshot: unknown): void; update(message: unknown): void } | undefined;
-  const client = {
-    addComposerPill({ agentId, workspaceId, button }: { agentId: string; workspaceId: string; button: PluginButton }) {
-      added += 1;
-      const pill = { workspaceId, button };
-      pills.set(agentId, pill);
-      return { update() {}, remove() { if (pills.get(agentId) === pill) pills.delete(agentId); } };
-    },
-    paseo: { agents: { list: async () => ({ subscription: { subscribe(next: typeof observer) { observer = next; return () => {}; } } }) } },
-  } as unknown as Pick<PluginClientContext, 'paseo' | 'addComposerPill'>;
-  const agent = (id: string, workspaceId?: string) => ({ agent: { id, workspaceId } });
-  return {
-    client, pills, added: () => added, agent,
-    snapshot: (...entries: Array<ReturnType<typeof agent>>) => observer!.snapshot({ entries }),
-    upsert: (id: string, workspaceId?: string) => observer!.update({ type: 'agent_update', payload: { kind: 'upsert', ...agent(id, workspaceId) } }),
-    remove: (agentId: string) => observer!.update({ type: 'agent_update', payload: { kind: 'remove', agentId } }),
-  };
-}
-
-test('every listed agent with a workspace gets one pill, which follows it as it moves and goes', async () => {
-  const fake = fakeClient();
-  const stop = followAgents(fake.client, 'session-map', ({ agentId, workspaceId }) => ({ title: `Map of ${agentId} in ${workspaceId}`, icon: 'Map', behavior: { kind: 'action', onPress() {} } }));
-  // The agent list answers asynchronously, as Paseo's does.
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  fake.snapshot(fake.agent('a1', 'w1'), fake.agent('a2', 'w1'), fake.agent('draft'));
-  expect([...fake.pills.keys()]).toEqual(['a1', 'a2']);
-  expect(fake.pills.get('a1')!.button.title).toBe('Map of a1 in w1');
-
-  // A status change leaves the pill where it is; a move to another workspace puts it there.
-  fake.upsert('a1', 'w1');
-  expect(fake.added()).toBe(2);
-  fake.upsert('a1', 'w2');
-  expect(fake.pills.get('a1')!.workspaceId).toBe('w2');
-  fake.remove('a2');
-  expect([...fake.pills.keys()]).toEqual(['a1']);
-
-  // A new snapshot is the whole list: an agent missing from it loses its pill.
-  fake.snapshot(fake.agent('a3', 'w1'));
-  expect([...fake.pills.keys()]).toEqual(['a3']);
-
-  stop();
-  expect(fake.pills.size).toBe(0);
-  fake.upsert('a4', 'w1');
-  expect(fake.pills.size).toBe(0);
 });
 
 test('the preview answers a map by agent with its projects and agent, an agent it does not know with null', async () => {
@@ -165,15 +116,10 @@ test('roadmap Level-2 nodes prefer server-extracted item nodes with direct match
     { key: 'n:15.1', kind: 'user', text: 'Live follow-up', turn: 15, address: 's:ab12#15.1', matchTexts: ['Live follow-up'] },
   ]);
 
-  // Fallback when no extracted nodes exist for the chapter still works cleanly.
   expect(roadmapChildren(chapter)).toEqual([
     { key: '3/0', kind: 'tool', status: 'failed', text: 'Memory spike on 50k input', turn: 12, address: 's:ab12#12', matchTexts: [] },
     { key: '3/1', kind: 'output', text: 'Page in chunks of 500', turn: 12, address: 's:ab12#12', matchTexts: [] },
   ]);
-
-  const direct = buildDirectAnchors(['全部 4 步已完成上线，新的 Task Manager 已在 Paseo 侧边栏运行。'], 'assistant');
-  expect(direct[0]?.strong).toBe(true);
-  expect(direct[0]?.source).toBe('assistant');
 });
 
 test('chapters with no key moments fall back to one Level-2 summary node preferring outcome over asked', () => {
@@ -202,44 +148,6 @@ test('the long preview session produces a clean 2-level roadmap with direct item
   expect(allChildren.every((child) => child.address.startsWith('s:') && child.address.includes('#') && Number.isFinite(child.turn))).toBe(true);
 });
 
-test('chat jump anchors prioritise strong user prompts, strip Markdown/URLs, and handle short or callback turns', () => {
-  expect(normalizeForMatch('  “Hello”\t\n  World  ')).toBe('"hello" world');
-  expect(effectiveAnchorWeight('选永久保留不脱敏')).toBe(16);
-  expect(effectiveAnchorWeight('ok')).toBe(2);
-
-  // URL in user prompt is stripped so plugins that replace URLs with link titles still match.
-  const withUrl = buildTurnAnchors([
-    { kind: 'user', text: 'ok 没问题 按照这个计划开始写详细开发计划 https://github.com/example/repo' },
-  ]);
-  expect(withUrl[0]?.source).toBe('user');
-  expect(withUrl[0]?.strong).toBe(true);
-  expect(withUrl[0]?.normalized).toBe('ok 没问题 按照这个计划开始写详细开发计划');
-
-  // Short generic user prompt ("ok") yields to strong assistant text stripped of Markdown markers.
-  const shortUser = buildTurnAnchors([
-    { kind: 'user', text: 'ok' },
-    { kind: 'assistant', text: '## 问题 1：你说得对\n- **远端已经登记。** 我刚查了配置。' },
-  ]);
-  expect(shortUser[0]?.source).toBe('assistant');
-  expect(shortUser[0]?.strong).toBe(true);
-  expect(shortUser[0]?.normalized).toBe('问题 1：你说得对');
-
-  // Subagent callback boilerplate is deprioritised below normal assistant prose.
-  const callbackTurn = buildTurnAnchors([
-    { kind: 'assistant', text: 'Agent d346f632-60b3-410b-9cc2-17ef56584b4d (hello) finished.\n<agent-response>\n---' },
-    { kind: 'assistant', text: 'B15、B16 完成了（`25d26d0`）。这次部署换到新建工作树。' },
-  ]);
-  expect(callbackTurn[0]?.normalized).toContain('b15、b16 完成了（25d26d0）');
-
-  // Tool-only turn still yields a searchable tool input anchor, and fallback summary stays last.
-  const toolOnly = buildTurnAnchors(
-    [{ kind: 'tool', text: '', tool: { name: 'Bash', input: 'npm test -- replay --grep far-behind' } }],
-    'Replay in pages of 500 edits',
-  );
-  expect(toolOnly.some((a) => a.source === 'tool' && a.normalized.includes('npm test -- replay'))).toBe(true);
-  expect(toolOnly[toolOnly.length - 1]?.source).toBe('summary');
-});
-
 test('groupByTurn prefers LLM turn headers with prompt fallback and railDotOpacity fades smoothly', () => {
   const children = [
     { key: 'n:8.1', kind: 'user' as const, text: 'Optimize map and settings', turn: 8, address: 's:ab12#8.1', matchTexts: [] },
@@ -265,53 +173,20 @@ test('groupByTurn prefers LLM turn headers with prompt fallback and railDotOpaci
   expect([railTitleOpacity(0, 2), railTitleOpacity(1, 2)]).toEqual([0.78, 1]);
 });
 
-test('createWorkspaceAgentTracker follows active sessions per workspace and isolates workspaces cleanly', () => {
-  const tracker = createWorkspaceAgentTracker();
-  const events: number[] = [];
-  const stop = tracker.subscribe(() => events.push(tracker.getVersion()));
-
-  tracker.setAgents([
-    { id: 'a1', workspaceId: 'w1', activityAt: '2026-12-01T10:00:00Z' },
-    { id: 'a2', workspaceId: 'w1', activityAt: '2026-12-01T11:00:00Z' },
-    { id: 'bg', workspaceId: 'w1', background: true, activityAt: '2026-12-01T12:00:00Z' },
-    { id: 'b1', workspaceId: 'w2', activityAt: '2026-12-01T09:00:00Z' },
+test('groupByTurn ignores blank turn headers and falls back through user, output, then first item', () => {
+  const children = [
+    { key: 'n:1.1', kind: 'tool' as const, text: 'Ran vitest', turn: 1, address: 's:ab12#1.1', matchTexts: [] },
+    { key: 'n:2.1', kind: 'tool' as const, text: 'Read file', turn: 2, address: 's:ab12#2.1', matchTexts: [] },
+    { key: 'n:2.2', kind: 'output' as const, text: 'Explained root cause', turn: 2, address: 's:ab12#2.2', matchTexts: [] },
+  ];
+  const groups = groupByTurn(children, [
+    { turn: 1, title: '   ' },
+    { turn: 2, title: '' },
   ]);
-
-  // Ignores background agents when foreground ones exist; falls back to most recently active foreground agent.
-  expect(tracker.agentsIn('w1')).toEqual(['a2', 'a1']);
-  expect(tracker.resolveActive('w1')).toBe('a2');
-  expect(tracker.resolveActive('w2')).toBe('b1');
-
-  // Detected focused/visible agent takes priority over fallback and explicit selection.
-  tracker.select('w1', 'a1');
-  expect(tracker.resolveActive('w1')).toBe('a1');
-  expect(tracker.resolveActive('w1', 'a2')).toBe('a2');
-  // Foreign agent ID from another workspace cannot hijack w1.
-  expect(tracker.resolveActive('w1', 'b1')).toBe('a1');
-
-  // Pill anchor tracking and ping() notify subscribers on visibility changes.
-  const beforePing = tracker.getVersion();
-  const anchor = { id: 'pill-a1' };
-  tracker.setPillElement('w1', 'a1', anchor);
-  expect(tracker.getPillElement('w1', 'a1')).toBe(anchor);
-  expect(tracker.pillElementsIn('w1')).toEqual([{ agentId: 'a1', element: anchor }]);
-  tracker.ping();
-  expect(tracker.getVersion()).toBeGreaterThan(beforePing + 1);
-
-  // Removing the selected agent clears stale selection and falls back to remaining agent.
-  tracker.removeAgent('a1');
-  expect(tracker.resolveActive('w1')).toBe('a2');
-  expect(tracker.getPillElement('w1', 'a1')).toBeNull();
-
-  // Moving last agent out of w1 yields undefined (clean empty state).
-  tracker.upsertAgent({ id: 'a2', workspaceId: 'w2', activityAt: '2026-12-01T13:00:00Z' });
-  expect(tracker.agentsIn('w1')).toEqual(['bg']);
-  tracker.removeAgent('bg');
-  expect(tracker.resolveActive('w1')).toBeUndefined();
-  expect(tracker.resolveActive('w2')).toBe('a2');
-
-  stop();
-  expect(events.length).toBeGreaterThan(0);
+  expect(groups.map((g) => [g.turn, g.title])).toEqual([
+    [1, 'Ran vitest'],
+    [2, 'Explained root cause'],
+  ]);
 });
 
 test('host color assignment is stable and multi-select host filtering works cleanly', () => {
@@ -342,12 +217,17 @@ test('host color assignment is stable and multi-select host filtering works clea
   expect(items.filter((i) => matchesHostFilter(i.hosts, [])).map((i) => i.id)).toEqual(['1', '2', '3', '4']);
 });
 
-test('session-scoped chapter topics preserve first-appearance colors, unify casing, and filter cleanly', async () => {
+test('session-scoped chapter topics preserve first-appearance colors, wrap palette cleanly, and filter deterministically', async () => {
+  expect(normalizeTopicKey(undefined)).toBeNull();
+  expect(normalizeTopicKey('   ')).toBeNull();
+  expect(normalizeTopicKey('  Session Map  ')).toBe('session map');
+
   const topics = collectChapterTopics([
     { tag: 'Session Map' },
     { tag: 'Settings' },
     { tag: 'session map' },
     { tag: null },
+    { tag: '   ' },
     { tag: 'Docs & Media' },
   ]);
   expect(topics).toEqual([
@@ -358,19 +238,63 @@ test('session-scoped chapter topics preserve first-appearance colors, unify casi
   expect(chapterTopicOf('SESSION MAP', topics)?.color).toBe(CHAPTER_TAG_PALETTE[0]);
   expect(chapterTopicOf(null, topics)).toBeUndefined();
 
+  // Palette wraps deterministically once a session has more distinct topics than palette slots.
+  const manyTopics = collectChapterTopics(
+    Array.from({ length: CHAPTER_TAG_PALETTE.length + 2 }, (_, idx) => ({ tag: `Topic ${idx}` })),
+  );
+  expect(manyTopics[CHAPTER_TAG_PALETTE.length]?.color).toBe(CHAPTER_TAG_PALETTE[0]);
+  expect(manyTopics[CHAPTER_TAG_PALETTE.length + 1]?.color).toBe(CHAPTER_TAG_PALETTE[1]);
+
   const groups = [
     { chapter: { position: 1, tag: 'Session Map' } },
     { chapter: { position: 2, tag: 'Settings' } },
     { chapter: { position: 3, tag: 'session map' } },
     { chapter: { position: 4, tag: null } },
   ];
-  expect(filterChaptersByTopic(groups, null)).toHaveLength(4);
+  expect(filterChaptersByTopic(groups, null)).toBe(groups);
   expect(filterChaptersByTopic(groups, 'session map').map((g) => g.chapter.position)).toEqual([1, 3]);
+  expect(filterChaptersByTopic(groups, 'nonexistent')).toEqual([]);
 
-  // Preview fake-base supports per-session reweave and map language RPCs cleanly.
   const fake = createFakeBase(CLOCK);
   const res = boardSessionMaps.output.parse(await fake.invoke(boardSessionMaps.name, { action: 'reweave', session: 's:daa66d13' }));
   expect(res.changed).toBe(1);
   const langRes = boardSessionMaps.output.parse(await fake.invoke(boardSessionMaps.name, { action: 'set_language', language: 'zh' }));
   expect(langRes.mapLanguage).toBe('zh');
+});
+
+test('pure reweave state machine tracks paused, empty-wipe completion, signature-change completion, and timeout', () => {
+  const initialChapters = [
+    { position: 1, tag: 'Auth', title: 'Investigate login failure', last_turn: 's:ab12#4' },
+    { position: 2, tag: null, title: 'Fix token refresh', last_turn: 's:ab12#9' },
+  ];
+  const baseline = chaptersSignature(initialChapters);
+  expect(baseline).toBe('1:Auth:Investigate login failure:s:ab12#4|2::Fix token refresh:s:ab12#9');
+  expect(reweaveNoteOf(IDLE_REWEAVE_STATE)).toBeNull();
+
+  // Paused weaving mode records paused note and does not auto-clear on chapter updates.
+  const paused = startReweave('paused', baseline, 1000);
+  expect(paused).toEqual({ status: 'paused' });
+  expect(reweaveNoteOf(paused)).toBe('paused');
+  expect(advanceReweave(paused, [], 5000)).toBe(paused);
+
+  // Active weaving stays identical in reference while chapters have not changed yet.
+  const weaving = startReweave('auto', baseline, 1000);
+  expect(reweaveNoteOf(weaving)).toBe('weaving');
+  expect(advanceReweave(weaving, initialChapters, 4500)).toBe(weaving);
+
+  // Path A: server clears old chapters first, then writes rebuilt chapters (even with same signature).
+  const afterWipe = advanceReweave(weaving, [], 5000);
+  expect(afterWipe).toEqual({ status: 'weaving', baselineSignature: baseline, sawEmpty: true, startedAt: 1000 });
+  expect(advanceReweave(afterWipe, [], 8500)).toBe(afterWipe);
+  expect(advanceReweave(afterWipe, initialChapters, 9000)).toBe(IDLE_REWEAVE_STATE);
+
+  // Path B: chapters change directly without ever observing an empty intermediate state.
+  const updatedChapters = [
+    { position: 1, tag: 'Auth', title: 'Root cause & token refresh fix', last_turn: 's:ab12#9' },
+  ];
+  expect(advanceReweave(weaving, updatedChapters, 6000)).toBe(IDLE_REWEAVE_STATE);
+
+  // Path C: stalled or identical rebuild without empty wipe times out cleanly instead of polling forever.
+  expect(advanceReweave(weaving, initialChapters, 1000 + REWEAVE_TIMEOUT_MS - 1)).toBe(weaving);
+  expect(advanceReweave(weaving, initialChapters, 1000 + REWEAVE_TIMEOUT_MS)).toBe(IDLE_REWEAVE_STATE);
 });

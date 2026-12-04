@@ -17,10 +17,9 @@ const LayoutContext = createContext<Layout>('desktop');
 const WidthContext = createContext<number>(1200);
 const ScrollTargets = createContext<{ scroll: RefObject<ScrollView | null>; content: RefObject<View | null> } | null>(null);
 const SCROLL_MARGIN = 48;
+const FRAME_COLUMN_WIDTH = 760;
 export const useLayout = (): Layout => useContext(LayoutContext);
 export const useScreenWidth = (): number => useContext(WidthContext);
-export const LayoutProvider = LayoutContext.Provider;
-export const ScrollTargetsProvider = ScrollTargets.Provider;
 
 /** Scrolls its enclosing `Screen` or `Frame` to this element once when first laid out. */
 export function ScrollTarget({ children }: { children: ReactNode }): ReactElement {
@@ -121,6 +120,44 @@ export function Screen({ bar, children }: { bar: ReactNode; children: ReactNode 
       }}>{bar}</View>
       <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isNarrow ? 14 : 20, paddingHorizontal: isNarrow ? 14 : 24, paddingBottom: isNarrow ? 24 : 36 }}>
         <View ref={content} collapsable={false}>{children}</View>
+      </ScrollView>
+    </ScrollTargets.Provider></WidthContext.Provider></LayoutContext.Provider>}
+  </View>;
+}
+
+/**
+ * Compact side-panel frame used when a view sits beside Paseo's chat in the Explorer: `top` stays pinned
+ * (or scrolls with the body on a phone when `scrollTopOnPhone` is set), the body scrolls, and `ScrollTarget`
+ * scrolls into view once laid out. Standalone dashboard screens use `Screen` + `HeaderBar` instead.
+ */
+export function Frame({ top, subheader, scrollTopOnPhone = false, children }: {
+  top: ReactNode;
+  subheader?: ReactNode;
+  scrollTopOnPhone?: boolean;
+  children: ReactNode;
+}): ReactElement {
+  const { theme: { colors }, layout: host } = useBase();
+  const [width, setWidth] = useState<number>();
+  const scroll = useRef<ScrollView>(null);
+  const content = useRef<View>(null);
+  const layout = width === undefined ? undefined : layoutFor(width, host.compact);
+  const column = { width: '100%', maxWidth: FRAME_COLUMN_WIDTH, alignSelf: 'center', paddingHorizontal: layout === 'desktop' ? 16 : 12 } as const;
+  const isScrollingTop = scrollTopOnPhone && layout === 'phone';
+  const header = <View style={{ backgroundColor: colors.surface1, borderBottomWidth: 1, borderColor: colors.border }}><View style={column}>{top}</View></View>;
+  const pinnedSubheader = subheader ? <View style={{ backgroundColor: colors.surface0, borderBottomWidth: 1, borderColor: colors.border }}><View style={column}>{subheader}</View></View> : null;
+  return <View onLayout={(event) => {
+    const next = Math.round(event.nativeEvent.layout.width);
+    setWidth((prev) => (prev === next ? prev : next));
+  }} style={{ flex: 1, minWidth: 0, minHeight: 0, alignSelf: 'stretch', backgroundColor: colors.surface0 }}>
+    {layout && width !== undefined && <LayoutContext.Provider value={layout}><WidthContext.Provider value={width}><ScrollTargets.Provider value={{ scroll, content }}>
+      {!isScrollingTop && header}
+      {!isScrollingTop && pinnedSubheader}
+      <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ paddingTop: isScrollingTop ? 0 : 8, paddingBottom: 20 }}>
+        <View ref={content} collapsable={false}>
+          {isScrollingTop && header}
+          {isScrollingTop && pinnedSubheader}
+          <View style={column}>{children}</View>
+        </View>
       </ScrollView>
     </ScrollTargets.Provider></WidthContext.Provider></LayoutContext.Provider>}
   </View>;
