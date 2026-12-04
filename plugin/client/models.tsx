@@ -136,14 +136,20 @@ function Provider({ provider, catalog, saving, save }: {
     <SecretField key="key" slot={id} label="API key" provider={provider} saving={saving} save={save}
       hint="Billed to this key." savedHint="Saved. Paste another key to replace it, or remove it." />);
   return <>
-    <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 16, borderBottomWidth: open ? 0 : 1, borderColor: colors.border, backgroundColor: open ? colors.surface0 : undefined }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', borderBottomWidth: open ? 0 : 1, borderColor: colors.border, backgroundColor: open ? colors.surface0 : undefined }}>
       <Pressable accessibilityRole="button" accessibilityLabel={name} aria-expanded={open} onPress={() => setOpen(!open)}
-        style={{ flex: 1, minWidth: 0, flexDirection: compact ? 'column' : 'row', alignItems: compact ? 'flex-start' : 'center', gap: compact ? 2 : 10, paddingVertical: 12, paddingRight: 8 }}>
-        <Text numberOfLines={1} style={{ ...font(), fontWeight: '500', color: colors.foreground, flexShrink: 0 }}>{name}</Text>
-        <Text numberOfLines={compact ? 2 : 1} style={{ ...font(-1), flexShrink: 1, color: colors.foregroundMuted }}>{summary}</Text>
+        style={({ pressed }) => ({
+          flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8,
+          paddingLeft: 16, paddingRight: 10, paddingVertical: 12,
+          backgroundColor: pressed ? colors.surface2 : 'transparent',
+        })}>
+        <View style={{ flex: 1, minWidth: 0, flexDirection: compact ? 'column' : 'row', alignItems: compact ? 'flex-start' : 'center', gap: compact ? 2 : 10 }}>
+          <Text numberOfLines={1} style={{ ...font(), fontWeight: '500', color: colors.foreground, flexShrink: 0 }}>{name}</Text>
+          <Text numberOfLines={compact ? 2 : 1} style={{ ...font(-1), flexShrink: 1, color: colors.foregroundMuted }}>{summary}</Text>
+        </View>
+        <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={colors.foregroundMuted} />
       </Pressable>
-      <Icon name={open ? 'ChevronDown' : 'ChevronRight'} size={14} color={colors.foregroundMuted} />
-      <View style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
+      <View style={{ paddingRight: 12, paddingLeft: 2, paddingVertical: 8 }}>
         <SettingsToggle label={name} value={provider.enabled} disabled={saving} onValueChange={enabled => void save({ kind: 'provider', provider: id, enabled })} />
       </View>
     </View>
