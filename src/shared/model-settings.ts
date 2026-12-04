@@ -57,6 +57,98 @@ export type ProviderCatalog =
   | { provider: ModelProvider; status: 'ready'; models: CatalogModel[]; at: string }
   | { provider: ModelProvider; status: 'off' | 'unconfigured' | 'error'; models: []; message: string };
 
+const NON_CHAT_PROBE_MODEL = /(embedding|rerank|whisper|tts|dall-e|image|audio|realtime|transcribe|moderation)/i;
+
+const FAST_PROBE_PATTERNS: Record<ModelProvider, readonly RegExp[]> = {
+  paseo: [/haiku/i, /mini/i, /flash/i, /sonnet/i],
+  anthropic: [/haiku/i, /sonnet/i],
+  openai: [/^gpt-(?:5|4\.1|4o)-mini\b/i, /^gpt-(?:5|4\.1)-nano\b/i, /^gpt-.*mini\b/i, /^gpt-(?:5|4\.1|4o)\b/i],
+  gemini: [/^gemini-2\.5-flash(?!.*(?:image|tts|audio))/i, /^gemini-2\.0-flash/i, /flash/i],
+  openrouter: [/claude.*haiku/i, /gpt-(?:5|4\.1|4o)-mini/i, /gemini-2\.[05]-flash/i, /haiku|mini|flash/i],
+  custom: [],
+};
+
+/** Canonical model identifier for probe cache keys (normalizing legacy bare Paseo Claude IDs). */
+export function canonicalProbeModel(provider: ModelProvider, model?: string): string {
+  const trimmed = model?.trim();
+  if (!trimmed) return '';
+  if (provider === 'paseo') {
+    const parsed = parsePaseoModel(trimmed);
+    return formatPaseoModel(parsed.provider, parsed.model);
+  }
+  return trimmed;
+}
+
+function findCatalogModel(provider: ModelProvider, models: readonly CatalogModel[], id: string): CatalogModel | undefined {
+  return models.find((entry) => (provider === 'paseo' ? samePaseoModel(entry.id, id) : entry.id === id));
+}
+
+function toProbeModel(provider: ModelProvider, models: readonly CatalogModel[], id: string): CatalogModel {
+  const matched = findCatalogModel(provider, models, id);
+  return { id, label: matched?.label ?? id, ...(matched?.group ? { group: matched.group } : {}) };
+}
+
+/** Picks a fast, tool-capable default probe model from a provider's catalog when no explicit/configured model applies. */
+export function pickFastProbeModel(provider: ModelProvider, models: readonly CatalogModel[]): CatalogModel | undefined {
+  if (models.length === 0) return undefined;
+  const candidates = provider === 'custom'
+    ? models.filter((entry) => !NON_CHAT_PROBE_MODEL.test(entry.id))
+    : models;
+  const pool = candidates.length > 0 ? candidates : models;
+  for (const pattern of FAST_PROBE_PATTERNS[provider]) {
+    const hit = pool.find((entry) => pattern.test(entry.id));
+    if (hit) return hit;
+  }
+  return pool[0];
+}
+
+/**
+ * Resolves which model a provider test targets, shared identically between server execution and UI previews:
+ * 1. Explicit `model` (even if the catalog is empty, e.g. custom endpoints without `/models`),
+ * 2. First configured analysis role using `provider`,
+ * 3. For `paseo`, the configured Steward model if present in Paseo's ready catalog,
+ * 4. A fast chat+tool fallback from the catalog.
+ */
+export function resolveProbeModel(input: {
+  provider: ModelProvider;
+  model?: string;
+  models: readonly CatalogModel[];
+  selections?: readonly ModelSelection[];
+  steward?: StewardModel;
+}): CatalogModel | undefined {
+  const explicit = input.model?.trim();
+  if (explicit) return toProbeModel(input.provider, input.models, explicit);
+  const roleSelection = input.selections?.find((selection) => selection.provider === input.provider);
+  if (roleSelection) return toProbeModel(input.provider, input.models, roleSelection.model);
+  if (input.provider === 'paseo' && input.steward) {
+    const stewardId = formatPaseoModel(input.steward.provider, input.steward.model);
+    const stewardEntry = findCatalogModel('paseo', input.models, stewardId);
+    if (stewardEntry) return stewardEntry;
+  }
+  return pickFastProbeModel(input.provider, input.models);
+}
+
+/** Picks the best Paseo model to test within one Paseo sub-provider group (e.g. Claude, Codex, OpenCode, Antigravity). */
+export function resolveGroupProbeModel(input: {
+  group: string;
+  models: readonly CatalogModel[];
+  selections?: readonly ModelSelection[];
+  steward?: StewardModel;
+}): CatalogModel | undefined {
+  const groupModels = input.models.filter((entry) => entry.group === input.group);
+  if (groupModels.length === 0) return undefined;
+  const roleMatch = input.selections?.find(
+    (selection) => selection.provider === 'paseo' && groupModels.some((entry) => samePaseoModel(entry.id, selection.model)),
+  );
+  if (roleMatch) return toProbeModel('paseo', groupModels, roleMatch.model);
+  if (input.steward) {
+    const stewardId = formatPaseoModel(input.steward.provider, input.steward.model);
+    const stewardMatch = findCatalogModel('paseo', groupModels, stewardId);
+    if (stewardMatch) return stewardMatch;
+  }
+  return pickFastProbeModel('paseo', groupModels);
+}
+
 export const ANALYSIS_ROLE_LABEL = 'task-manager/role';
 
 

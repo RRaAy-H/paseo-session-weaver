@@ -7,8 +7,10 @@ type Access = { key: string; baseUrl: string };
 type Fetched = { signature: string; at: string; models: CatalogModel[]; error: string | null };
 type Listing = (access: Access, fetchImpl: typeof fetch) => Promise<CatalogModel[]>;
 
-/** OpenAI model families that cannot take a chat with tool calls. */
-const NOT_CHAT = /^(text-embedding|embedding|whisper|tts|dall-e|gpt-image|chatgpt-image|image|realtime|audio|transcribe|sora|moderation|omni-moderation|babbage|davinci|search|computer-use)/;
+/** OpenAI model families that cannot take `/chat/completions` with tool calls. */
+const NOT_CHAT = /^(text-embedding|embedding|whisper|tts|dall-e|gpt-image|chatgpt-image|image|realtime|audio|transcribe|sora|moderation|omni-moderation|babbage|davinci|search|computer-use|gpt-realtime|gpt-audio)|-(instruct|audio|realtime|transcribe|tts|search-preview|search-api|diarize|deep-research)(?:-|$)/i;
+/** Gemini model families that declare `generateContent` but do not support standard chat + function calling. */
+const GEMINI_NOT_CHAT = /^(aqa|imagen|veo|embedding|text-embedding|learnlm|gemma)|(?:^|-)(image|tts|audio|native-audio|embedding|robotics|computer-use)(?:-|$)/i;
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -55,7 +57,7 @@ const geminiModels: Listing = async ({ key }, fetchImpl) =>
     const model = record(raw);
     if (!model || typeof model.name !== 'string') return [];
     const id = model.name.replace(/^models\//, '');
-    return id && strings(model.supportedGenerationMethods).includes('generateContent')
+    return id && !GEMINI_NOT_CHAT.test(id) && strings(model.supportedGenerationMethods).includes('generateContent')
       ? [{ id, label: typeof model.displayName === 'string' ? model.displayName : id }] : [];
   });
 /** OpenRouter lists image, embedding and other models next to the chat ones; keep those that take text and tool calls. */

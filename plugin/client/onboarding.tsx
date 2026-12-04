@@ -8,7 +8,10 @@ import {
   type ScrollView as NativeScrollView, type ViewStyle,
 } from 'react-native';
 
-import { ANTHROPIC_ACCOUNTS, type AnthropicAccount, type ModelProvider } from '../../src/shared/model-settings.ts';
+import {
+  ANTHROPIC_ACCOUNTS, resolveGroupProbeModel, resolveProbeModel, samePaseoModel,
+  type AnthropicAccount, type ModelProvider, type ModelSelection, type StewardModel,
+} from '../../src/shared/model-settings.ts';
 import {
   finishSetupLine, onboardingAct, setupPopup, setupSteps, shownStep,
   type OnboardingStep, type OnboardingView, type SetupMode,
@@ -592,6 +595,8 @@ function ProviderQuickRow({
   hostId,
   provider,
   catalog,
+  selections,
+  steward,
   saving,
   first,
   save,
@@ -601,6 +606,8 @@ function ProviderQuickRow({
   hostId: string;
   provider: ProviderState;
   catalog?: CatalogEntry;
+  selections: readonly ModelSelection[];
+  steward?: StewardModel;
   saving: boolean;
   first: boolean;
   save(change: ModelChange): Promise<boolean>;
@@ -610,7 +617,16 @@ function ProviderQuickRow({
   const [open, setOpen] = useState(id === 'paseo' && provider.enabled);
   const [secretDraft, setSecretDraft] = useState('');
   const [urlDraft, setUrlDraft] = useState('');
-  const { started: probeStarted, probe, start: startProbe, isRunning: probeRunning } = useProviderProbe(hostId, id, providerProbeVersion(provider));
+  const [selectedModel, setSelectedModel] = useState<string | undefined>(undefined);
+  const [customModelDraft, setCustomModelDraft] = useState('');
+
+  const models = catalog?.status === 'ready' ? catalog.models : [];
+  const validSelected = selectedModel && (models.length === 0 || models.some(model => (id === 'paseo' ? samePaseoModel(model.id, selectedModel) : model.id === selectedModel)))
+    ? selectedModel
+    : undefined;
+  const explicitModel = validSelected ?? (id === 'custom' && models.length === 0 ? customModelDraft.trim() || undefined : undefined);
+  const target = resolveProbeModel({ provider: id, model: explicitModel, models, selections, steward });
+  const { started: probeStarted, probe, start: startProbe, isRunning: probeRunning } = useProviderProbe(hostId, id, providerProbeVersion(provider), target?.id);
 
   const descMap: Record<ModelProvider, string> = {
     paseo: t('modelsPaseoDesc'),
@@ -765,26 +781,71 @@ function ProviderQuickRow({
         )}
 
         {provider.ready && (
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <Text style={{
-              flex: 1,
-              fontSize: 12,
-              lineHeight: 16,
-              color: probe.data?.status === 'passed'
-                ? colors.statusSuccess
-                : probe.data?.status === 'failed' || startProbe.error
-                  ? colors.statusWarning
-                  : colors.foregroundMuted,
-            }}>
-              {startProbe.error?.message || (probeStarted ? probe.data?.message : undefined) || 'Verify with a live tool call.'}
-            </Text>
-            <DialogButton
-              colors={colors}
-              kind="secondary"
-              title={probeRunning ? t('modelsTesting') : t('modelsTest')}
-              disabled={probeRunning}
-              onPress={() => startProbe.mutate()}
-            />
+          <View style={{ gap: 8 }}>
+            {groups.length > 1 && (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                <Text style={{ fontSize: 11.5, color: colors.foregroundMuted }}>Target:</Text>
+                {groups.map(group => {
+                  const active = target?.group === group;
+                  return <Pressable
+                    key={group}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      const chosen = resolveGroupProbeModel({ group, models, selections, steward });
+                      if (chosen) setSelectedModel(chosen.id);
+                    }}
+                    style={{
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: active ? colors.accent : colors.border,
+                      backgroundColor: active ? colors.surface2 : colors.surface1,
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, color: active ? colors.foreground : colors.foregroundMuted, fontWeight: active ? '600' : '400' }}>
+                      {group}
+                    </Text>
+                  </Pressable>;
+                })}
+              </View>
+            )}
+            {id === 'custom' && models.length === 0 && (
+              <TextInput
+                accessibilityLabel="Custom model ID to test"
+                value={customModelDraft}
+                onChangeText={setCustomModelDraft}
+                placeholder={target ? `Model ID (default: ${target.id})` : 'Model ID to test (if /models is unavailable)'}
+                placeholderTextColor={colors.foregroundMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={inputStyle}
+              />
+            )}
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <Text style={{
+                flex: 1,
+                fontSize: 12,
+                lineHeight: 16,
+                color: probe.data?.status === 'passed'
+                  ? colors.statusSuccess
+                  : probe.data?.status === 'failed' || startProbe.error || (!probeStarted && !target && catalog?.status === 'error')
+                    ? colors.statusWarning
+                    : colors.foregroundMuted,
+              }}>
+                {startProbe.error?.message
+                  || (probeStarted ? probe.data?.message : undefined)
+                  || (target ? `Verify ${target.label} with a live tool call.` : catalog?.status === 'error' ? catalog.message : 'Verify with a live tool call.')}
+              </Text>
+              <DialogButton
+                colors={colors}
+                kind="secondary"
+                title={probeRunning ? t('modelsTesting') : t('modelsTest')}
+                disabled={probeRunning}
+                onPress={() => startProbe.mutate()}
+              />
+            </View>
           </View>
         )}
       </View>
@@ -846,6 +907,8 @@ function ModelsStep({
           hostId={hostId}
           provider={provider}
           catalog={catalogFor(provider.provider)}
+          selections={state.roles.map(row => ({ provider: row.provider, model: row.model }))}
+          steward={state.steward}
           saving={saving}
           first={index === 0}
           save={save}

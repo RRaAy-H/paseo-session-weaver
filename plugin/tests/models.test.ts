@@ -6,12 +6,14 @@ import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import { startCenter, type CenterOptions, type RunningCenter } from '../../src/server/center.ts';
+import { pickFastProbeModel, resolveGroupProbeModel, resolveProbeModel } from '../../src/shared/model-settings.ts';
+import { SDK_STRUCTURED_OUTPUT_RETRIES } from '../../src/understand/agent-sdk.ts';
 import { TICK_MS } from '../../src/understand/scheduler.ts';
 import { ENDPOINTS } from '../../src/understand/api-runner.ts';
 import type { LlmRunner } from '../../src/understand/llm.ts';
 import { config } from '../../tests/helpers/center.ts';
 import { modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
-import { listCatalog, manageModels, probeModel, registerModelHandlers } from '../server/models.ts';
+import { listCatalog, manageModels, probeModel, registerModelHandlers, testProvider } from '../server/models.ts';
 
 const centers: RunningCenter[] = [];
 const dirs: string[] = [];
@@ -247,4 +249,155 @@ test('registerModelHandlers refuses remote-mode mutations, runs workerCheck life
   expect(() => callSettings({})).toThrow(/not ready yet/);
   stopped = true;
   expect(() => callCheck({ provider: 'openai', start: true })).toThrow(/Center unavailable/);
+});
+
+test('probeModel and resolveProbeModel pick configured role, Steward on Paseo, fast chat fallbacks, and allow custom explicit models without /models', async () => {
+  const paseoMulti = [
+    { id: 'claude/claude-opus-5-5', label: 'Claude · Opus 5.5', group: 'Claude' },
+    { id: 'claude/claude-haiku-5-5', label: 'Claude · Haiku 5.5', group: 'Claude' },
+    { id: 'codex/gpt-5.4', label: 'Codex · GPT-5.4', group: 'Codex' },
+    { id: 'codex/gpt-5.4-mini', label: 'Codex · GPT-5.4-Mini', group: 'Codex' },
+  ];
+
+  // Fast default selection across every provider when no role uses it yet.
+  expect(pickFastProbeModel('openai', [{ id: 'o3', label: 'o3' }, { id: 'gpt-4o-mini', label: 'gpt-4o-mini' }])?.id).toBe('gpt-4o-mini');
+  expect(pickFastProbeModel('gemini', [{ id: 'gemini-2.5-pro', label: 'Pro' }, { id: 'gemini-2.5-flash', label: 'Flash' }])?.id).toBe('gemini-2.5-flash');
+  expect(pickFastProbeModel('anthropic', [{ id: 'claude-opus-4-5', label: 'Opus' }, { id: 'claude-haiku-4-5', label: 'Haiku' }])?.id).toBe('claude-haiku-4-5');
+  expect(pickFastProbeModel('openrouter', [{ id: 'misc/slow-model', label: 'Slow' }, { id: 'openai/gpt-4o-mini', label: 'Mini' }])?.id).toBe('openai/gpt-4o-mini');
+  expect(pickFastProbeModel('custom', [{ id: 'text-embedding-3', label: 'Embed' }, { id: 'glm-5.4', label: 'GLM 5.4' }])?.id).toBe('glm-5.4');
+
+  // Paseo Steward fallback when Steward matches a ready Paseo model, and fast fallback when Steward is unavailable on host.
+  expect(resolveProbeModel({
+    provider: 'paseo',
+    models: paseoMulti,
+    selections: [{ provider: 'openai', model: 'gpt-4o-mini' }],
+    steward: { provider: 'codex', model: 'gpt-5.4' },
+  })).toEqual(paseoMulti[2]);
+  expect(resolveProbeModel({
+    provider: 'paseo',
+    models: paseoMulti.slice(2), // Codex-only host; default Claude steward is not in catalog
+    selections: [{ provider: 'openai', model: 'gpt-4o-mini' }],
+    steward: { provider: 'claude', model: 'claude-opus-5-5' },
+  })).toEqual(paseoMulti[3]);
+
+  // Group picker prefers configured role or Steward inside that group, else fast model in that group.
+  expect(resolveGroupProbeModel({
+    group: 'Codex',
+    models: paseoMulti,
+    selections: [],
+    steward: { provider: 'codex', model: 'gpt-5.4' },
+  })).toEqual(paseoMulti[2]);
+  expect(resolveGroupProbeModel({
+    group: 'Claude',
+    models: paseoMulti,
+    selections: [],
+    steward: { provider: 'codex', model: 'gpt-5.4' },
+  })).toEqual(paseoMulti[1]);
+
+  // Center integration: Steward model is used on Paseo when no analysis role uses Paseo, and explicit custom model bypasses failing /models.
+  const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: { message: 'models endpoint unsupported' } }), { status: 404 }));
+  const probeRunner = vi.fn<LlmRunner>(async (req) => {
+    const { text } = await req.tools![0]!.handler({});
+    return {
+      ok: true,
+      text: JSON.stringify({ token: text }),
+      structured: { token: text },
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0 },
+      costUsd: null,
+      durationMs: 1,
+    };
+  });
+  const center = await open({ fetchImpl, claudeModels: async () => claude, paseoModels: async () => paseoMulti, directRunner: probeRunner });
+  manageModels(center, { change: { kind: 'steward', provider: 'codex', model: 'gpt-5.4' } });
+  expect(await probeModel(center, 'paseo')).toEqual(paseoMulti[2]);
+
+  manageModels(center, { change: { kind: 'provider', provider: 'custom', enabled: true, baseUrl: 'https://api.example.com/v1' } });
+  manageModels(center, { change: { kind: 'secret', slot: 'custom', value: 'sk-custom-key-1234' } });
+
+  // Without explicit model, failing /models surfaces the real endpoint error and tells the user they can supply a model ID.
+  const noModelResult = await testProvider(center, 'custom');
+  expect(noModelResult).toEqual({
+    status: 'failed',
+    message: 'Could not list models: models endpoint unsupported Enter a model ID to test directly.',
+  });
+
+  // With explicit model, custom endpoint succeeds directly without needing /models and uses full structured output turn budget.
+  const explicitResult = await testProvider(center, 'custom', 'glm-5.4');
+  expect(explicitResult).toEqual({
+    status: 'passed',
+    message: 'glm-5.4 connected, called its tool and returned a validated result.',
+  });
+  expect(probeRunner).toHaveBeenCalledWith(expect.objectContaining({
+    model: 'custom/glm-5.4',
+    maxTurns: SDK_STRUCTURED_OUTPUT_RETRIES + 2,
+  }));
+});
+
+test('registerModelHandlers isolates probes per (provider, model), normalizes legacy Paseo Claude IDs, and fences provider-wide edits', async () => {
+  const gates = new Map<string, PromiseWithResolvers<void>>();
+  const paseoRunner = vi.fn<LlmRunner>(async (req) => {
+    const gate = gates.get(req.model);
+    if (gate) await gate.promise;
+    if (req.model.startsWith('codex/')) {
+      return { ok: false, kind: 'auth', message: 'Codex session expired', durationMs: 1 };
+    }
+    const { text } = await req.tools![0]!.handler({});
+    return {
+      ok: true,
+      text: JSON.stringify({ token: text }),
+      structured: { token: text },
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0 },
+      costUsd: null,
+      durationMs: 1,
+    };
+  });
+  const paseoMulti = [
+    { id: 'claude/claude-opus-5-5', label: 'Claude · Opus 5.5', group: 'Claude' },
+    { id: 'codex/gpt-5.4', label: 'Codex · GPT-5.4', group: 'Codex' },
+  ];
+  const center = await open({ claudeModels: async () => claude, paseoModels: async () => paseoMulti, paseoRunner });
+
+  const handlers = new Map<string, (input: unknown) => unknown>();
+  const fakeServer: Pick<PluginServerContext, 'handle'> = {
+    handle(contract: { name: string }, handler: (input: unknown, context: never) => unknown) {
+      handlers.set(contract.name, (input) => handler(input, undefined as never));
+    },
+  };
+  registerModelHandlers(fakeServer, {
+    currentCenter: () => center,
+    isRemoteMode: () => false,
+    isStopped: () => false,
+  });
+
+  const callSettings = (input: unknown) => handlers.get(modelSettings.name)!(modelSettings.input.parse(input));
+  const callCheck = (input: unknown) => workerCheck.output.parse(handlers.get(workerCheck.name)!(workerCheck.input.parse(input)));
+
+  // Concurrent tests on two different Paseo sub-providers do not collide.
+  expect(callCheck({ provider: 'paseo', model: 'claude/claude-opus-5-5', start: true })).toMatchObject({ status: 'running' });
+  expect(callCheck({ provider: 'paseo', model: 'codex/gpt-5.4', start: true })).toMatchObject({ status: 'running' });
+  await vi.waitFor(() => {
+    expect(callCheck({ provider: 'paseo', model: 'claude/claude-opus-5-5' })).toMatchObject({ status: 'passed' });
+    expect(callCheck({ provider: 'paseo', model: 'codex/gpt-5.4' })).toEqual({ status: 'failed', message: 'Codex session expired' });
+  });
+
+  // Legacy bare Claude ID maps to the exact same cached Paseo probe key.
+  expect(callCheck({ provider: 'paseo', model: 'claude-opus-5-5' })).toMatchObject({ status: 'passed' });
+
+  // Changing Steward clears default Paseo probe while keeping explicit sub-provider probe results intact.
+  expect(callCheck({ provider: 'paseo', start: true })).toMatchObject({ status: 'running' });
+  await vi.waitFor(() => expect(callCheck({ provider: 'paseo' })).toMatchObject({ status: 'passed' }));
+  callSettings({ change: { kind: 'steward', provider: 'codex', model: 'gpt-5.4' } });
+  expect(callCheck({ provider: 'paseo' })).toMatchObject({ status: 'ready' });
+  expect(callCheck({ provider: 'paseo', model: 'claude/claude-opus-5-5' })).toMatchObject({ status: 'passed' });
+
+  // A provider-level edit clears ALL per-model probes for that provider and fences in-flight runs.
+  const gate = Promise.withResolvers<void>();
+  gates.set('codex/gpt-5.4', gate);
+  expect(callCheck({ provider: 'paseo', model: 'codex/gpt-5.4', start: true })).toMatchObject({ status: 'running' });
+  callSettings({ change: { kind: 'provider', provider: 'paseo', enabled: true } });
+  expect(callCheck({ provider: 'paseo', model: 'claude/claude-opus-5-5' })).toMatchObject({ status: 'ready' });
+  expect(callCheck({ provider: 'paseo', model: 'codex/gpt-5.4' })).toMatchObject({ status: 'ready' });
+  gate.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(callCheck({ provider: 'paseo', model: 'codex/gpt-5.4' })).toMatchObject({ status: 'ready' });
 });

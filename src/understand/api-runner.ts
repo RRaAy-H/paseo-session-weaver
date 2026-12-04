@@ -52,8 +52,12 @@ type Vendor = {
 };
 
 const SUBMIT = 'submit_result';
-/** Anthropic requires an output limit; every current Claude model allows at least this many tokens. */
-const ANTHROPIC_MAX_OUTPUT_TOKENS = 32_000;
+/** Anthropic requires an output limit; newer Claude 3.7 / 4+ models allow >= 32K, while legacy 3.5 / 3.0 models cap lower. */
+function anthropicMaxOutputTokens(model: string): number {
+  if (/^claude-3-5-/i.test(model)) return 8_192;
+  if (/^claude-3-(?!7)/i.test(model)) return 4_096;
+  return 32_000;
+}
 /** Gemini ends a safety-blocked answer with one of these finish reasons. */
 const GEMINI_SAFETY = new Set(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII']);
 /** JSON Schema keys some APIs reject. */
@@ -90,6 +94,13 @@ function portable(schema: unknown): unknown {
   if (!object) return schema;
   return Object.fromEntries(Object.entries(object).filter(([key]) => !UNSCHEMA.has(key)).map(([key, value]) => [key, portable(value)]));
 }
+/** Builds a Gemini function declaration, omitting `parameters` for zero-arg tools which Gemini v1beta rejects with 400. */
+function geminiFunctionDeclaration({ name, description, parameters }: ToolSpec): Record<string, unknown> {
+  const cleaned = record(portable(parameters));
+  const props = cleaned ? record(cleaned.properties) : null;
+  const isEmptyObject = cleaned?.type === 'object' && props !== null && Object.keys(props).length === 0;
+  return isEmptyObject ? { name, description } : { name, description, parameters: cleaned ?? portable(parameters) };
+}
 /** Every tool call of one answer. APIs without call ids get the call's position as its id. */
 function callsOf(items: unknown[], read: (item: Record<string, unknown>, id: string) => ToolCall | null): ToolCall[] {
   return items.flatMap((raw, index) => {
@@ -120,7 +131,10 @@ const openAi: Vendor = {
       costUsd: num(usage?.cost) || null,
     };
   },
-  answer: (conversation, body) => { conversation.push(record(list(body.choices)[0])?.message); },
+  answer: (conversation, body) => {
+    const message = record(list(body.choices)[0])?.message;
+    if (message) conversation.push(message);
+  },
   results: (conversation, results) => {
     for (const { call, output } of results) conversation.push({ role: 'tool', tool_call_id: call.id, content: marked(output) });
   },
@@ -131,7 +145,7 @@ const anthropic: Vendor = {
   url: (baseUrl) => baseUrl + '/messages',
   headers: (key) => ({ 'x-api-key': key, 'anthropic-version': '2023-06-01' }),
   start: (prompt) => [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-  request: (conversation, { system, model, tools }) => ({ model, max_tokens: ANTHROPIC_MAX_OUTPUT_TOKENS, system, messages: conversation,
+  request: (conversation, { system, model, tools }) => ({ model, max_tokens: anthropicMaxOutputTokens(model), system, messages: conversation,
     ...(tools.length > 0 ? { tools: tools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })) } : {}) }),
   read: (body) => {
     const blocks = list(body.content);
@@ -158,7 +172,7 @@ const gemini: Vendor = {
   start: (prompt) => [{ role: 'user', parts: [{ text: prompt }] }],
   request: (conversation, { system, tools }) => ({
     ...(system ? { system_instruction: { parts: [{ text: system }] } } : {}), contents: conversation,
-    ...(tools.length > 0 ? { tools: [{ functionDeclarations: tools.map(({ name, description, parameters }) => ({ name, description, parameters: portable(parameters) })) }] } : {}),
+    ...(tools.length > 0 ? { tools: [{ functionDeclarations: tools.map(geminiFunctionDeclaration) }] } : {}),
   }),
   read: (body) => {
     const candidate = record(list(body.candidates)[0]) ?? {};
@@ -166,7 +180,7 @@ const gemini: Vendor = {
     const usage = record(body.usageMetadata) ?? {};
     const reason = record(body.promptFeedback)?.blockReason;
     return {
-      text: parts.flatMap((raw) => { const part = record(raw); return part && typeof part.text === 'string' ? [part.text] : []; }).join('\n'),
+      text: parts.flatMap((raw) => { const part = record(raw); return part && typeof part.text === 'string' && part.thought !== true ? [part.text] : []; }).join('\n'),
       calls: callsOf(parts, (part, id) => {
         const call = record(part.functionCall);
         return call ? { id, name: text(call.name), args: call.args ?? {} } : null;
@@ -176,7 +190,10 @@ const gemini: Vendor = {
       costUsd: null,
     };
   },
-  answer: (conversation, body) => { conversation.push(record(list(body.candidates)[0])?.content); },
+  answer: (conversation, body) => {
+    const content = record(list(body.candidates)[0])?.content;
+    if (content) conversation.push(content);
+  },
   // Tool results are `user` turns, all of one answer in one turn, so user and model keep alternating.
   results: (conversation, results) => {
     conversation.push({ role: 'user', parts: results.map(({ call, output }) => ({ functionResponse: { name: call.name, response: { result: marked(output) } } })) });

@@ -4,14 +4,17 @@ import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { localTime } from '../../src/shared/board-time.ts';
 import {
-  ANTHROPIC_ACCOUNTS, formatPaseoModel, parsePaseoModel, samePaseoModel,
-  type AnthropicAccount, type CatalogModel, type ModelProvider, type ModelSelection, type SecretSlot,
+  ANTHROPIC_ACCOUNTS, formatPaseoModel, parsePaseoModel, resolveGroupProbeModel, resolveProbeModel, samePaseoModel,
+  type AnthropicAccount, type CatalogModel, type ModelProvider, type ModelSelection, type SecretSlot, type StewardModel,
 } from '../../src/shared/model-settings.ts';
 import {
   MODELS_POLL_MS, providerProbeVersion, useModelProviders, useProviderProbe,
   type ModelCatalogEntry, type ModelChange, type ModelProviderState,
 } from './center-state.ts';
-import { SettingsAction, SettingsField, SettingsRow, SettingsSection, SettingsToggle, useSettingsLook } from './settings-look.tsx';
+import {
+  SettingsAction, SettingsButton, SettingsField, SettingsRow, SettingsSection, SettingsToggle, useSettingsLook,
+  type SettingsTone,
+} from './settings-look.tsx';
 
 type Save = (change: ModelChange) => Promise<boolean>;
 type ProviderState = ModelProviderState;
@@ -63,12 +66,127 @@ function SecretField({ slot, label, hint, savedHint, provider, saving, save }: {
     onSave={value => save({ kind: 'secret', slot, value })} onRemove={() => void save({ kind: 'secret', slot })} />;
 }
 
-/** The test of one provider: one of its models calls a tool and returns a checked result. */
-function Test({ hostId, provider, version }: { hostId?: string; provider: ModelProvider; version: string }) {
-  const { started, probe, start, isRunning } = useProviderProbe(hostId, provider, version);
-  return <SettingsAction label={'Test ' + PROVIDERS[provider].name} actionLabel="Test"
-    hint={start.error?.message || (started ? probe.data?.message : undefined) || 'Calls one of its models, uses a tool and checks the result.'}
-    disabled={isRunning} onPress={() => start.mutate()} />;
+function probeStatus(probeState: ReturnType<typeof useProviderProbe>): { text: string; tone: SettingsTone } | undefined {
+  if (probeState.start.error) {
+    return { text: probeState.start.error.message, tone: 'warning' };
+  }
+  if (!probeState.started || !probeState.probe.data) return undefined;
+  const { status, message } = probeState.probe.data;
+  const tone: SettingsTone = status === 'passed' ? 'success' : status === 'failed' ? 'warning' : 'muted';
+  return { text: message, tone };
+}
+
+/** The test of one provider: shows which model will run, lets users switch Paseo sub-provider or pick any model, and verifies a live tool call. */
+function Test({ hostId, provider, version, catalog, selections, steward }: {
+  hostId?: string;
+  provider: ModelProvider;
+  version: string;
+  catalog?: Catalog;
+  selections: readonly ModelSelection[];
+  steward?: StewardModel;
+}) {
+  const { colors, compact, font } = useSettingsLook();
+  const [selectedModel, setSelectedModel] = useState<string | undefined>(undefined);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState('');
+  const [customModelDraft, setCustomModelDraft] = useState('');
+
+  const models = catalog?.status === 'ready' ? catalog.models : [];
+  const groups = modelGroups(models);
+  const hasGroups = groups.length > 1;
+  const validSelected = selectedModel && (models.length === 0 || models.some(model => sameSelectionModel(provider, model.id, selectedModel)))
+    ? selectedModel
+    : undefined;
+  const explicitModel = validSelected ?? (provider === 'custom' && models.length === 0 ? customModelDraft.trim() || undefined : undefined);
+  const target = resolveProbeModel({ provider, model: explicitModel, models, selections, steward });
+  const probeState = useProviderProbe(hostId, provider, version, target?.id);
+  const feedback = probeStatus(probeState);
+
+  const status = feedback ?? (!target && catalog?.status === 'error' ? { text: catalog.message, tone: 'warning' as const } : undefined);
+  const hint = status
+    ? undefined
+    : target
+      ? `Tests ${target.label} with a live tool call.`
+      : `Calls one model on ${PROVIDERS[provider].name}, uses a tool and checks the result.`;
+
+  const search = pickerQuery.trim().toLowerCase();
+  const filteredModels = models.filter(model => {
+    if (!search) return true;
+    return model.id.toLowerCase().includes(search)
+      || model.label.toLowerCase().includes(search)
+      || (model.group?.toLowerCase().includes(search) ?? false);
+  });
+  const pillStyle = (active: boolean) => ({
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: active ? colors.accent : colors.border,
+    backgroundColor: active ? colors.surface2 : colors.surface0,
+  });
+
+  return <View style={{ borderBottomWidth: 1, borderColor: colors.border }}>
+    <View style={{
+      flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', minHeight: compact ? 44 : undefined,
+      columnGap: compact ? 16 : 24, rowGap: compact ? 8 : 12, paddingHorizontal: 16, paddingVertical: compact ? 11 : 14,
+    }}>
+      <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: compact ? 140 : 220, minWidth: 0, gap: 2 }}>
+        <Text style={{ ...font(), fontWeight: compact ? '400' : '500', color: colors.foreground }}>{'Test ' + PROVIDERS[provider].name}</Text>
+        {!!hint && <Text style={{ ...font(-1), color: colors.foregroundMuted }}>{hint}</Text>}
+        {!!status?.text && <Text style={{ ...font(-1), color: status.tone === 'success' ? colors.statusSuccess : status.tone === 'warning' ? colors.statusWarning : colors.foregroundMuted }}>{status.text}</Text>}
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        {models.length > 1 && <SettingsButton label={pickerOpen ? 'Hide models' : 'Pick model'} expanded={pickerOpen}
+          accessibilityLabel={`Pick test model for ${PROVIDERS[provider].name}`}
+          onPress={() => setPickerOpen(open => !open)} />}
+        <SettingsButton label={probeState.isRunning ? 'Testing…' : 'Test'}
+          accessibilityLabel={`Test ${PROVIDERS[provider].name}${target ? ` with ${target.label}` : ''}`}
+          disabled={probeState.isRunning} onPress={() => probeState.start.mutate()} />
+      </View>
+    </View>
+    {hasGroups && <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingHorizontal: 16, paddingBottom: 12 }}>
+      <Text style={{ ...font(-2), color: colors.foregroundMuted, marginRight: 2 }}>Target:</Text>
+      {groups.map(group => {
+        const active = target?.group === group;
+        return <Pressable key={group} accessibilityRole="button" accessibilityState={{ selected: active }}
+          accessibilityLabel={`Test ${group} on ${PROVIDERS[provider].name}`}
+          onPress={() => {
+            const chosen = resolveGroupProbeModel({ group, models, selections, steward });
+            if (chosen) setSelectedModel(chosen.id);
+          }}
+          style={pillStyle(active)}>
+          <Text style={{ ...font(-2), color: active ? colors.foreground : colors.foregroundMuted, fontWeight: active ? '600' : '400' }}>{group}</Text>
+        </Pressable>;
+      })}
+    </View>}
+    {provider === 'custom' && models.length === 0 && <View style={{ paddingHorizontal: 16, paddingBottom: 12 }}>
+      <TextInput accessibilityLabel="Custom model ID to test" value={customModelDraft} onChangeText={setCustomModelDraft}
+        placeholder={target ? `Model ID (default: ${target.id})` : 'Model ID to test (if /models is unavailable)'}
+        placeholderTextColor={colors.foregroundMuted} autoCapitalize="none" autoCorrect={false}
+        style={{ ...font(-1), color: colors.foreground, minHeight: 32, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }} />
+    </View>}
+    {pickerOpen && models.length > 1 && <View style={{ paddingHorizontal: 16, paddingBottom: 12, gap: 6 }}>
+      <TextInput accessibilityRole="search" accessibilityLabel={`Filter test models for ${PROVIDERS[provider].name}`}
+        value={pickerQuery} onChangeText={setPickerQuery} placeholder="Filter models to test…"
+        placeholderTextColor={colors.foregroundMuted} autoCapitalize="none" autoCorrect={false}
+        style={{ ...font(-1), color: colors.foreground, minHeight: 32, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }} />
+      <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ maxHeight: 200 }}>
+        {filteredModels.map(model => {
+          const active = target !== undefined && sameSelectionModel(provider, model.id, target.id);
+          return <Pressable key={model.id} accessibilityRole="button" accessibilityState={{ selected: active }}
+            onPress={() => { setSelectedModel(model.id); setPickerOpen(false); setPickerQuery(''); }}
+            style={{ minHeight: 30, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 4, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: active ? colors.surface2 : 'transparent' }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text numberOfLines={1} style={{ ...font(-1), color: colors.foreground }}>{model.label}</Text>
+              {model.id !== model.label && <Text numberOfLines={1} style={{ ...font(-2), color: colors.foregroundMuted }}>{model.id}</Text>}
+            </View>
+            {active && <Icon name="Check" size={14} color={colors.accent} />}
+          </Pressable>;
+        })}
+        {filteredModels.length === 0 && <Text style={{ ...font(-1), color: colors.foregroundMuted, padding: 8 }}>No models match “{pickerQuery.trim()}”.</Text>}
+      </ScrollView>
+    </View>}
+  </View>;
 }
 
 /** One of the ways into Anthropic. Choosing one leaves the others. */
@@ -89,7 +207,15 @@ function AccessMethod({ method, account, saving, save }: { method: AnthropicAcco
 }
 
 /** A provider on one line: its name, how it is doing, and its switch. Opening the row shows how to get in and the test. */
-function Provider({ hostId, provider, catalog, saving, save }: { hostId?: string; provider: ProviderState; catalog?: Catalog; saving: boolean; save: Save }) {
+function Provider({ hostId, provider, catalog, selections, steward, saving, save }: {
+  hostId?: string;
+  provider: ProviderState;
+  catalog?: Catalog;
+  selections: readonly ModelSelection[];
+  steward?: StewardModel;
+  saving: boolean;
+  save: Save;
+}) {
   const { colors, compact, font } = useSettingsLook();
   const [open, setOpen] = useState(false);
   const id = provider.provider;
@@ -126,7 +252,7 @@ function Provider({ hostId, provider, catalog, saving, save }: { hostId?: string
     <SecretField key="key" slot={id} label="API key" provider={provider} saving={saving} save={save}
       hint="Billed to this key." savedHint="Saved. Paste another key to replace it, or remove it." />);
   if (provider.ready) details.push(
-    <Test key="test" hostId={hostId} provider={id} version={providerProbeVersion(provider)} />);
+    <Test key="test" hostId={hostId} provider={id} version={providerProbeVersion(provider)} catalog={catalog} selections={selections} steward={steward} />);
   return <>
     <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 16, borderBottomWidth: open ? 0 : 1, borderColor: colors.border, backgroundColor: open ? colors.surface0 : undefined }}>
       <Pressable accessibilityRole="button" accessibilityLabel={name} aria-expanded={open} onPress={() => setOpen(!open)}
@@ -146,14 +272,24 @@ function Provider({ hostId, provider, catalog, saving, save }: { hostId?: string
   </>;
 }
 
-/** One role's model. The picker expands in place and lists the providers that are on, behind a search box. */
-function ModelPicker({ label, hint, value, sources, saving, save }: {
-  label: string; hint: string; value: ModelSelection; sources: Source[]; saving: boolean; save(selection: ModelSelection): Promise<boolean>;
+/** One role's model. Expands in place to pick a model and includes a direct live Test button for the assigned model. */
+function ModelPicker({ hostId, label, hint, value, sources, probeVersion, canTest, saving, save }: {
+  hostId?: string;
+  label: string;
+  hint: string;
+  value: ModelSelection;
+  sources: Source[];
+  probeVersion: string;
+  canTest: boolean;
+  saving: boolean;
+  save(selection: ModelSelection): Promise<boolean>;
 }) {
   const { colors, font } = useSettingsLook();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
+  const probeState = useProviderProbe(hostId, value.provider, probeVersion, value.model);
+  const feedback = probeStatus(probeState);
   const current = sources.find(source => source.provider === value.provider)?.catalog.models.find(model => sameSelectionModel(value.provider, model.id, value.model));
   const search = query.trim().toLowerCase();
   const matches = (models: CatalogModel[], activeGroup: string | null) => models.filter(model => {
@@ -174,8 +310,17 @@ function ModelPicker({ label, hint, value, sources, saving, save }: {
     backgroundColor: active ? colors.surface2 : colors.surface0,
   });
   return <>
-    <SettingsAction label={label} hint={hint} actionLabel={`${current?.label ?? value.model} · ${PROVIDERS[value.provider].name}`}
-      accessibilityLabel={`${label} model: ${current?.label ?? value.model} on ${PROVIDERS[value.provider].name}`} disabled={saving} onPress={() => setOpen(!open)} />
+    <SettingsRow label={label} hint={hint} status={feedback}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap', maxWidth: '100%' }}>
+        <SettingsButton label={`${current?.label ?? value.model} · ${PROVIDERS[value.provider].name}`}
+          accessibilityLabel={`${label} model: ${current?.label ?? value.model} on ${PROVIDERS[value.provider].name}`}
+          expanded={open} disabled={saving} onPress={() => setOpen(!open)} />
+        <SettingsButton label={probeState.isRunning ? 'Testing…' : 'Test'}
+          accessibilityLabel={`Test ${label} model (${current?.label ?? value.model})`}
+          disabled={saving || !canTest || probeState.isRunning}
+          onPress={() => probeState.start.mutate()} />
+      </View>
+    </SettingsRow>
     {open && <View style={{ paddingHorizontal: 16, paddingBottom: 12, gap: 8 }}>
       <TextInput accessibilityRole="search" accessibilityLabel={'Search models for ' + label} value={query} onChangeText={setQuery}
         placeholder="Search models or provider (claude, codex, opencode, antigravity…)" placeholderTextColor={colors.foregroundMuted} autoCapitalize="none" autoCorrect={false}
@@ -263,9 +408,15 @@ export function ModelSettings({ wide, hostId }: { wide: boolean; hostId?: string
   const stewardSources = sources(['paseo']);
   const loaded = (catalog.data?.providers ?? []).flatMap(item => item.status === 'ready' && state?.providers.find(provider => provider.provider === item.provider)?.enabled ? [item] : []);
 
+  const roleSelections: ModelSelection[] = state?.roles.map(row => ({ provider: row.provider, model: row.model })) ?? [];
+  const paseoProvider = state?.providers.find(item => item.provider === 'paseo');
+
   return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 24 : 18 }}>
     {state && <View style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Providers">
-      {state.providers.map(provider => <Provider key={provider.provider} hostId={hostId} provider={provider} catalog={catalogFor(provider.provider)} saving={saving} save={save} />)}
+      {state.providers.map(provider => (
+        <Provider key={provider.provider} hostId={hostId} provider={provider} catalog={catalogFor(provider.provider)}
+          selections={roleSelections} steward={state.steward} saving={saving} save={save} />
+      ))}
       {error?.where === 'providers' && <SettingsRow label={error.text} />}
     </SettingsSection></View>}
     <View style={{ width: wide && state ? '44%' : undefined, maxWidth: wide && state ? 640 : undefined, minWidth: 0 }}><SettingsSection title="Analysis models">
@@ -281,14 +432,18 @@ export function ModelSettings({ wide, hostId }: { wide: boolean; hostId?: string
         {state.roles.map(row => {
           const provider = state.providers.find(item => item.provider === row.provider);
           const problem = !provider?.enabled ? `${PROVIDERS[row.provider].name} is off.` : !provider.ready ? provider.missing : undefined;
-          return <ModelPicker key={row.role} label={row.label} value={{ provider: row.provider, model: row.model }} sources={roleSources} saving={saving}
+          return <ModelPicker key={row.role} hostId={hostId} label={row.label} value={{ provider: row.provider, model: row.model }}
+            sources={roleSources} probeVersion={provider ? providerProbeVersion(provider) : ''} canTest={Boolean(provider?.enabled && provider.ready)} saving={saving}
             hint={[problem, `${row.calls} calls in 7 days · ${row.failures} failed`].filter(Boolean).join(' ')}
             save={({ provider: next, model }) => save({ kind: 'model', role: row.role, provider: next, model })} />;
         })}
         <ModelPicker
+          hostId={hostId}
           label="Steward"
           value={{ provider: 'paseo', model: formatPaseoModel(state.steward.provider, state.steward.model) }}
           sources={stewardSources}
+          probeVersion={paseoProvider ? providerProbeVersion(paseoProvider) : ''}
+          canTest={Boolean(paseoProvider?.ready)}
           saving={saving}
           hint="Used for Ask Steward conversations. Runs on any ready provider configured in Paseo."
           save={({ model }) => {

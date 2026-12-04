@@ -61,8 +61,8 @@ export function SettingsSection({ title, description, trailing, children }: { ti
     </View>
   </View>;
 }
-type Row = { label: string; hint?: string; error?: string | null; children?: ReactNode };
-export function SettingsRow({ label, hint, error, children }: Row) {
+type Row = { label: string; hint?: string; status?: { text: string; tone: SettingsTone }; error?: string | null; children?: ReactNode };
+export function SettingsRow({ label, hint, status, error, children }: Row) {
   const { colors, compact, font } = useSettingsLook();
   return <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', minHeight: compact ? 44 : undefined,
     columnGap: compact ? 16 : 24, rowGap: compact ? 8 : 12, paddingHorizontal: 16, paddingVertical: compact ? 11 : 14,
@@ -70,6 +70,7 @@ export function SettingsRow({ label, hint, error, children }: Row) {
     <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: compact ? 140 : 220, minWidth: 0, gap: 2 }}>
       <Text style={{ ...font(), fontWeight: compact ? '400' : '500', color: colors.foreground }}>{label}</Text>
       {!!hint && <Text style={{ ...font(-1), color: colors.foregroundMuted }}>{hint}</Text>}
+      {!!status?.text && <Text style={{ ...font(-1), color: toneColor(colors, status.tone) }}>{status.text}</Text>}
       {!!error && <Text style={{ ...font(-1), color: colors.statusWarning }}>{error}</Text>}
     </View>
     {children}

@@ -108,6 +108,20 @@ test('Anthropic: the system prompt sits at the top, and every tool use of an ans
   expect(handler).toHaveBeenCalledWith({ id: 'p1' });
 });
 
+test('Anthropic: legacy Claude 3.0 and 3.5 models cap max_tokens within their vendor output limit', async () => {
+  const haiku3 = api([{ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: {} }], grant(ENDPOINTS.anthropic));
+  expect(await haiku3.run(call({ model: 'anthropic/claude-3-haiku-20240307', tools: [], outputSchema: undefined }))).toMatchObject({ ok: true });
+  expect(haiku3.requests[0].body.max_tokens).toBe(4_096);
+
+  const haiku35 = api([{ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: {} }], grant(ENDPOINTS.anthropic));
+  expect(await haiku35.run(call({ model: 'anthropic/claude-3-5-haiku-20241022', tools: [], outputSchema: undefined }))).toMatchObject({ ok: true });
+  expect(haiku35.requests[0].body.max_tokens).toBe(8_192);
+
+  const sonnet4 = api([{ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: {} }], grant(ENDPOINTS.anthropic));
+  expect(await sonnet4.run(call({ model: 'anthropic/claude-sonnet-4-5', tools: [], outputSchema: undefined }))).toMatchObject({ ok: true });
+  expect(sonnet4.requests[0].body.max_tokens).toBe(32_000);
+});
+
 test('Anthropic: a refusal is refused', async () => {
   const { run } = api([{ content: [], stop_reason: 'refusal', usage: {} }], grant(ENDPOINTS.anthropic));
   expect(await run(call({ model: 'anthropic/claude-test', tools: [] }))).toMatchObject({ ok: false, kind: 'refused' });
@@ -126,6 +140,24 @@ test('Gemini: the model is in the URL, tool results are function responses, and 
     { role: 'model', parts: [{ functionCall: { name: 'lookup', args: { id: 'p1' } } }] },
     { role: 'user', parts: [{ functionResponse: { name: 'lookup', response: { result: 'found' } } }] },
   ]);
+});
+
+test('Gemini: zero-argument tools omit parameters (as Gemini v1beta requires) and thought parts do not corrupt prose JSON', async () => {
+  const zeroArgTool = { name: 'read_probe', description: 'Read token', input: {}, handler: vi.fn(async () => ({ text: 'tok-123' })) };
+  const { run, requests } = api([
+    { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'read_probe', args: {} } }] }, finishReason: 'STOP' }] },
+    { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'submit_result', args: { ok: true } } }] }, finishReason: 'STOP' }] },
+  ], grant(ENDPOINTS.gemini));
+  expect(await run(call({ model: 'gemini/gemini-2.5-flash', tools: [zeroArgTool] }))).toMatchObject({ ok: true, structured: { ok: true } });
+  const decls = requests[0].body.tools[0].functionDeclarations ?? [];
+  expect(decls[0]).not.toHaveProperty('parameters');
+  expect(decls[1]).toHaveProperty('parameters');
+  expect(zeroArgTool.handler).toHaveBeenCalledTimes(1);
+
+  const thinking = api([
+    { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'Thinking step by step...' }, { text: '{"ok": true}' }] }, finishReason: 'STOP' }] },
+  ], grant(ENDPOINTS.gemini));
+  expect(await thinking.run(call({ model: 'gemini/gemini-2.5-flash', tools: [] }))).toMatchObject({ ok: true, structured: { ok: true } });
 });
 
 test('Gemini: a blocked prompt is refused', async () => {

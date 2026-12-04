@@ -109,6 +109,13 @@ describe('center-state canonical query keys and cache alignment', () => {
     expect(queryKeys.providerProbe('host-a', 'paseo', 'v1')).toEqual(['task-manager-probe', 'host-a', 'paseo', 'v1']);
     expect(queryKeys.providerProbe('host-b', 'paseo', 'v1')).toEqual(['task-manager-probe', 'host-b', 'paseo', 'v1']);
     expect(queryKeys.providerProbe('host-a', 'paseo', 'v1')).not.toEqual(queryKeys.providerProbe('host-b', 'paseo', 'v1'));
+    expect(queryKeys.providerProbe('host-a', 'paseo', 'v1', 'codex/gpt-5.4')).toEqual(['task-manager-probe', 'host-a', 'paseo', 'v1', 'codex/gpt-5.4']);
+    expect(queryKeys.providerProbe('host-a', 'paseo', 'v1', 'claude-opus-5-5')).toEqual(
+      queryKeys.providerProbe('host-a', 'paseo', 'v1', 'claude/claude-opus-5-5'),
+    );
+    expect(queryKeys.providerProbe('host-a', 'paseo', 'v1', 'claude/claude-opus-5-5')).not.toEqual(
+      queryKeys.providerProbe('host-a', 'paseo', 'v1', 'codex/gpt-5.4'),
+    );
 
     expect(queryKeys.hostDirectory('srv_1')).toEqual(['task-manager-host-directory', 'srv_1']);
     expect(queryKeys.importProgress('srv_1')).toEqual(['task-manager-import-progress', 'srv_1']);

@@ -7,15 +7,17 @@ import type { PluginServerContext } from '@getpaseo/plugin/server';
 import type { RunningCenter } from '../../src/server/center.ts';
 import type { Settings } from '../../src/server/settings.ts';
 import {
-  formatPaseoModel, LLM_ROLES, MODEL_PROVIDERS, modelRef, samePaseoModel,
+  canonicalProbeModel, formatPaseoModel, LLM_ROLES, MODEL_PROVIDERS, modelRef, resolveProbeModel,
   type CatalogModel, type ModelProvider,
 } from '../../src/shared/model-settings.ts';
+import { SDK_STRUCTURED_OUTPUT_RETRIES } from '../../src/understand/agent-sdk.ts';
 import { directAccess } from '../../src/understand/api-runner.ts';
 import { modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
 
 const ROLE_LABEL = { digest: 'Session digest', curate: 'Project curator', restage: 'Stage review' } as const;
 const PASEO_PROVIDER_READY_TIMEOUT_MS = 15_000;
-const PROBE_MAX_TURNS = 5;
+/** Enough turns for one `read_probe` tool call plus the full StructuredOutput retry budget. */
+const PROBE_MAX_TURNS = SDK_STRUCTURED_OUTPUT_RETRIES + 2;
 const PROBE_TIMEOUT_MS = 120_000;
 
 export type Probe = RpcOutput<typeof workerCheck>;
@@ -124,19 +126,37 @@ export async function listCatalog(center: RunningCenter, { refresh }: RpcInput<t
   return { providers: await Promise.all(MODEL_PROVIDERS.map(list)) };
 }
 
-/** A model to test `provider` with: the one given, else one a role already uses on it, else the first it offers. */
+/** A model to test `provider` with: explicit model, else configured role/Steward model, else fast catalog fallback. */
 export async function probeModel(center: RunningCenter, provider: ModelProvider, model?: string): Promise<CatalogModel | undefined> {
-  const models = (await center.catalog.list(provider)).models;
-  const id = model ?? Object.values(center.settings.selections()).find((selection) => selection.provider === provider)?.model ?? models[0]?.id;
-  if (!id) return undefined;
-  const matched = models.find((entry) => provider === 'paseo' ? samePaseoModel(entry.id, id) : entry.id === id);
-  return { id, label: matched?.label ?? id, ...(matched?.group ? { group: matched.group } : {}) };
+  const catalog = await center.catalog.list(provider);
+  return resolveProbeModel({
+    provider,
+    model,
+    models: catalog.models,
+    selections: Object.values(center.settings.selections()),
+    steward: center.settings.stewardModel(),
+  });
 }
 
 /** Runs the synthetic tool call every provider gets as its test, the way a digest would run. */
 export async function testProvider(center: RunningCenter, provider: ModelProvider, model?: string): Promise<Probe> {
-  const chosen = await probeModel(center, provider, model);
-  if (!chosen) return { status: 'failed', message: 'No model to test with. Load the provider’s models first.' };
+  const catalog = await center.catalog.list(provider);
+  const chosen = resolveProbeModel({
+    provider,
+    model,
+    models: catalog.models,
+    selections: Object.values(center.settings.selections()),
+    steward: center.settings.stewardModel(),
+  });
+  if (!chosen) {
+    if (catalog.status === 'error' || catalog.status === 'unconfigured') {
+      const message = provider === 'custom' && catalog.status === 'error'
+        ? `${catalog.message} Enter a model ID to test directly.`
+        : catalog.message;
+      return { status: 'failed', message };
+    }
+    return { status: 'failed', message: 'No model to test with. Load the provider’s models first.' };
+  }
   const token = randomUUID();
   const result = await center.run({
     role: 'digest',
@@ -152,19 +172,28 @@ export async function testProvider(center: RunningCenter, provider: ModelProvide
   if (passed) {
     return { status: 'passed', message: `${chosen.label} connected, called its tool and returned a validated result.` };
   }
-  return { status: 'failed', message: result.ok ? 'The model returned an incorrect test result.' : result.message };
+  return { status: 'failed', message: result.ok ? `${chosen.label} returned an incorrect test result.` : result.message };
 }
 
-function affectedProvider(change: RpcInput<typeof modelSettings>['change']): ModelProvider | null {
-  if (!change || change.kind === 'steward') return null;
-  if (change.kind === 'secret') return change.slot === 'claude_code' ? 'anthropic' : change.slot;
-  return change.provider;
+function probeKey(provider: ModelProvider, model?: string): string {
+  return `${provider}\0${canonicalProbeModel(provider, model)}`;
+}
+
+function affectedProbeInvalidation(
+  change: RpcInput<typeof modelSettings>['change'],
+): { provider: ModelProvider; scope: 'all' | 'default' } | null {
+  if (!change) return null;
+  if (change.kind === 'steward') return { provider: 'paseo', scope: 'default' };
+  if (change.kind === 'model') return { provider: change.provider, scope: 'default' };
+  if (change.kind === 'secret') return { provider: change.slot === 'claude_code' ? 'anthropic' : change.slot, scope: 'all' };
+  return { provider: change.provider, scope: 'all' };
 }
 
 /** Registers model settings, catalog discovery, and synthetic worker probe RPCs on the plugin host server. */
 export function registerModelHandlers(server: Pick<PluginServerContext, 'handle'>, access: ModelHandlerAccess): void {
-  const probes = new Map<ModelProvider, Probe>();
-  const probeEpochs = new Map<ModelProvider, number>();
+  const probes = new Map<string, Probe>();
+  const probeEpochs = new Map<string, number>();
+  const providerEpochs = new Map<ModelProvider, number>();
   let lastCenter: RunningCenter | undefined;
   let nextEpoch = 0;
   const idleProbe: Probe = {
@@ -177,29 +206,51 @@ export function registerModelHandlers(server: Pick<PluginServerContext, 'handle'
     if (center !== lastCenter) {
       probes.clear();
       probeEpochs.clear();
+      providerEpochs.clear();
       nextEpoch += 1;
       lastCenter = center;
     }
     return center;
   };
 
-  const clearProbe = (provider: ModelProvider): void => {
-    probes.delete(provider);
-    probeEpochs.set(provider, ++nextEpoch);
+  const clearProbes = (provider: ModelProvider, scope: 'all' | 'default'): void => {
+    if (scope === 'default') {
+      const key = probeKey(provider);
+      probes.delete(key);
+      probeEpochs.set(key, ++nextEpoch);
+      return;
+    }
+    const prefix = `${provider}\0`;
+    for (const key of [...probes.keys()]) {
+      if (key.startsWith(prefix)) probes.delete(key);
+    }
+    for (const key of [...probeEpochs.keys()]) {
+      if (key.startsWith(prefix)) probeEpochs.delete(key);
+    }
+    providerEpochs.set(provider, ++nextEpoch);
   };
 
   server.handle(workerCheck, ({ provider, model, start }) => {
     const center = syncCenter();
-    if (start && probes.get(provider)?.status !== 'running') {
+    const key = probeKey(provider, model);
+    if (start && probes.get(key)?.status !== 'running') {
       if (!center || access.isStopped()) throw new Error('Center unavailable.');
       const epoch = ++nextEpoch;
-      probeEpochs.set(provider, epoch);
-      probes.set(provider, { status: 'running', message: 'Starting the test…' });
+      const providerEpoch = providerEpochs.get(provider) ?? 0;
+      probeEpochs.set(key, epoch);
+      const canonical = canonicalProbeModel(provider, model);
+      probes.set(key, { status: 'running', message: canonical ? `Testing ${canonical}…` : 'Starting the test…' });
       const commit = (probe: Probe) => {
-        if (probeEpochs.get(provider) !== epoch || lastCenter !== center || access.isStopped() || access.isRemoteMode()) {
+        if (
+          probeEpochs.get(key) !== epoch
+          || (providerEpochs.get(provider) ?? 0) !== providerEpoch
+          || lastCenter !== center
+          || access.isStopped()
+          || access.isRemoteMode()
+        ) {
           return;
         }
-        probes.set(provider, probe);
+        probes.set(key, probe);
       };
       // A failure to run at all is a failed test; the UI polls the outcome from `probes`.
       testProvider(center, provider, model).then(
@@ -207,7 +258,7 @@ export function registerModelHandlers(server: Pick<PluginServerContext, 'handle'
         () => commit({ status: 'failed', message: 'The test could not run.' }),
       );
     }
-    return probes.get(provider) ?? idleProbe;
+    return probes.get(key) ?? idleProbe;
   });
 
   server.handle(modelSettings, (input) => {
@@ -215,8 +266,8 @@ export function registerModelHandlers(server: Pick<PluginServerContext, 'handle'
     if (access.isRemoteMode()) throw new Error('Models are managed on the primary center host.');
     if (!center) throw new Error('The center is not ready yet.');
     const result = manageModels(center, input);
-    const affected = affectedProvider(input.change);
-    if (affected) clearProbe(affected);
+    const affected = affectedProbeInvalidation(input.change);
+    if (affected) clearProbes(affected.provider, affected.scope);
     return result;
   });
 

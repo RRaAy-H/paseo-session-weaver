@@ -27,7 +27,23 @@ function catalog(answers: Record<string, unknown> = {}, over: Partial<Providers>
 }
 
 test('OpenAI: the model list comes from its endpoint with the key as a bearer token, without the families that cannot chat', async () => {
-  const { list, requests } = catalog({ [ENDPOINTS.openai + '/models']: { data: [{ id: 'gpt-5.5' }, { id: 'text-embedding-3-large' }, { id: 'whisper-1' }, { id: 'gpt-5.5-mini' }] } }, {}, { openai: KEY });
+  const { list, requests } = catalog({
+    [ENDPOINTS.openai + '/models']: {
+      data: [
+        { id: 'gpt-5.5' },
+        { id: 'text-embedding-3-large' },
+        { id: 'whisper-1' },
+        { id: 'gpt-3.5-turbo-instruct' },
+        { id: 'gpt-4o-audio-preview' },
+        { id: 'gpt-4o-realtime-preview' },
+        { id: 'gpt-4o-mini-tts' },
+        { id: 'gpt-4o-transcribe' },
+        { id: 'gpt-4o-search-preview' },
+        { id: 'o3-deep-research' },
+        { id: 'gpt-5.5-mini' },
+      ],
+    },
+  }, {}, { openai: KEY });
   expect(await list('openai')).toMatchObject({ status: 'ready', models: [{ id: 'gpt-5.5', label: 'gpt-5.5' }, { id: 'gpt-5.5-mini', label: 'gpt-5.5-mini' }] });
   expect(requests[0]).toEqual({ url: 'https://api.openai.com/v1/models', headers: { authorization: 'Bearer ' + KEY } });
 });
@@ -39,12 +55,26 @@ test('Anthropic on its API key account lists models by display name', async () =
   expect(requests[0].headers).toEqual({ 'x-api-key': KEY, 'anthropic-version': '2023-06-01' });
 });
 
-test('Gemini: only models that generate content, named without the models/ prefix', async () => {
+test('Gemini: only chat models that generate content, named without the models/ prefix and without non-tool families', async () => {
   const { list, requests } = catalog({ [ENDPOINTS.gemini + '/models?pageSize=1000']: { models: [
     { name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', supportedGenerationMethods: ['generateContent', 'countTokens'] },
+    { name: 'models/gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash-Lite', supportedGenerationMethods: ['generateContent'] },
     { name: 'models/embedding-001', displayName: 'Embedding', supportedGenerationMethods: ['embedContent'] },
+    { name: 'models/aqa', displayName: 'AQA', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemma-3-27b-it', displayName: 'Gemma 3 27B', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/imagen-3.0-generate-002', displayName: 'Imagen 3', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-2.5-flash-image', displayName: 'Gemini 2.5 Flash Image', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-2.5-flash-preview-tts', displayName: 'Gemini 2.5 Flash TTS', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-2.5-flash-native-audio-dialog', displayName: 'Gemini Native Audio', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-robotics-er-1.5-preview', displayName: 'Gemini Robotics', supportedGenerationMethods: ['generateContent'] },
   ] } }, {}, { gemini: KEY });
-  expect(await list('gemini')).toMatchObject({ status: 'ready', models: [{ id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' }] });
+  expect(await list('gemini')).toMatchObject({
+    status: 'ready',
+    models: [
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
+    ],
+  });
   expect(requests[0].headers).toEqual({ 'x-goog-api-key': KEY });
 });
 

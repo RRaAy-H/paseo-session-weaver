@@ -4,7 +4,7 @@ import { usePaseo, useRpc } from '@getpaseo/plugin/client';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import type { ModelProvider } from '../../src/shared/model-settings.ts';
+import { canonicalProbeModel, type ModelProvider } from '../../src/shared/model-settings.ts';
 import { modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
 import { centerStatus, importProgress, remoteCenterConfig } from '../shared/settings.ts';
 
@@ -48,7 +48,12 @@ export const queryKeys = {
   modelCatalogPrefix: ['task-manager-model-catalog'] as const,
   modelCatalog: (hostId: string | undefined, signature: string | undefined) => ['task-manager-model-catalog', hostId, signature] as const,
   providerProbePrefix: ['task-manager-probe'] as const,
-  providerProbe: (hostId: string | undefined, provider: ModelProvider, scope: string) => ['task-manager-probe', hostId, provider, scope] as const,
+  providerProbe: (hostId: string | undefined, provider: ModelProvider, scope: string, model?: string) => {
+    const canonical = canonicalProbeModel(provider, model);
+    return (canonical
+      ? ['task-manager-probe', hostId, provider, scope, canonical]
+      : ['task-manager-probe', hostId, provider, scope]) as readonly (string | undefined)[];
+  },
   hostDirectory: (hostId?: string) => (hostId ? ['task-manager-host-directory', hostId] : ['task-manager-host-directory']) as readonly string[],
   importProgress: (hostId?: string) => (hostId ? ['task-manager-import-progress', hostId] : ['task-manager-import-progress']) as readonly string[],
   onboarding: (hostId: string) => ['task-manager-onboarding', hostId] as const,
@@ -385,22 +390,24 @@ export function useModelProviders(options: {
   };
 }
 
-export function useProviderProbe(hostId: string | undefined, provider: ModelProvider, scope: string) {
+export function useProviderProbe(hostId: string | undefined, provider: ModelProvider, scope: string, model?: string) {
   const check = useRpc(workerCheck);
   const cache = useQueryClient();
   const [started, setStarted] = useState(false);
-  const key = useMemo(() => queryKeys.providerProbe(hostId, provider, scope), [hostId, provider, scope]);
+  const trimmedModel = model?.trim() || undefined;
+  const canonicalModel = canonicalProbeModel(provider, trimmedModel);
+  const key = useMemo(() => queryKeys.providerProbe(hostId, provider, scope, canonicalModel), [hostId, provider, scope, canonicalModel]);
   const currentKeyRef = useRef(key);
   currentKeyRef.current = key;
   const probe = useQuery({
     queryKey: key,
-    queryFn: () => check({ provider }),
+    queryFn: () => check({ provider, ...(trimmedModel ? { model: trimmedModel } : {}) }),
     enabled: started,
     retry: false,
     refetchInterval: (query) => (query.state.data?.status === 'running' ? PROBE_POLL_MS : false),
   });
   const start = useMutation({
-    mutationFn: () => check({ provider, start: true }),
+    mutationFn: () => check({ provider, ...(trimmedModel ? { model: trimmedModel } : {}), start: true }),
     onMutate: () => currentKeyRef.current,
     onSuccess: (data, _vars, requestKey) => {
       if (!requestKey || !sameQueryKey(requestKey, currentKeyRef.current)) return;
@@ -412,7 +419,7 @@ export function useProviderProbe(hostId: string | undefined, provider: ModelProv
   useEffect(() => {
     setStarted(false);
     resetStart();
-  }, [hostId, provider, scope, resetStart]);
+  }, [hostId, provider, scope, canonicalModel, resetStart]);
   return {
     started,
     probe,
