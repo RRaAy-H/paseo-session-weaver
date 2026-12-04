@@ -127,7 +127,7 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
     const board = getProjectBoard(db, now, id, language);
     if (board === null) return null;
     const labelled = sourceLabeller(db, board.modules.flatMap((module) => module.slots.flatMap((slot) => slot.shown)));
-    const baseline = board.modules.find((module) => module.id === 'experiments')?.slots.find((slot) => slot.id === 'baseline')!.shown[0]?.content;
+    const baseline = board.modules.find((module) => module.id === 'experiments')?.slots.find((slot) => slot.id === 'baseline')?.shown[0]?.content;
     return {
       ...board, modules: board.modules.map((module) => {
         const measured = measurer(module.id, baseline);
@@ -268,7 +268,7 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
   }));
 
   server.handle(baseOperate, async ({ op, args }) => {
-    const { db, deps } = await options.writer();
+    const { db, deps, scheduler } = await options.writer();
     if (op === 'revert_event') {
       // Undo reaches as far as this surface writes; an event of the old ledger is undone where that is shown. An event
       // that does not exist is left to the operation to refuse.
@@ -288,7 +288,11 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
         };
       }
     }
-    return executeUserOperation(db, deps, op, args);
+    const outcome = executeUserOperation(db, deps, op, args);
+    if (outcome.status === 'applied' && outcome.project_review_queued) {
+      scheduler?.requestProjectReview?.();
+    }
+    return outcome;
   });
   server.handle(baseAreasWrite, async ({ areas }) => {
     const { db, deps } = await options.writer();
@@ -397,6 +401,7 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
   });
 
   server.handle(baseChanges, (_, { push, signal }) => {
+    if (signal.aborted) return;
     let unsubscribe: (() => void) | undefined;
     const emit = (change: 'ready' | Change): void =>
       void push(change).catch((error) => { if (!signal.aborted) console.error('Base notification failed', error); });

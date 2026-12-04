@@ -415,11 +415,21 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
 type LocalRpcHandler = (input: unknown, context: unknown) => unknown;
 type LocalSubHandler = (input: unknown, context: PluginSubscriptionContext) => void | Promise<void>;
 
+/**
+ * Detects whether an RPC output schema explicitly accepts a `{ reason: string }` fallback object
+ * without falsely matching catch-all schemas like `z.record(...)`, `z.looseObject({})`, or `z.unknown()`.
+ */
+export function supportsReasonFallback(output: PluginRpcContract['output']): boolean {
+  return output.safeParse({ reason: 'probe' }).success
+    && !output.safeParse({}).success
+    && !output.safeParse({ __probe__: '' }).success;
+}
+
 export type PluginRpcBridgeOptions = {
   fetcher?: typeof fetch;
   /**
    * Optional explicit set of RPC method names that return `{ reason: string }` when the remote center is unreachable.
-   * When omitted, each RPC contract's output schema is checked once at registration time against `{ reason: '' }`.
+   * When omitted, each RPC contract's output schema is checked once at registration time via `supportsReasonFallback`.
    */
   reasonFallbackRpcs?: ReadonlySet<string>;
 };
@@ -436,7 +446,7 @@ export type PluginRpcBridge = {
     info: { serverId: string; version: string },
     collector?: RemoteCollectorHandlers,
   ): void;
-  /** Rebinds active `base.changes` / `board.changes` subscriptions when switching between local and remote center mode. */
+  /** Rebinds active `base.changes` subscriptions when switching between local and remote center mode. */
   notifyModeChanged(): void;
 };
 
@@ -466,6 +476,7 @@ export function createPluginRpcBridge(
         const subHandler = handler as LocalSubHandler;
         subHandlers.set(contract.name, subHandler);
         hostServer.handle(contract, (input, context) => {
+          if (context.signal.aborted) return;
           let activeLeg = new AbortController();
           const startLeg = () => {
             activeLeg.abort();
@@ -496,10 +507,10 @@ export function createPluginRpcBridge(
       const rpcHandler = handler as LocalRpcHandler;
       rpcHandlers.set(contract.name, rpcHandler);
       // Checking once at registration avoids a hardcoded method allowlist and keeps per-call overhead at one boolean.
-      const supportsReasonFallback = inferReasonFallback
-        ? contract.output.safeParse({ reason: '' }).success
+      const hasReasonFallback = inferReasonFallback
+        ? supportsReasonFallback(contract.output)
         : fallbackRpcs.has(contract.name);
-      if (supportsReasonFallback) {
+      if (hasReasonFallback) {
         fallbackRpcs.add(contract.name);
       }
       hostServer.handle(contract, async (input, context) => {
@@ -508,7 +519,7 @@ export function createPluginRpcBridge(
         try {
           return await invokeRemoteRpc(remote, contract.name, input, fetcher);
         } catch (err) {
-          if (supportsReasonFallback) {
+          if (hasReasonFallback) {
             const message = err instanceof Error ? err.message : String(err);
             return { reason: `Remote center (${remote.url}): ${message}` };
           }

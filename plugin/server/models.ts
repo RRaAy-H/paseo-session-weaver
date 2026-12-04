@@ -155,38 +155,74 @@ export async function testProvider(center: RunningCenter, provider: ModelProvide
   return { status: 'failed', message: result.ok ? 'The model returned an incorrect test result.' : result.message };
 }
 
+function affectedProvider(change: RpcInput<typeof modelSettings>['change']): ModelProvider | null {
+  if (!change || change.kind === 'steward') return null;
+  if (change.kind === 'secret') return change.slot === 'claude_code' ? 'anthropic' : change.slot;
+  return change.provider;
+}
+
 /** Registers model settings, catalog discovery, and synthetic worker probe RPCs on the plugin host server. */
 export function registerModelHandlers(server: Pick<PluginServerContext, 'handle'>, access: ModelHandlerAccess): void {
   const probes = new Map<ModelProvider, Probe>();
+  const probeEpochs = new Map<ModelProvider, number>();
+  let lastCenter: RunningCenter | undefined;
+  let nextEpoch = 0;
   const idleProbe: Probe = {
     status: 'ready',
     message: 'The test calls one model, uses a tool and checks the structured result.',
   };
 
+  const syncCenter = (): RunningCenter | undefined => {
+    const center = access.isStopped() || access.isRemoteMode() ? undefined : access.currentCenter();
+    if (center !== lastCenter) {
+      probes.clear();
+      probeEpochs.clear();
+      nextEpoch += 1;
+      lastCenter = center;
+    }
+    return center;
+  };
+
+  const clearProbe = (provider: ModelProvider): void => {
+    probes.delete(provider);
+    probeEpochs.set(provider, ++nextEpoch);
+  };
+
   server.handle(workerCheck, ({ provider, model, start }) => {
+    const center = syncCenter();
     if (start && probes.get(provider)?.status !== 'running') {
-      const center = access.currentCenter();
       if (!center || access.isStopped()) throw new Error('Center unavailable.');
+      const epoch = ++nextEpoch;
+      probeEpochs.set(provider, epoch);
       probes.set(provider, { status: 'running', message: 'Starting the test…' });
+      const commit = (probe: Probe) => {
+        if (probeEpochs.get(provider) !== epoch || lastCenter !== center || access.isStopped() || access.isRemoteMode()) {
+          return;
+        }
+        probes.set(provider, probe);
+      };
       // A failure to run at all is a failed test; the UI polls the outcome from `probes`.
       testProvider(center, provider, model).then(
-        (probe) => probes.set(provider, probe),
-        () => probes.set(provider, { status: 'failed', message: 'The test could not run.' }),
+        commit,
+        () => commit({ status: 'failed', message: 'The test could not run.' }),
       );
     }
     return probes.get(provider) ?? idleProbe;
   });
 
   server.handle(modelSettings, (input) => {
+    const center = syncCenter();
     if (access.isRemoteMode()) throw new Error('Models are managed on the primary center host.');
-    const center = access.currentCenter();
     if (!center) throw new Error('The center is not ready yet.');
-    return manageModels(center, input);
+    const result = manageModels(center, input);
+    const affected = affectedProvider(input.change);
+    if (affected) clearProbe(affected);
+    return result;
   });
 
   server.handle(modelCatalog, (input) => {
+    const center = syncCenter();
     if (access.isRemoteMode()) throw new Error('Models are managed on the primary center host.');
-    const center = access.currentCenter();
     if (!center) throw new Error('The center is not ready yet.');
     return listCatalog(center, input);
   });

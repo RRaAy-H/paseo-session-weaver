@@ -22,9 +22,11 @@ describe('CenterRuntime lifecycle and Host/Client mode transitions', () => {
   });
 
   function createFixture(overrides?: {
-    pingResult?: (url: string, token: string) => RemotePingResult;
+    pingResult?: (url: string, token: string) => RemotePingResult | Promise<RemotePingResult>;
     openDatabase?: typeof openPluginDatabase;
     remoteCollectionMode?: () => 'push' | 'collected_by_primary' | 'pending';
+    startCenter?: (opts: CenterOptions) => Promise<RunningCenter>;
+    onBeforeStopLocal?: () => Promise<(() => void) | void>;
   }) {
     const dir = mkdtempSync(join(tmpdir(), 'center-runtime-'));
     dirs.push(dir);
@@ -49,7 +51,7 @@ describe('CenterRuntime lifecycle and Host/Client mode transitions', () => {
       }, null, 2) + '\n',
     );
 
-    const onBeforeStopLocal = vi.fn(async () => {});
+    const onBeforeStopLocal = vi.fn(async () => overrides?.onBeforeStopLocal?.());
     const onModeChanged = vi.fn();
     const onRefreshCollectors = vi.fn();
     const startCalls: Array<{ listen: string | undefined; fresh?: boolean }> = [];
@@ -71,6 +73,7 @@ describe('CenterRuntime lifecycle and Host/Client mode transitions', () => {
       onRefreshCollectors,
       startCenter: async (opts: CenterOptions): Promise<RunningCenter> => {
         startCalls.push({ listen: opts.config.listen });
+        if (overrides?.startCenter) return overrides.startCenter(opts);
         return startCenter({ ...opts, config: { ...opts.config, port: 0 } });
       },
       openPluginDatabase: overrides?.openDatabase ?? openPluginDatabase,
@@ -295,5 +298,152 @@ describe('CenterRuntime lifecycle and Host/Client mode transitions', () => {
 
     await fx.runtime.configureRemote({ action: 'save', url: 'http://100.64.5.5:7718', token: 'tok-7777' });
     expect(await fx.runtime.storageUsage({})).toBeNull();
+  });
+
+  it('ignores stale checkRemote pings after switching targets or clearing to local mode, and requires matching token on test', async () => {
+    const slowA = Promise.withResolvers<RemotePingResult>();
+    const slowB = Promise.withResolvers<RemotePingResult>();
+    let holdA = false;
+    let holdB = false;
+
+    const fx = createFixture({
+      pingResult: async (url, token) => {
+        if (url === 'http://100.64.1.1:7718' && token === 'tok-aaaa') {
+          if (holdA) return slowA.promise;
+          return { ok: true, serverId: 'srv_A', version: '0.2.2' };
+        }
+        if (url === 'http://100.64.2.2:7718' && token === 'tok-bbbb') {
+          if (holdB) return slowB.promise;
+          return { ok: true, serverId: 'srv_B', version: '0.2.2' };
+        }
+        return { ok: false, error: 'Authentication failed (HTTP 401).' };
+      },
+    });
+
+    await fx.runtime.configureRemote({ action: 'save', url: 'http://100.64.1.1:7718', token: 'tok-aaaa' });
+    expect(await fx.runtime.status({})).toMatchObject({
+      mode: 'remote',
+      running: true,
+      remoteConnected: true,
+      remoteServerId: 'srv_A',
+    });
+
+    // 1. Slow checkRemote on Target A races with saving Target B
+    holdA = true;
+    const staleCheckA = fx.runtime.checkRemote();
+    await fx.runtime.configureRemote({ action: 'save', url: 'http://100.64.2.2:7718', token: 'tok-bbbb' });
+    slowA.resolve({ ok: false, error: 'Target A timed out' });
+    expect(await staleCheckA).toBe(false);
+    expect(await fx.runtime.status({})).toMatchObject({
+      mode: 'remote',
+      running: true,
+      remoteUrl: 'http://100.64.2.2:7718',
+      remoteConnected: true,
+      remoteServerId: 'srv_B',
+      reason: '',
+    });
+
+    // 2. Testing Target B's URL with a different (wrong) token must not clobber live Target B connection state
+    const wrongTokenTest = await fx.runtime.configureRemote({
+      action: 'test',
+      url: 'http://100.64.2.2:7718',
+      token: 'tok-wrong',
+    });
+    expect(wrongTokenTest).toMatchObject({
+      mode: 'remote',
+      remoteConnected: false,
+      remoteServerId: null,
+      remoteError: 'Authentication failed (HTTP 401).',
+    });
+    expect(await fx.runtime.status({})).toMatchObject({
+      mode: 'remote',
+      running: true,
+      remoteUrl: 'http://100.64.2.2:7718',
+      remoteConnected: true,
+      remoteServerId: 'srv_B',
+      reason: '',
+    });
+
+    // 3. Slow checkRemote on Target B races with clear (switching back to local mode)
+    holdB = true;
+    const staleCheckB = fx.runtime.checkRemote();
+    await fx.runtime.configureRemote({ action: 'clear' });
+    slowB.resolve({ ok: true, serverId: 'srv_stale_B', version: '0.2.2' });
+    expect(await staleCheckB).toBe(false);
+    expect(fx.runtime.isRemoteMode).toBe(false);
+    expect(await fx.runtime.status({})).toMatchObject({
+      mode: 'local',
+      running: true,
+      remoteConnected: false,
+      remoteServerId: null,
+    });
+    expect(await fx.runtime.configureRemote({ action: 'get' })).toMatchObject({
+      mode: 'local',
+      remoteConnected: false,
+      remoteServerId: null,
+      remoteError: '',
+    });
+  });
+
+  it('stops a concurrently booted local center without leaking when switchToRemote wins the race', async () => {
+    const bootEntered = Promise.withResolvers<void>();
+    const releaseBoot = Promise.withResolvers<void>();
+    const beforeStopEntered = Promise.withResolvers<void>();
+    const timeline: string[] = [];
+    let stopSpy: ReturnType<typeof vi.spyOn> | undefined;
+
+    const fx = createFixture({
+      startCenter: async (opts) => {
+        bootEntered.resolve();
+        await releaseBoot.promise;
+        const running = await startCenter({ ...opts, config: { ...opts.config, port: 0 } });
+        const origStop = running.stop.bind(running);
+        stopSpy = vi.spyOn(running, 'stop').mockImplementation(async () => {
+          timeline.push('center.stop');
+          await origStop();
+        });
+        return running;
+      },
+      onBeforeStopLocal: async () => {
+        timeline.push('beforeStop');
+        beforeStopEntered.resolve();
+        return () => {
+          timeline.push('release');
+        };
+      },
+    });
+    fx.onModeChanged.mockImplementation(() => { timeline.push('modeChanged'); });
+    fx.onRefreshCollectors.mockImplementation(() => { timeline.push('refreshCollectors'); });
+
+    const readySpy = vi.fn();
+    fx.runtime.reads().whenReady(readySpy);
+
+    const bootPromise = fx.runtime.boot();
+    await bootEntered.promise;
+
+    const savePromise = fx.runtime.configureRemote({
+      action: 'save',
+      url: 'http://100.64.9.9:7718',
+      token: 'tok-9999',
+    });
+    await beforeStopEntered.promise;
+
+    // During teardown, local center handles must immediately appear unavailable.
+    expect(fx.runtime.currentLocalCenter()).toBeNull();
+    expect(await fx.runtime.waitForLocalCenter()).toBeNull();
+
+    releaseBoot.resolve();
+    const [, saved] = await Promise.all([bootPromise, savePromise]);
+
+    expect(saved).toMatchObject({
+      mode: 'remote',
+      remoteUrl: 'http://100.64.9.9:7718',
+      remoteConnected: true,
+    });
+    expect(stopSpy).toHaveBeenCalledOnce();
+    expect(readySpy).not.toHaveBeenCalled();
+    expect(fx.runtime.isRemoteMode).toBe(true);
+    expect(fx.runtime.currentCenter()).toBeUndefined();
+    expect(timeline).toEqual(['beforeStop', 'center.stop', 'modeChanged', 'release', 'refreshCollectors']);
   });
 });

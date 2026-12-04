@@ -15,10 +15,7 @@ import { PaseoCollector, type CollectorDeps } from './collector/loop.ts';
 import { Outbox } from './collector/outbox.ts';
 import { isLoaded, type PaseoSdk } from './collector/sdk.ts';
 import { StateDir } from './collector/state-store.ts';
-import {
-  executeIngestOp, inProcessClient, parseIngestPayload,
-  type ExecuteIngestOptions, type IngestOp, type IngestOpKind,
-} from './in-process.ts';
+import { executeIngestOp, inProcessClient, parseIngestPayload } from './in-process.ts';
 import {
   createRemoteCollectorClient, enrollRemoteCollector,
   type RemoteCenterSettings, type RemoteCollectorHandlers,
@@ -26,8 +23,6 @@ import {
 import { openSource, optionalFileCounter, type repositoryReads } from './route.ts';
 import { selectSource } from './sources.ts';
 import { RemoteWorkspaces, type UnknownFileCount } from './workspaces.ts';
-
-export { executeIngestOp, parseIngestPayload, type ExecuteIngestOptions, type IngestOp, type IngestOpKind };
 
 export const RECONCILE_INTERVAL_MS = 10_000;
 
@@ -101,6 +96,7 @@ export class CollectorManager {
   private remotePushSource: PaseoSource | null = null;
   private remotePushTargetUrl = '';
   private stopped = false;
+  private suspended = 0;
   private pending = false;
   private current: Promise<void> | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -122,8 +118,32 @@ export class CollectorManager {
     return this.collectionMode;
   }
 
+  get isSuspended(): boolean {
+    return this.suspended > 0;
+  }
+
   activeWorkerIds(): string[] {
     return [...this.workers.keys()];
+  }
+
+  /** Temporarily fences reconciliation so teardown/restarts cannot start workers against a closing center. */
+  suspend(): () => void {
+    this.suspended += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.resume();
+    };
+  }
+
+  /** Releases one suspension barrier and flushes any refresh queued while suspended. */
+  resume(): void {
+    if (this.suspended === 0) return;
+    this.suspended -= 1;
+    if (this.suspended === 0 && this.pending && !this.stopped) {
+      this.refresh();
+    }
   }
 
   isSelected(serverId: string): boolean {
@@ -156,9 +176,10 @@ export class CollectorManager {
   reconcile(): Promise<void> {
     if (this.stopped) return Promise.resolve();
     this.pending = true;
+    if (this.suspended > 0) return this.current ?? Promise.resolve();
     if (!this.current) {
       this.current = (async () => {
-        while (!this.stopped && this.pending) {
+        while (!this.stopped && this.suspended === 0 && this.pending) {
           this.pending = false;
           try {
             await this.runReconcile();
@@ -168,10 +189,48 @@ export class CollectorManager {
         }
       })().finally(() => {
         this.current = undefined;
-        if (this.pending && !this.stopped) this.refresh();
+        if (this.pending && !this.stopped && this.suspended === 0) this.refresh();
       });
     }
     return this.current;
+  }
+
+  private isAborted(expectedGeneration: number): boolean {
+    return this.stopped || this.suspended > 0 || this.generation !== expectedGeneration;
+  }
+
+  private async rollbackWorkerStart(
+    worker: CollectorWorker | undefined,
+    opened: OpenedSource | undefined,
+    state: StateDir | undefined,
+    ledger: HistoryImport | undefined,
+  ): Promise<void> {
+    let workerStopped = false;
+    if (worker) {
+      try {
+        await worker.stop();
+        workerStopped = true;
+      } catch (stopErr) {
+        console.error('collector rollback stop failed', String(stopErr));
+      }
+    }
+    if (!workerStopped) {
+      try {
+        await opened?.sdk.close();
+      } catch (closeErr) {
+        console.error('collector rollback sdk close failed', String(closeErr));
+      }
+    }
+    try {
+      state?.release();
+    } catch (releaseErr) {
+      console.error('collector rollback state release failed', String(releaseErr));
+    }
+    try {
+      ledger?.close();
+    } catch (ledgerErr) {
+      console.error('collector rollback ledger close failed', String(ledgerErr));
+    }
   }
 
   /** Unified worker lifecycle for both local in-process collection and remote-push collection. */
@@ -181,6 +240,7 @@ export class CollectorManager {
     opts: StartWorkerOptions,
     expectedGeneration = this.generation,
   ): Promise<boolean> {
+    if (this.isAborted(expectedGeneration)) return false;
     const { serverId, sourceId } = source;
     const writerKey = `${opts.mode}:${serverId}`;
     let writerId = this.writers.get(writerKey);
@@ -201,8 +261,8 @@ export class CollectorManager {
       () => this.prefs.readClosed,
       fileCounter,
     );
-    if (this.stopped || this.generation !== expectedGeneration) {
-      await opened.sdk.close();
+    if (this.isAborted(expectedGeneration)) {
+      await this.rollbackWorkerStart(undefined, opened, undefined, undefined);
       return false;
     }
 
@@ -239,9 +299,8 @@ export class CollectorManager {
         workspaceById: remoteWorkspaces ? (id, now) => remoteWorkspaces.read(id, now) : undefined,
       });
       await worker.start();
-      if (this.stopped || this.generation !== expectedGeneration) {
-        await worker.stop();
-        ledger.close();
+      if (this.isAborted(expectedGeneration)) {
+        await this.rollbackWorkerStart(worker, opened, state, ledger);
         return false;
       }
       this.workers.set(serverId, worker);
@@ -252,13 +311,7 @@ export class CollectorManager {
       this.deps.log(opts.logLine);
       return true;
     } catch (err) {
-      if (worker) {
-        await worker.stop();
-      } else {
-        await opened.sdk.close();
-        state?.release();
-      }
-      ledger?.close();
+      await this.rollbackWorkerStart(worker, opened, state, ledger);
       throw err;
     }
   }
@@ -270,21 +323,38 @@ export class CollectorManager {
     try {
       await worker.stop();
     } finally {
-      this.ledgers.get(serverId)?.close();
+      const ledger = this.ledgers.get(serverId);
       this.ledgers.delete(serverId);
       this.unknownFiles.delete(serverId);
+      try {
+        ledger?.close();
+      } catch (err) {
+        console.error('collector ledger close failed', String(err));
+      }
     }
   }
 
   /** Stops all active workers and drains any in-flight reconcile before mode/listener transitions. */
-  async stopAllWorkers(): Promise<void> {
+  async stopAllWorkers(options?: { suspend?: boolean }): Promise<void> {
+    const keepSuspended = Boolean(options?.suspend);
+    this.suspended += 1;
     this.generation += 1;
     this.pending = false;
-    await this.current;
-    await Promise.all([...this.workers.keys()].map((id) => this.stopWorker(id)));
-    this.collectionMode = 'pending';
-    this.remotePushSource = null;
-    this.remotePushTargetUrl = '';
+    let succeeded = false;
+    try {
+      await this.current;
+      const results = await Promise.allSettled([...this.workers.keys()].map((id) => this.stopWorker(id)));
+      this.collectionMode = 'pending';
+      this.remotePushSource = null;
+      this.remotePushTargetUrl = '';
+      const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (failure) throw failure.reason;
+      succeeded = true;
+    } finally {
+      if (!keepSuspended || !succeeded) {
+        this.resume();
+      }
+    }
   }
 
   async stop(): Promise<void> {
@@ -336,7 +406,7 @@ export class CollectorManager {
   importProgress(db: DatabaseSync | undefined): RpcOutput<typeof importProgress> {
     const lastSync = (db?.prepare("SELECT server_id, last_snapshot_at FROM ingest_sources WHERE kind='paseo' AND server_id IS NOT NULL").all() ?? [])
       .map((row) => ({ serverId: String(row.server_id), at: row.last_snapshot_at ? String(row.last_snapshot_at) : null }));
-    const sources = this.prefs.selectedHosts
+    const sources = [...new Set(this.prefs.selectedHosts)]
       .filter((id) => this.isSelected(id))
       .map((serverId) => {
         const counts = this.ledgers.get(serverId)?.counts() ?? this.savedCounts(db, serverId);
@@ -370,8 +440,9 @@ export class CollectorManager {
         await this.stopWorker(id);
       }
     }
+    if (this.isAborted(gen)) return;
     const connected = await this.deps.checkRemote(target);
-    if (!connected || this.stopped || this.generation !== gen) return;
+    if (!connected || this.isAborted(gen)) return;
 
     let label = hostname() || this.deps.daemonServerId;
     try {
@@ -380,13 +451,13 @@ export class CollectorManager {
     } catch {
       // Fall back to OS hostname when the local daemon directory is temporarily unreachable.
     }
-    if (this.stopped || this.generation !== gen) return;
+    if (this.isAborted(gen)) return;
 
     const enroll = this.deps.enrollRemoteCollector ?? enrollRemoteCollector;
     const createRemoteClient = this.deps.createRemoteClient ?? createRemoteCollectorClient;
     try {
       const enrolled = await enroll(target, { serverId: this.deps.daemonServerId, label });
-      if (this.stopped || this.generation !== gen) return;
+      if (this.isAborted(gen)) return;
       if (enrolled.mode === 'collected_by_primary') {
         this.collectionMode = 'collected_by_primary';
         this.remotePushSource = null;
@@ -398,7 +469,7 @@ export class CollectorManager {
         if (this.workers.has(this.deps.daemonServerId) && !sameSource) {
           await this.stopWorker(this.deps.daemonServerId);
         }
-        if (!this.workers.has(this.deps.daemonServerId) && !this.stopped && this.generation === gen) {
+        if (!this.workers.has(this.deps.daemonServerId) && !this.isAborted(gen)) {
           const source: PaseoSource = {
             sourceId: enrolled.sourceId,
             serverId: enrolled.serverId,
@@ -430,17 +501,17 @@ export class CollectorManager {
 
   private async reconcileLocal(gen: number): Promise<void> {
     const localCenter = await this.deps.getLocalCenter();
-    if (!localCenter || this.stopped || this.generation !== gen) return;
+    if (!localCenter || this.isAborted(gen)) return;
     // Apply deselections even if daemon host directory lookup subsequently fails.
     for (const id of [...this.workers.keys()]) {
       if (!this.isSelected(id)) {
         await this.stopWorker(id);
       }
     }
-    if (this.stopped || this.generation !== gen) return;
+    if (this.isAborted(gen)) return;
 
     const hosts = await this.listHostDirectory();
-    if (this.stopped || this.generation !== gen) return;
+    if (this.isAborted(gen)) return;
     if (hosts.self.serverId !== this.deps.daemonServerId) {
       throw new Error('local daemon serverId mismatch');
     }
@@ -454,16 +525,17 @@ export class CollectorManager {
       ...hosts.hosts.flatMap((host) => (host.enabled && host.status === 'online' && host.serverId ? [host.serverId] : [])),
     ]);
 
-    await Promise.all(this.prefs.selectedHosts.map(async (id) => {
+    const selectedIds = [...new Set(this.prefs.selectedHosts)];
+    await Promise.all(selectedIds.map(async (id) => {
       if (this.workers.has(id) && !online.has(id)) {
         await this.stopWorker(id);
       }
-      if (this.workers.has(id) || !this.isSelected(id) || this.generation !== gen) return;
+      if (this.workers.has(id) || !this.isSelected(id) || this.isAborted(gen)) return;
       const host = [hosts.self, ...hosts.hosts].find((entry) => entry.serverId === id);
       if (!host) return;
       // Register selected offline sources in ingest_sources so coverage and overview reflect them accurately.
       const source = selectSource(localCenter.db, id, host.label || id, localCenter.reservedSources);
-      if (!online.has(id) || this.generation !== gen) return;
+      if (!online.has(id) || this.isAborted(gen)) return;
       try {
         await this.startWorker(
           source,

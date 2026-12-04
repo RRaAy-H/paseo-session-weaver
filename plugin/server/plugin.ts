@@ -117,7 +117,16 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     mountExtra: (app, requireUser) =>
       bridge.mountHttp(app, requireUser, { serverId: cfg.daemonServerId, version: pkg.version }, collectorHandlers),
     getRemoteCollectionMode: () => collectors.remoteCollectionMode,
-    onBeforeStopLocal: () => collectors.stopAllWorkers(),
+    onBeforeStopLocal: async () => {
+      const release = collectors.suspend();
+      try {
+        await collectors.stopAllWorkers();
+        return release;
+      } catch (err) {
+        release();
+        throw err;
+      }
+    },
     onModeChanged: () => bridge.notifyModeChanged(),
     onRefreshCollectors: () => collectors.refresh(),
   });

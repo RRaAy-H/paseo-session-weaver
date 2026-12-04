@@ -8,12 +8,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IngestError, type PaseoSource } from '../../src/server/ingest-repo.ts';
 import { agent, event, MACHINE, PASEO_SOURCE, PaseoWriter, SERVER_ID, startCenter } from '../../tests/helpers/center.ts';
 import {
-  CollectorManager, executeIngestOp, parseIngestPayload,
+  CollectorManager,
   type CollectorHostDirectory, type CollectorWorker,
 } from '../server/collector-manager.ts';
+import { HistoryImport } from '../server/collector/history-import.ts';
 import type { CollectorDeps } from '../server/collector/loop.ts';
 import { StateDir } from '../server/collector/state-store.ts';
-import { inProcessClient } from '../server/in-process.ts';
+import { executeIngestOp, inProcessClient, parseIngestPayload } from '../server/in-process.ts';
 import type { RemoteCenterSettings, RemoteCollectorEnrollResponse } from '../server/remote-center.ts';
 import { settings } from '../shared/settings.ts';
 import { FakePaseo } from './helpers/fake-paseo.ts';
@@ -576,5 +577,216 @@ describe('CollectorManager worker lifecycle, rollback, and reconciliation', () =
     });
     expect(afterBatch).toHaveBeenCalledOnce();
     await manager.stop();
+  });
+
+  it('fences refresh/reconcile while suspended or stopping and reconciles cleanly once resumed', async () => {
+    const dir = makeDir();
+    const center = startCenter();
+    centers.push(center);
+    let stopGate: PromiseWithResolvers<void> | undefined;
+    let stopEntered: PromiseWithResolvers<void> | undefined;
+    const { createCollector } = fakeWorkerFactory({
+      onStop: async () => {
+        if (stopEntered) {
+          stopEntered.resolve();
+          await stopGate?.promise;
+        }
+      },
+    });
+    const getLocalCenter = vi.fn(async () => ({ db: center.db, reservedSources: [] }));
+    const openSource = vi.fn(async () => ({ sdk: new FakePaseo() }));
+    let remoteTarget: RemoteCenterSettings | null = null;
+    const checkRemote = vi.fn(async () => Boolean(remoteTarget));
+
+    const manager = new CollectorManager({
+      daemonUrl: 'ws://127.0.0.1:6767/ws',
+      daemonServerId: SERVER_ID,
+      configPath: join(dir, 'config.json'),
+      stateRoot: join(dir, 'state'),
+      localClient: STUB_CLIENT,
+      getRemoteTarget: () => remoteTarget,
+      checkRemote,
+      getLocalCenter,
+      afterBatch: () => {},
+      log: () => {},
+      openSource,
+      optionalFileCounter: () => async () => 0,
+      createCollector,
+      listHosts: async () => ({ self: { serverId: SERVER_ID, label: 'Primary' }, hosts: [] }),
+      enrollRemoteCollector: async () => ({
+        mode: 'push',
+        sourceId: 'paseo-primary',
+        serverId: SERVER_ID,
+        machine: 'Primary',
+      }),
+      createRemoteClient: () => inProcessClient(center.db, SOURCE),
+    });
+    managers.push(manager);
+
+    manager.applyPreferences(settings.schema.parse({ selectedHosts: [SERVER_ID] }));
+    await manager.reconcile();
+    expect(manager.activeWorkerIds()).toEqual([SERVER_ID]);
+
+    // 1. stopAllWorkers({ suspend: true }) fences all refresh/reconcile calls until resume().
+    await manager.stopAllWorkers({ suspend: true });
+    expect(manager.isSuspended).toBe(true);
+    expect(manager.activeWorkerIds()).toEqual([]);
+    getLocalCenter.mockClear();
+    openSource.mockClear();
+
+    manager.refresh();
+    await manager.reconcile();
+    expect(getLocalCenter).not.toHaveBeenCalled();
+    expect(openSource).not.toHaveBeenCalled();
+    expect(manager.activeWorkerIds()).toEqual([]);
+
+    manager.resume();
+    expect(manager.isSuspended).toBe(false);
+    await vi.waitFor(() => expect(manager.activeWorkerIds()).toEqual([SERVER_ID]));
+    expect(openSource).toHaveBeenCalledOnce();
+
+    // 2. A concurrent refresh() during an in-flight stopAllWorkers() cannot start a worker or get clobbered.
+    stopEntered = Promise.withResolvers<void>();
+    stopGate = Promise.withResolvers<void>();
+    const stopPromise = manager.stopAllWorkers();
+    await stopEntered.promise;
+
+    remoteTarget = { url: 'http://primary.local:7718', token: 'tok-9999' };
+    checkRemote.mockClear();
+    manager.refresh();
+    await Promise.resolve();
+    expect(checkRemote).not.toHaveBeenCalled();
+    expect(manager.remoteCollectionMode).toBe('pending');
+
+    stopEntered = undefined;
+    stopGate.resolve();
+    await stopPromise;
+
+    await vi.waitFor(() => expect(manager.remoteCollectionMode).toBe('push'));
+    expect(manager.activeWorkerIds()).toEqual([SERVER_ID]);
+  });
+
+  it('deduplicates duplicate selectedHosts entries so only one worker opens StateDir', async () => {
+    const dir = makeDir();
+    const center = startCenter();
+    centers.push(center);
+    const { created, createCollector } = fakeWorkerFactory();
+    const openSource = vi.fn(async () => ({ sdk: new FakePaseo() }));
+
+    const manager = new CollectorManager({
+      daemonUrl: 'ws://127.0.0.1:6767/ws',
+      daemonServerId: SERVER_ID,
+      configPath: join(dir, 'config.json'),
+      stateRoot: join(dir, 'state'),
+      localClient: STUB_CLIENT,
+      getRemoteTarget: () => null,
+      checkRemote: async () => false,
+      getLocalCenter: async () => ({ db: center.db, reservedSources: [] }),
+      afterBatch: () => {},
+      log: () => {},
+      openSource,
+      optionalFileCounter: () => async () => 0,
+      createCollector,
+      listHosts: async () => ({ self: { serverId: SERVER_ID, label: 'Primary' }, hosts: [] }),
+    });
+    managers.push(manager);
+
+    manager.applyPreferences(settings.schema.parse({ selectedHosts: [SERVER_ID, SERVER_ID, SERVER_ID] }));
+    await manager.reconcile();
+
+    expect(openSource).toHaveBeenCalledOnce();
+    expect(created).toHaveLength(1);
+    expect(manager.activeWorkerIds()).toEqual([SERVER_ID]);
+    expect(manager.importProgress(center.db).sources).toHaveLength(1);
+  });
+
+  it('releases StateDir lock and closes ledger even when sdk.close() or worker.stop() throws during rollback', async () => {
+    const dir = makeDir();
+    const center = startCenter();
+    centers.push(center);
+    const ledgerCloseSpy = vi.spyOn(HistoryImport.prototype, 'close');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // Case A: createCollector throws after StateDir.open + HistoryImport succeed, AND sdk.close() throws.
+      const sdkA = new FakePaseo();
+      const sdkAClose = vi.spyOn(sdkA, 'close').mockRejectedValueOnce(new Error('sdk close boom'));
+      const managerA = new CollectorManager({
+        daemonUrl: 'ws://127.0.0.1:6767/ws',
+        daemonServerId: SERVER_ID,
+        configPath: join(dir, 'config.json'),
+        stateRoot: join(dir, 'state'),
+        localClient: STUB_CLIENT,
+        getRemoteTarget: () => null,
+        checkRemote: async () => false,
+        getLocalCenter: async () => ({ db: center.db, reservedSources: [] }),
+        afterBatch: () => {},
+        log: () => {},
+        openSource: async () => ({ sdk: sdkA }),
+        optionalFileCounter: () => async () => 0,
+        createCollector: () => {
+          throw new Error('collector ctor boom');
+        },
+      });
+      managers.push(managerA);
+
+      const stateDirA = join(dir, 'state', SOURCE.sourceId);
+      await expect(managerA.startWorker(SOURCE, inProcessClient(center.db, SOURCE), {
+        mode: 'local',
+        stateDir: stateDirA,
+        stateServer: join(dir, 'config.json'),
+        isActive: () => true,
+        useRemoteWorkspaces: false,
+        logLine: 'unused',
+      })).rejects.toThrow('collector ctor boom');
+
+      expect(sdkAClose).toHaveBeenCalledOnce();
+      expect(ledgerCloseSpy).toHaveBeenCalledTimes(1);
+      // OS lock MUST be released so StateDir.open succeeds immediately.
+      const reopenedA = StateDir.open(stateDirA, { sourceId: SOURCE.sourceId, serverId: SERVER_ID, server: join(dir, 'config.json') });
+      reopenedA.release();
+
+      // Case B: worker.start() throws AND worker.stop() throws before closing SDK or releasing StateDir.
+      const sdkB = new FakePaseo();
+      const sdkBClose = vi.spyOn(sdkB, 'close');
+      const managerB = new CollectorManager({
+        daemonUrl: 'ws://127.0.0.1:6767/ws',
+        daemonServerId: SERVER_ID,
+        configPath: join(dir, 'config.json'),
+        stateRoot: join(dir, 'state'),
+        localClient: STUB_CLIENT,
+        getRemoteTarget: () => null,
+        checkRemote: async () => false,
+        getLocalCenter: async () => ({ db: center.db, reservedSources: [] }),
+        afterBatch: () => {},
+        log: () => {},
+        openSource: async () => ({ sdk: sdkB }),
+        optionalFileCounter: () => async () => 0,
+        createCollector: () => ({
+          historyInventoryReady: false,
+          async start() { throw new Error('worker start boom'); },
+          async stop() { throw new Error('worker stop boom'); },
+        }),
+      });
+      managers.push(managerB);
+
+      const stateDirB = join(dir, 'state', 'second-source');
+      const sourceB: PaseoSource = { sourceId: 'paseo-second', machine: 'second', serverId: 'srv_second' };
+      await expect(managerB.startWorker(sourceB, inProcessClient(center.db, sourceB), {
+        mode: 'local',
+        stateDir: stateDirB,
+        stateServer: join(dir, 'config.json'),
+        isActive: () => true,
+        useRemoteWorkspaces: false,
+        logLine: 'unused',
+      })).rejects.toThrow('worker start boom');
+
+      expect(sdkBClose).toHaveBeenCalledOnce();
+      expect(ledgerCloseSpy).toHaveBeenCalledTimes(2);
+      const reopenedB = StateDir.open(stateDirB, { sourceId: sourceB.sourceId, serverId: sourceB.serverId, server: join(dir, 'config.json') });
+      reopenedB.release();
+    } finally {
+      ledgerCloseSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
   });
 });

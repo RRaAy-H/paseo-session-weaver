@@ -677,3 +677,21 @@ test('board.session-maps supports backfill, retry, mode/language switching, resu
   expect(prioritizeTurnHeaders).toHaveBeenCalledWith(KEY);
   expect(requestManualWeave).toHaveBeenCalled();
 });
+
+test('base.operate wakes scheduler.requestProjectReview when an applied operation queues a project review.', async () => {
+  const requestProjectReview = vi.fn();
+  scheduler = { requestProjectReview } as unknown as Scheduler;
+
+  const priority = await call('operate', { op: 'set_priority', args: { project, priority: 'P1' } });
+  expect(priority).toMatchObject({ status: 'applied' });
+  expect(requestProjectReview).not.toHaveBeenCalled();
+
+  const other = user('create_project', { title: 'Exporter' }).id!;
+  const merged = await call('operate', { op: 'transition_stage', args: { project, stage: 'merged', merge_into: other } });
+  expect(merged).toMatchObject({ status: 'applied', project_review_queued: true });
+  expect(requestProjectReview).toHaveBeenCalledTimes(1);
+
+  const reverted = await call('operate', { op: 'revert_event', args: { event_id: merged.event_id } });
+  expect(reverted).toMatchObject({ status: 'applied', project_review_queued: true });
+  expect(requestProjectReview).toHaveBeenCalledTimes(2);
+});

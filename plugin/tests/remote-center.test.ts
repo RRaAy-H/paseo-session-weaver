@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defineRpc, defineSubscription } from '@getpaseo/plugin';
 import type { PluginServerContext, PluginSubscriptionContext } from '@getpaseo/plugin/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { startCenter, type RunningCenter } from '../../src/server/center.ts';
@@ -21,6 +21,7 @@ import {
   readRemoteCenter,
   remoteConfigPath,
   resolveRemoteInput,
+  supportsReasonFallback,
   tokenLast4,
   writeRemoteCenter,
   type RemoteCenterSettings,
@@ -284,6 +285,81 @@ describe('remote-center HTTP & SSE bridge end-to-end', () => {
       reason: 'Remote center (http://127.0.0.1:1): ECONNREFUSED',
     });
     await expect(host.rpc.get('custom.unlisted')!({}, {})).rejects.toThrow(/ECONNREFUSED/);
+  });
+
+  it('supportsReasonFallback accepts explicit non-empty reason unions and rejects catch-all schemas', async () => {
+    const strictReasonUnion = z.union([z.object({ reason: z.string().min(1) }), z.object({ value: z.number() })]);
+    const stringRecord = z.record(z.string(), z.string());
+    const unknownSchema = z.unknown();
+    const looseEmpty = z.looseObject({});
+    const optionalReason = z.object({ reason: z.string().optional() });
+
+    expect(supportsReasonFallback(strictReasonUnion)).toBe(true);
+    expect(supportsReasonFallback(stringRecord)).toBe(false);
+    expect(supportsReasonFallback(unknownSchema)).toBe(false);
+    expect(supportsReasonFallback(looseEmpty)).toBe(false);
+    expect(supportsReasonFallback(optionalReason)).toBe(false);
+
+    const minReasonRpc = defineRpc({ name: 'test.min-reason', input: z.object({}), output: strictReasonUnion });
+    const recordRpc = defineRpc({ name: 'test.record', input: z.object({}), output: stringRecord });
+    const unknownRpc = defineRpc({ name: 'test.unknown', input: z.object({}), output: unknownSchema });
+    const looseRpc = defineRpc({ name: 'test.loose', input: z.object({}), output: looseEmpty });
+
+    const host = fakeServer();
+    const failingFetch = (async () => { throw new Error('ECONNREFUSED'); }) as unknown as typeof fetch;
+    const bridge = createPluginRpcBridge(
+      host.server,
+      () => ({ url: 'http://127.0.0.1:1', token: 'tok' }),
+      { fetcher: failingFetch },
+    );
+    bridge.server.handle(minReasonRpc, () => ({ value: 42 }));
+    bridge.server.handle(recordRpc, () => ({}));
+    bridge.server.handle(unknownRpc, () => null);
+    bridge.server.handle(looseRpc, () => ({}));
+
+    expect([...bridge.reasonFallbackRpcs]).toEqual(['test.min-reason']);
+    expect(await host.rpc.get('test.min-reason')!({}, {})).toEqual({
+      reason: 'Remote center (http://127.0.0.1:1): ECONNREFUSED',
+    });
+    await expect(host.rpc.get('test.record')!({}, {})).rejects.toThrow(/ECONNREFUSED/);
+    await expect(host.rpc.get('test.unknown')!({}, {})).rejects.toThrow(/ECONNREFUSED/);
+    await expect(host.rpc.get('test.loose')!({}, {})).rejects.toThrow(/ECONNREFUSED/);
+  });
+
+  it('ignores pre-aborted subscription signals without leaking modeListeners or opening legs', () => {
+    const changesSub = defineSubscription({
+      name: 'base.changes',
+      input: z.object({}),
+      event: z.union([z.literal('ready'), z.object({ kind: z.string() })]),
+    });
+
+    let remote: RemoteCenterSettings | null = null;
+    const fetcher = vi.fn();
+    const subHandler = vi.fn();
+    const push = vi.fn().mockResolvedValue(undefined);
+    const host = fakeServer();
+    const bridge = createPluginRpcBridge(
+      host.server,
+      () => remote,
+      { fetcher: fetcher as unknown as typeof fetch },
+    );
+    bridge.server.handle(changesSub, subHandler);
+
+    const aborted = new AbortController();
+    aborted.abort();
+    host.sub.get('base.changes')!({}, {
+      paseo: undefined as unknown as PluginSubscriptionContext['paseo'],
+      signal: aborted.signal,
+      push,
+    });
+
+    bridge.notifyModeChanged();
+    remote = { url: 'http://127.0.0.1:7718', token: 'tok' };
+    bridge.notifyModeChanged();
+
+    expect(subHandler).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
   });
 
   it('enrolls secondary hosts for auto-push or primary collection and forwards collector ops with Bearer auth', async () => {
