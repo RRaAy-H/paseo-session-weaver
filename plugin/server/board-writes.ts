@@ -44,6 +44,7 @@ export function registerBoardWrites(server: Pick<PluginServerContext, 'handle'>,
     const { db, deps, scheduler } = await ready();
     const changed = request.action === 'backfill' ? queueMapBackfill(db, deps.now(), request.limit) : retryFailedMaps(db);
     if (request.action === 'retry') scheduler?.resetErrors?.();
+    if (changed > 0) scheduler?.requestProjectReview?.();
     return { changed, ...mapQueue(db) };
   });
   server.handle(boardPreview, async ({ source, ...selection }) => {

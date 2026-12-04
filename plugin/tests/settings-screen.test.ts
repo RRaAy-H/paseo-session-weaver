@@ -459,5 +459,31 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
     expect(allDone.badge).toEqual({ label: 'All mapped', tone: 'success' });
     expect(allDone.statusLine).toBe('All 160 sessions mapped.');
     expect(allDone.shouldPoll).toBe(false);
+
+    const remainingUnmapped = summarizeMapQueue({
+      due: 0,
+      stopped: 0,
+      unmapped: 1,
+      progress: {
+        mapped: 161,
+        total: 162,
+        dueLive: 0,
+        dueBackfill: 0,
+        enabled: true,
+        activeKind: null,
+        activeLabel: null,
+        aheadReviews: 0,
+        aheadCurates: 0,
+        aheadRealtimeDigests: 0,
+        aheadModules: 0,
+        aheadBackfillDigests: 0,
+        pausedUntil: null,
+        pauseReason: null,
+        lastError: null,
+        lastMappedAt: '2026-12-03T20:14:00Z',
+      },
+    }, now);
+    expect(remainingUnmapped.percent).toBe(99);
+    expect(remainingUnmapped.statusLine).toBe('1 session has not been queued for mapping yet · Click Generate now below.');
   });
 });

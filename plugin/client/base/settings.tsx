@@ -193,7 +193,7 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
       badge: { label: percent !== null ? `${percent}% mapped` : `${counts.unmapped} unmapped`, tone: 'muted' },
       percent,
       countsLabel,
-      statusLine: 'Maps generate automatically as sessions are processed · Open any chat’s Map to generate it now.',
+      statusLine: `${plural(counts.unmapped, 'session has', 'sessions have')} not been queued for mapping yet · Click Generate now below.`,
       statusTone: 'muted',
       warning,
       shouldPoll: p.activeKind !== null,
@@ -247,19 +247,30 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
     if (change === 'ready' || change.sessions.length > 0) void queue.refetch();
   });
   const [done, setDone] = useState('');
+  const syncCounts = ({ due, stopped, unmapped }: { due: number; stopped: number; unmapped: number }) => {
+    cache.setQueryData(key, (prev: RpcOutput<typeof baseMapQueue> | undefined) => {
+      const prevProgress = prev && 'value' in prev ? prev.value.progress : undefined;
+      return { value: prevProgress ? { due, stopped, unmapped, progress: { ...prevProgress, dueBackfill: due } } : { due, stopped, unmapped } };
+    });
+    void queue.refetch();
+  };
+  const backfill = useMutation({
+    mutationFn: (limit: number) => sessionMaps({ action: 'backfill', limit }),
+    onSuccess({ changed, ...counts }) {
+      syncCounts(counts);
+      setDone(changed > 0 ? `Queued ${plural(changed, 'remaining map', 'unmapped maps')}.` : 'Nothing left to queue.');
+    },
+  });
   const retry = useMutation({
     mutationFn: () => sessionMaps({ action: 'retry' }),
     onSuccess({ changed, ...counts }) {
-      cache.setQueryData(key, (prev: RpcOutput<typeof baseMapQueue> | undefined) => {
-        const prevProgress = prev && 'value' in prev ? prev.value.progress : undefined;
-        return { value: prevProgress ? { ...counts, progress: prevProgress } : counts };
-      });
-      void queue.refetch();
+      syncCounts(counts);
       setDone(`${changed} stopped ${changed === 1 ? 'map gets' : 'maps get'} another round.`);
     },
   });
   const counts = queue.data && 'value' in queue.data ? queue.data.value : undefined;
   const summary = counts ? summarizeMapQueue(counts) : undefined;
+  const allCaughtUp = counts !== undefined && counts.due === 0 && counts.stopped === 0 && counts.unmapped === 0;
   const dotColor = summary
     ? {
         muted: colors.foregroundMuted,
@@ -270,7 +281,7 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
       }[summary.statusTone]
     : colors.foregroundMuted;
   const trailing = summary ? <SettingsBadge dot tone={summary.badge.tone} label={summary.badge.label} /> : undefined;
-  const errorText = queue.isError ? queue.error.message : retry.isError ? retry.error.message : undefined;
+  const errorText = queue.isError ? queue.error.message : backfill.isError ? backfill.error.message : retry.isError ? retry.error.message : undefined;
 
   return <SettingsSection title="Session maps" trailing={trailing}>
     {queue.data && 'reason' in queue.data ? (
@@ -304,12 +315,21 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
         )}
         {summary && <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 7 }}>
           <View style={{ width: 6, height: 6, borderRadius: 3, marginTop: 6, flexShrink: 0, backgroundColor: dotColor }} />
-          <Text style={{ flexShrink: 1, ...font(-1), color: colors.foregroundMuted }}>{done !== '' ? done : summary.statusLine}</Text>
+          <Text style={{ flexShrink: 1, ...font(-1), color: colors.foregroundMuted }}>{done !== '' && !allCaughtUp ? done : summary.statusLine}</Text>
         </View>}
         {(errorText || summary?.warning) && (
           <Text style={{ ...font(-1), color: colors.statusWarning }}>{errorText ?? summary?.warning}</Text>
         )}
       </View>
+    )}
+    {counts !== undefined && counts.unmapped > 0 && (
+      <SettingsAction
+        label={counts.unmapped === 1 ? 'Generate remaining map' : `Generate ${counts.unmapped} unmapped maps`}
+        actionLabel={backfill.isPending ? 'Queueing…' : 'Generate now'}
+        disabled={backfill.isPending}
+        hint="Queues sessions with turns that do not have a Session Map yet."
+        onPress={() => backfill.mutate(Math.min(Math.max(1, counts.unmapped), 500))}
+      />
     )}
     {counts !== undefined && counts.stopped > 0 && (
       <SettingsAction label="Retry stopped maps" actionLabel={retry.isPending ? 'Retrying…' : 'Retry'} disabled={retry.isPending}
