@@ -19,7 +19,7 @@ Session Weaver 还会在每个工作区内提供 **Project Brief** 面板，展�
 - **Models**：启用分析 provider（**Paseo**——直接继承本机 Paseo 已就绪的 Claude、Codex、OpenCode、Antigravity 等模型、**Anthropic**、**OpenAI**、**Gemini**、**OpenRouter** 或任意 OpenAI 兼容的 **Custom endpoint**），加载可搜索模型列表、使用合成工具调用测试连通性，并为各分析角色与 **Steward** 分别指定模型。
 - **System**：为 **Remote center（Client Mode）** 辅助主机生成一键 `sw-pair://` 配对码（辅助主机通过带 Bearer Token 认证的 HTTP/SSE 转发看板读写并自动推送本机会话，无需启动本地数据库或消耗重复模型 Token）；同时提供数据库健康检查、恢复操作与工具详情存储上限控制。
 
-在插件页中，Paseo 的 **Details** 卡片会展示包版本、源码修订、manifest ID、Paseo 与 Node.js 版本要求以及当前连接主机。在 **Local primary** 模式下，插件会在独立进程中运行中心、网页界面与 MCP 端点，即使关闭应用也会继续在后台采集。详见[安装与使用说明](README.md)。
+在插件页中，Paseo 的 **Details** 卡片会展示包版本、源码修订、manifest ID、Paseo 与 Node.js 版本要求以及当前连接主机。在 **Local primary** 模式下，插件会在独立进程中运行中心、网页界面与 MCP 端点，即使关闭应用也会继续在后台采集。详见[安装与使用说明](README-zh.md)。
 
 ## 数据访问与权限边界
 

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="plugin/CHANGELOG.md">更新日志</a> · <a href="https://github.com/yiju-zhao/paseo-session-weaver/releases">版本发布</a>
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="plugin/README-zh.md">插件配置与架构说明</a> · <a href="plugin/CHANGELOG.md">更新日志</a> · <a href="https://github.com/yiju-zhao/paseo-session-weaver/releases">版本发布</a>
 </p>
 
 ---
@@ -22,14 +22,14 @@
 在每个 Agent 输入框上方添加 **Map** 按钮，点击即可在对话旁打开自动跟随当前标签页的 Explorer **Session Map**：
 - **Overview 概览**：在顶部浓缩展示当前会话的目标、最新状态与下一步。
 - **章节与时间线**：将多轮对话归纳为按时间新鲜度渐变着色的章节，由模型提炼每轮的高层短标题与关键节点锚点，点击即可直接跳到对话中的对应位置。
-- **按需优先与后台进度**：打开任意对话的 Map 即可立即优先生成；也可在 **Settings → Projects** 查看整体进度，并点击 **Generate now** 一键补齐未入队的会话。
+- **按需优先与后台进度**：打开任意对话的 Map 即可立即优先生成；也可在 **Settings → Projects** 查看整体进度，并点击 **Generate now** / **Retry** 一键补齐或重试会话地图。
 
 ![实时 Session Map](plugin/assets/session-map.png)
 
 ### Home 看板与多主机筛选
 - 按自定义 **Areas** 与项目模板，将进行中的项目分为 **Focus**（`P0` / `P1`）与 **Later**（`P2` / `P3` 及暂缓项目）。
 - 统一的满宽顶栏与 Paseo 主题字体缩放，中间提供带颜色标识的 **Hosts 多选下拉菜单**，与 **Areas** 和 **Templates** 同行联动筛选。
-- 内置首次使用引导卡片与双语 **Guide / 使用指南** 快捷抽屉。
+- 内置首次安装 **2 分钟交互式配置向导**、Home 轻量续配/引导条以及双语 **Guide / 使用指南** 快捷抽屉。
 
 ![Home 看板](plugin/assets/home-areas.png)
 
@@ -46,15 +46,22 @@
 
 ![每周复盘](plugin/assets/weekly-review.png)
 
+### 引导式初始化向导与 Paseo 原生设置页
+- **2 分钟交互式初始化向导（Init Setup Guide）**：全新安装进入 Home 时以固定尺寸弹窗（移动端为原生 Sheet）自动引导，老安装不会强弹（仅在 Home 顶部给出可关闭的一行轻量提示）。按所选模式自动分支：
+  - **Host Mode**：`Welcome → 运行模式 → 采集主机 → 分析模型 → 入口速览 → 完成`
+  - **Client Mode**：`Welcome → 运行模式 → 配对主中心 → 入口速览 → 完成`
+  - 向导内每一步开关都实时写入真实设置；点右上角 `X` 仅在本机收起并保留当前步骤，Home 顶部显示一行 **Finish setup / 继续配置** 续配条。随时可从 **Settings → General → Setup** 或 ⌘K **Session Weaver: Set up again** 重新打开。
+- **Paseo 原生 5 标签设置页**：直接注册为 Paseo 插件设置顶部的 5 个原生标签页——**General**（向导入口、Host/Client 模式切换、版本检查与默认折叠的更新日志/概览）、**Sources**、**Projects**、**Models** 和 **System**。
+
 ### 多 Provider 模型支持（无需额外 API Key）
-在 **Settings → Models** 灵活配置各分析角色与 Steward 使用的模型：
+在 **Settings → Models**（或初始化向导中）灵活配置各分析角色与 Steward 使用的模型：
 - **Paseo**：自动继承本机 Paseo 中所有就绪的 Provider 模型——包括 **Claude**、**Codex**、**OpenCode**、**Antigravity（`agy`）** 及自定义 Provider——支持按子 Provider 标签筛选与搜索、一键合成工具调用连通性测试，并在每次分析结束后**自动归档**后台 Agent 及其临时 `analysis` workspace（重启时自动清扫孤儿 workspace）。
 - **直连 API Provider**：同时支持 **Anthropic**（Claude Code 登录、`claude setup-token` 或 API Key）、**OpenAI**、**Gemini**、**OpenRouter** 以及任意 OpenAI 兼容的 **Custom endpoint**（密钥以 `0600` 权限单独存放，绝不回传明文）。
 
 ### 多主机架构：Host Mode 与 Client Mode
 在多台机器间协作而无需重复建库、重复采集或重复消耗模型 Token：
 - **Host Mode（主中心）**：运行在一台常驻机器上（例如 Mac mini 或家用服务器），负责维护 SQLite 数据库、执行模型分析，并在 **Settings → System** 生成一键 `sw-pair://` 配对码。
-- **Client Mode（轻量伴随端）**：安装在笔记本或辅助开发机上。粘贴 `sw-pair://` 配对码并点击 **Connect**，即可直连主中心获得原生 **Map** 按钮、**Session Map**、**Project Brief** 和看板界面；当主中心尚未直接采集本机时，还会自动通过带 Bearer 认证的 HTTP 通道将本机 Paseo 会话推送到主中心。多主机同时连接时，Client Mode 侧边栏入口会自动隐藏，避免出现重复的侧栏项。
+- **Client Mode（轻量伴随端）**：安装在需要本机聊天框原生 **Map** 按钮的笔记本或辅助开发机上。粘贴 `sw-pair://` 配对码并点击 **Connect**，即可直连主中心获得原生 **Map** 按钮、**Session Map**、**Project Brief** 和看板界面；当主中心尚未直接采集本机时，还会自动通过带 Bearer 认证的 HTTP 通道将本机 Paseo 会话推送到主中心。多主机同时连接时，Client Mode 侧边栏入口会自动隐藏，避免出现重复侧栏项。
 
 ---
 
@@ -101,28 +108,28 @@ paseo plugin reload task-manager
 
 ## 快速上手
 
-### 在主中心机器上（Host Mode）
-1. 打开 **Settings → Plugins → Session Weaver**，确认处于 **Host Mode (Primary)**。
-2. 在 **Sources** 中勾选需要采集的 Paseo 主机（按需开启 **Import past conversations** 导入历史已关闭/归档对话）。
-3. 在 **Models** 中开启 **Paseo**（直接复用本机已登录的 Claude / Codex / OpenCode / Antigravity 模型，无需额外 API Key）或其他直连 Provider，为 **Session digest**、**Project curator**、**Stage review** 和 **Steward** 选好模型并点击 **Test** 验证。
-4. 从左侧栏打开 **Session Weaver**，或在任意对话输入框上方点击 **Map**。
+### 交互式配置向导（推荐）
+1. 全新安装后从 Paseo 左侧栏打开 **Session Weaver**，会自动弹出 **2 分钟配置向导**（也可随时在 **Settings → General → Setup** 或 ⌘K 搜索 **Session Weaver: Set up again** 打开）。
+2. 在主力常开机器选择 **Host Mode（主中心）**，在其他辅助机器选择 **Client Mode（伴侣端）**。
+3. 按引导勾选要采集的主机（或粘贴 `sw-pair://` 配对码）、启用并 **Test** 模型服务商（推荐开启 **Paseo** 免 Key 复用本机已就绪的 Claude / Codex / OpenCode / Antigravity 模型），最后浏览 5 个常用入口即可完成。
+4. 在任意对话输入框上方点击 **Map**，或进入 **Home** 查看 **Focus** / **Later** 项目看板。
 
 ### 接入其他机器（Client Mode）
-1. 在 **Host Mode** 机器打开 **Settings → System**，开启 **Accept remote hosts**，复制一键 **`sw-pair://`** 配对码。
-2. 在辅助机器安装 Session Weaver 后切换到 **Client Mode (Companion)**，粘贴配对码并点击 **Connect** 即可。
+1. 在 **Host Mode** 机器打开 **Settings → System**，开启 **Accept client hosts**，点击 **Copy pairing code** 复制一键 **`sw-pair://`** 配对码。
+2. 在辅助机器安装 Session Weaver 后，在向导或 **Settings → General → Operating mode** 切换到 **Client Mode**，粘贴配对码并点击 **Connect** 即可。
 
-> **网络安全提示**：配对码内含主中心的 Bearer `userToken`，默认地址通常为 `http://`。跨主机连接时，请使用 **Tailscale** 等加密私网或可信局域网。
+> **网络安全提示**：配对码内含主中心的 Bearer `userToken`，默认连接使用 `http://`。在普通局域网上不经加密传输，跨不可信网络配对时请使用 **Tailscale** 等加密私网。
 
 ---
 
 ## 数据访问与安全边界
 
 - **本地优先存储**：Host Mode 下，会话元数据、对话正文和有上限限制的工具详情均保存在本地 SQLite 数据库（`~/.local/state/paseo-task-manager/<serverId>/`），配置与 `0600` 权限密钥文件位于 `~/.config/paseo-task-manager/<serverId>/`。
-- **接口鉴权**：本地中心默认仅监听 `127.0.0.1`（开启 **Accept remote hosts** 后才监听局域网网卡），所有 HTTP 读写接口均要求管理员认证（Bearer `userToken` 或登录会话 Cookie）。
+- **接口鉴权**：本地中心默认仅监听 `127.0.0.1`（在 **Settings → System** 开启 **Accept client hosts** 后才监听局域网网卡），所有 HTTP 读写接口均要求管理员认证（Bearer `userToken` 或登录会话 Cookie）。
 - **被动采集**：采集过程不会向正在运行的 Agent 发送消息，也不会自行产生模型费用；模型调用仅发生在你主动启用的 Provider 上（会将对话节选发送给对应模型服务商）。
 - **受限后台分析与 Steward**：临时 Paseo 分析 Worker 以各 Provider 原生只读/受限模式运行，结束后立即归档 Agent 及临时 `analysis` workspace；**Ask Steward** 禁用了 Shell 与文件编辑工具，向 Agent 发消息或创建新 Agent 均需用户逐次确认。
 
-更多插件说明详见 [plugin/OVERVIEW.zh-CN.md](plugin/OVERVIEW.zh-CN.md)（[English](plugin/OVERVIEW.md)）与 [plugin/README.md](plugin/README.md)。
+更多插件技术与运维说明详见 [plugin/README-zh.md](plugin/README-zh.md)（[English](plugin/README.md)）与 [plugin/OVERVIEW.zh-CN.md](plugin/OVERVIEW.zh-CN.md)（[English](plugin/OVERVIEW.md)）。
 
 ---
 
@@ -142,7 +149,7 @@ tests/     根目录单元测试与集成测试（Vitest）
 npm run typecheck
 npm test
 
-# 插件类型检查、测试与服务端打包
+# 插件类型检查、测试与打包
 cd plugin
 npm run typecheck
 npm test

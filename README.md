@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="plugin/CHANGELOG.md">Changelog</a> · <a href="https://github.com/yiju-zhao/paseo-session-weaver/releases">Releases</a>
+  <strong>English</strong> · <a href="README-zh.md">简体中文</a> · <a href="plugin/README.md">Plugin Setup Guide</a> · <a href="plugin/CHANGELOG.md">Changelog</a> · <a href="https://github.com/yiju-zhao/paseo-session-weaver/releases">Releases</a>
 </p>
 
 ---
@@ -22,14 +22,14 @@ When you run coding agents across laptops, workstations, and remote servers in P
 Add a **Map** button right above every agent's composer to open an auto-following Explorer **Session Map** beside the active conversation.
 - **Overview** summarizes the session's goal, current state, and next step at the top.
 - **Timeline & Chapters** group turns into recency-graded chapters with LLM-summarized turn headers and item-level anchors that jump directly into the conversation window.
-- **On-demand & background progress**: Open any chat's Map to prioritize it immediately, or monitor and trigger remaining unmapped sessions from **Settings → Projects**.
+- **On-demand & background progress**: Open any chat's Map to prioritize it immediately, or monitor and trigger remaining unmapped sessions from **Settings → Projects** (`Generate now` / `Retry`).
 
 ![Live Session Map](plugin/assets/session-map.png)
 
 ### Home Dashboard & Multi-Host Filtering
 - Organizes open projects into **Focus** (`P0` / `P1`) and **Later** (`P2` / `P3` and parked) across custom **Areas** and six project templates.
 - Filter by custom **Areas**, an inline color-coded multi-select **Hosts** dropdown, and **Templates** from a unified full-width workspace.
-- Includes a first-run Welcome card and a built-in **Guide / 使用指南** drawer.
+- Includes a guided **Init Setup Wizard** on first install, quiet dismissible setup/resume bars on Home, and a built-in bilingual **Guide / 使用指南** drawer.
 
 ![Home Dashboard](plugin/assets/home-areas.png)
 
@@ -46,15 +46,22 @@ Every project adapts its board to one of six templates—**Build**, **Research**
 
 ![Weekly Review](plugin/assets/weekly-review.png)
 
+### Guided First-Run Setup & Paseo-Native Settings
+- **Interactive 2-Minute Setup Guide**: Automatically opens as a focused modal dialog (or mobile sheet) on fresh installs without ambushing existing installs. Branches cleanly by mode:
+  - **Host Mode**: `Welcome → Operating Mode → Collection Hosts → Analysis Models → Tour → Done`
+  - **Client Mode**: `Welcome → Operating Mode → Pair with Host Center → Tour → Done`
+  - Every toggle writes directly through Session Weaver's real settings and RPCs; closing with `X` saves progress on that device and adds a one-line **Finish setup** bar on Home. Re-open anytime from **Settings → General → Setup** or Command Center (`Session Weaver: Set up again`).
+- **Five Paseo-Native Settings Tabs**: Registers native tabs directly under Paseo's plugin settings header—**General** (Setup guide, Host/Client mode switcher, Version & updates, collapsible Release notes & Overview), **Sources**, **Projects**, **Models**, and **System**.
+
 ### Multi-Provider Models (Zero Extra Keys Needed)
-Configure analysis models and Steward under **Settings → Models**:
-- **Paseo**: Automatically inherits selectable models from every ready provider configured on your Paseo host—**Claude**, **Codex**, **OpenCode**, **Antigravity (`agy`)**, and custom Paseo providers—with sub-provider filter pills, search, synthetic tool-call testing, and automatic archival of ephemeral `analysis` workspaces after every run.
+Configure analysis models and Steward under **Settings → Models** (or during Setup):
+- **Paseo**: Automatically inherits selectable models from every ready provider configured on your Paseo host—**Claude**, **Codex**, **OpenCode**, **Antigravity (`agy`)**, and custom Paseo providers—with sub-provider filter pills, search, synthetic tool-call testing, and automatic archival of ephemeral `analysis` workspaces after every run (plus startup orphan sweep).
 - **Direct API Providers**: Also supports **Anthropic** (Claude Code login, `claude setup-token`, or API key), **OpenAI**, **Gemini**, **OpenRouter**, and any OpenAI-compatible **Custom endpoint** (secrets stored in `0600` files, never returned in full).
 
 ### Multi-Host Architecture: Host Mode & Client Mode
 Run **Session Weaver** cleanly across multiple machines without duplicate databases, collectors, or model charges:
 - **Host Mode (Primary)**: Runs on one always-on machine (for example, a Mac mini or home server). Stores the SQLite database, runs background analysis, and generates a one-click `sw-pair://` pairing code under **Settings → System**.
-- **Client Mode (Companion)**: Installed on laptops or secondary workstations. Paste the `sw-pair://` pairing code and click **Connect** to forward Session Map, Project Brief, and board views to the primary center and automatically push that machine's local Paseo sessions over Bearer-authenticated HTTP whenever the primary isn't already collecting it directly. Duplicate left-sidebar entries hide automatically when the primary host is connected.
+- **Client Mode (Companion)**: Installed on laptops or secondary workstations where you want native **Map** buttons above local chat composers. Paste the `sw-pair://` pairing code and click **Connect** to forward Session Map, Project Brief, and board views to the primary center and automatically push that machine's local Paseo sessions over Bearer-authenticated HTTP whenever the primary isn't already collecting it directly. Duplicate left-sidebar entries hide automatically when the primary host is connected.
 
 ---
 
@@ -101,28 +108,28 @@ paseo plugin reload task-manager
 
 ## Quick Start
 
-### On your primary machine (Host Mode)
-1. Open **Settings → Plugins → Session Weaver** and confirm **Host Mode (Primary)** is selected.
-2. Under **Sources**, select the Paseo hosts to collect (optionally enable **Import past conversations** to backfill closed/archived chats).
-3. Under **Models**, enable **Paseo** (to use your host's Claude / Codex / OpenCode / Antigravity providers without extra API keys) or any direct provider, pick models for **Session digest**, **Project curator**, **Stage review**, and **Steward**, and click **Test** to verify.
-4. Open **Session Weaver** in the sidebar, or click **Map** above any agent composer.
+### Guided Setup (Recommended)
+1. Open **Session Weaver** in the Paseo sidebar on a fresh install—the **2-minute Setup Guide** opens automatically (or trigger it anytime from **Settings → General → Setup** or ⌘K → **Session Weaver: Set up again**).
+2. Choose **Host Mode (Primary)** on your main always-on machine, or **Client Mode (Companion)** on secondary machines.
+3. Follow the live steps to select collection hosts (or paste a `sw-pair://` pairing code), enable and **Test** a model provider (such as **Paseo** for zero-key access to Claude / Codex / OpenCode / Antigravity), and review the 5 quick entry points.
+4. Click **Map** above any agent composer or browse your **Focus** / **Later** boards on **Home**.
 
-### Adding a secondary machine (Client Mode)
-1. On your **Host Mode** machine, open **Settings → System**, enable **Accept remote hosts**, and copy the one-click **`sw-pair://`** pairing code.
-2. On the secondary machine, install Session Weaver, switch to **Client Mode (Companion)**, paste the pairing code, and click **Connect**.
+### Adding a Secondary Machine (Client Mode)
+1. On your **Host Mode** machine, open **Settings → System**, enable **Accept client hosts**, and click **Copy pairing code** (`sw-pair://`).
+2. On the secondary machine, install Session Weaver, pick **Client Mode** in the Setup Guide (or **Settings → General → Operating mode**), paste the pairing code, and click **Connect**.
 
-> **Network note**: The pairing code embeds the primary center's bearer `userToken` and typically uses `http://`. Use a private encrypted network such as **Tailscale** or a trusted LAN when connecting remote hosts.
+> **Network note**: The pairing code embeds the primary center's bearer `userToken` and uses `http://`. Traffic travels unencrypted on a plain LAN—use **Tailscale** or another encrypted overlay network when connecting across untrusted networks.
 
 ---
 
 ## Data Access & Security
 
 - **Local-first storage**: In Host Mode, session metadata, conversations, and bounded tool details are stored in a local SQLite database (`~/.local/state/paseo-task-manager/<serverId>/`) with configuration and `0600` secret files under `~/.config/paseo-task-manager/<serverId>/`.
-- **Authenticated HTTP routes**: The local center binds to `127.0.0.1` by default until you opt into **Accept remote hosts**, and all HTTP read/write routes require administrator authentication (`userToken` bearer or session cookie).
+- **Authenticated HTTP routes**: The local center binds to `127.0.0.1` by default until you opt into **Accept client hosts** in **Settings → System**, and all HTTP read/write routes require administrator authentication (`userToken` bearer or session cookie).
 - **Passive collection**: Collection never prompts running agents or incurs model charges on its own. Model calls only happen through the providers you explicitly enable in **Settings → Models** (which send conversation excerpts to those providers).
 - **Scoped background workers & Steward**: Ephemeral Paseo analysis workers run in isolated read-only/restricted modes and are archived along with their temporary workspaces immediately on finish. **Ask Steward** disables shell and file-editing tools and requires explicit user confirmation before queueing agent messages or creating agents.
 
-For full plugin listing details, see [plugin/OVERVIEW.md](plugin/OVERVIEW.md) ([中文](plugin/OVERVIEW.zh-CN.md)) and [plugin/README.md](plugin/README.md).
+For full plugin operational details, see [plugin/README.md](plugin/README.md) ([中文](plugin/README-zh.md)) and [plugin/OVERVIEW.md](plugin/OVERVIEW.md) ([中文](plugin/OVERVIEW.zh-CN.md)).
 
 ---
 
@@ -130,7 +137,7 @@ For full plugin listing details, see [plugin/OVERVIEW.md](plugin/OVERVIEW.md) ([
 
 ```text
 src/       Core center server, SQLite schema, domain operations, MCP tools, and LLM understanding pipeline
-plugin/    Paseo plugin entrypoints (client UI, server RPC/hooks, shared contracts, preview fixtures)
+plugin/    Paseo plugin entrypoints (React Native client UI, server RPC/hooks, shared contracts, preview fixtures)
 web/       Standalone center web UI
 tests/     Root unit & integration test suite (Vitest)
 ```
@@ -142,7 +149,7 @@ Run checks locally:
 npm run typecheck
 npm test
 
-# Plugin typecheck, tests & server bundle build
+# Plugin typecheck, tests & bundle build
 cd plugin
 npm run typecheck
 npm test
