@@ -1,3 +1,7 @@
+**December 5, 2026 · v0.2.5 — Accurate Ask Steward Provider Permission Disclosures**
+
+- **Accurate Ask Steward Permission Disclosures**: Updated `plugin/OVERVIEW.md`, `plugin/OVERVIEW.zh-CN.md`, `README.md`, and `README-zh.md` so Ask Steward's permission and tool-restriction behavior is disclosed accurately per provider — clarifying that `disallowedTools`, `PreToolUse` hooks, and `permissions.ask` per-action confirmations apply specifically when Steward runs on **Claude**, while other Steward providers use their own Paseo permission modes (**Codex** read-only sandbox with web search disabled, **OpenCode** `plan` mode denying `edit`/`bash`/`webfetch`/`task`, and **Antigravity** / other providers using default Paseo permissions with system-prompt guidance).
+
 **December 4, 2026 · v0.2.4 — Per-Role Model Testing, Multi-Provider Runner Fixes & Settings Polish**
 
 - **Direct Per-Role & Steward Model Testing**: Moved live connection testing directly beside each configured role in **Settings → Models → Analysis models** (`Session digest`, `Project curator`, `Stage review`, and `Steward`), removing redundant provider-level test buttons and keeping **Providers** focused on toggles and credentials. Server probe caching is now isolated per `(provider, canonicalModel)` with provider-wide credential fencing, and custom endpoints without `/models` allow typing a model ID directly in the picker for immediate testing.

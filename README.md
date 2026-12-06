@@ -42,7 +42,7 @@ Every project adapts its board to one of six templates—**Build**, **Research**
 
 ### Weekly Review & Ask Steward
 - **Weekly Review** steps through Focus projects so you can audit recent AI edits, undo unwanted changes, and adjust priorities.
-- **Ask Steward** answers cross-project questions with clickable source citations, inspects Paseo hosts/agents read-only, and—only with explicit confirmation on each call—can queue messages to agents or create new default-mode agents.
+- **Ask Steward** answers cross-project questions with clickable source citations, inspects Paseo hosts/agents, and can queue messages to agents or create new agents (on **Claude**, shell and file-editing tools are disabled and every agent message or creation requires explicit confirmation; other Steward providers use their own Paseo permission modes).
 
 ![Weekly Review](plugin/assets/weekly-review.png)
 
@@ -84,7 +84,7 @@ paseo plugin add yiju-zhao/session-weaver
 ### Option 2 — Install from GitHub
 
 ```bash
-paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.4
+paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.5
 ```
 
 ### Option 3 — Local Development Checkout
@@ -129,7 +129,7 @@ paseo plugin reload task-manager
 - **Local-first storage**: In Host Mode, session metadata, conversations, and bounded tool details are stored in a local SQLite database (`~/.local/state/paseo-task-manager/<serverId>/`) with configuration and `0600` secret files under `~/.config/paseo-task-manager/<serverId>/`.
 - **Authenticated HTTP routes**: The local center binds to `127.0.0.1` by default until you opt into **Accept client hosts** in **Settings → System**, and all HTTP read/write routes require administrator authentication (`userToken` bearer or session cookie).
 - **Passive collection**: Collection never prompts running agents or incurs model charges on its own. Model calls only happen through the providers you explicitly enable in **Settings → Models** (which send conversation excerpts to those providers).
-- **Scoped background workers & Steward**: Ephemeral Paseo analysis workers run in isolated read-only/restricted modes and are archived along with their temporary workspaces immediately on finish. **Ask Steward** disables shell and file-editing tools and requires explicit user confirmation before queueing agent messages or creating agents.
+- **Scoped background workers & Steward**: Ephemeral Paseo analysis workers run in isolated read-only/restricted modes and are archived along with their temporary workspaces immediately on finish. **Ask Steward** uses read-only project board tools; on **Claude**, shell and file-editing tools are disabled and queueing agent messages or creating default-mode agents requires explicit user confirmation on each call, while other Steward providers use their own Paseo permission modes (read-only sandbox on Codex, `plan` mode with denied edit/bash/webfetch/task on OpenCode, default Paseo permissions on Antigravity and other providers).
 
 For full plugin operational details, see [plugin/README.md](plugin/README.md) ([中文](plugin/README-zh.md)) and [plugin/OVERVIEW.md](plugin/OVERVIEW.md) ([中文](plugin/OVERVIEW.zh-CN.md)).
 

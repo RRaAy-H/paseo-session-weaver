@@ -46,7 +46,7 @@ paseo plugin reload task-manager
 1. **General** (`collection`): Launch/resume the Setup Guide, switch between **Host Mode (Primary)** and **Client Mode (Companion)**, check GitHub for newer releases, and open collapsible **Release notes** and **Overview & Reference**.
 2. **Sources**: Select which local or paired Paseo hosts to collect, opt into **Import past conversations** (closed/archived history) with live progress, and inspect sync coverage or trigger **Sync now**.
 3. **Projects**: Control **Context weaving & maps** — switch between **Auto** (continuous background weaving), **On-demand** (only weave opened Maps or manual triggers), and **Paused** (zero background model calls), skip provider rate-limit/overload cooldowns with **Resume now**, trigger **Weave now** for remaining sessions or **Retry** stopped maps, and manage custom **Areas**.
-4. **Models**: Enable analysis providers, load searchable/grouped model lists, test providers with a live synthetic tool call, and assign models to **Session digest**, **Project curator**, **Stage review**, and **Steward**.
+4. **Models**: Enable analysis providers, load searchable/grouped model lists, assign models to **Session digest**, **Project curator**, **Stage review**, and **Steward**, and test each selected model with a live synthetic tool call.
 5. **System**: Enable **Accept client hosts** and copy one-click `sw-pair://` pairing codes (or reveal the bearer token), monitor/recover the SQLite database, and configure tool detail storage limits.
 
 ---

@@ -42,7 +42,7 @@
 
 ### Weekly Review（每周复盘）与 Ask Steward
 - **Weekly Review**：逐项回顾 Focus 项目的近期 AI 改动，支持一键撤销或重新调整优先级。
-- **Ask Steward**：跨项目进度顾问，回答附带可点击来源链接，可只读查询 Paseo 主机与 Agent 状态；只有在每次调用都经过你**明确确认**后，才会向 Agent 排队发送消息或创建默认模式的新 Agent。
+- **Ask Steward**：跨项目进度顾问，回答附带可点击来源链接，可查看 Paseo 主机与 Agent 状态并协调 Agent（排队发送消息或创建新 Agent；选择 **Claude** 时禁用 Shell/文件编辑工具且每次发消息或建 Agent 均需明确确认，其他 Steward Provider 沿用各自在 Paseo 中的权限模式）。
 
 ![每周复盘](plugin/assets/weekly-review.png)
 
@@ -84,7 +84,7 @@ paseo plugin add yiju-zhao/session-weaver
 ### 方式二：从 GitHub 直接安装
 
 ```bash
-paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.4
+paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.5
 ```
 
 ### 方式三：本地源码开发安装
@@ -129,7 +129,7 @@ paseo plugin reload task-manager
 - **本地优先存储**：Host Mode 下，会话元数据、对话正文和有上限限制的工具详情均保存在本地 SQLite 数据库（`~/.local/state/paseo-task-manager/<serverId>/`），配置与 `0600` 权限密钥文件位于 `~/.config/paseo-task-manager/<serverId>/`。
 - **接口鉴权**：本地中心默认仅监听 `127.0.0.1`（在 **Settings → System** 开启 **Accept client hosts** 后才监听局域网网卡），所有 HTTP 读写接口均要求管理员认证（Bearer `userToken` 或登录会话 Cookie）。
 - **被动采集**：采集过程不会向正在运行的 Agent 发送消息，也不会自行产生模型费用；模型调用仅发生在你主动启用的 Provider 上（会将对话节选发送给对应模型服务商）。
-- **受限后台分析与 Steward**：临时 Paseo 分析 Worker 以各 Provider 原生只读/受限模式运行，结束后立即归档 Agent 及临时 `analysis` workspace；**Ask Steward** 禁用了 Shell 与文件编辑工具，向 Agent 发消息或创建新 Agent 均需用户逐次确认。
+- **受限后台分析与 Steward**：临时 Paseo 分析 Worker 以各 Provider 原生只读/受限模式运行，结束后立即归档 Agent 及临时 `analysis` workspace；**Ask Steward** 使用只读项目看板工具，选择 **Claude** 时禁用 Shell 与文件编辑工具且向 Agent 发消息或创建默认模式 Agent 均需用户逐次确认，其他 Steward Provider 则沿用各自在 Paseo 中的权限模式（Codex 只读沙箱、OpenCode `plan` 模式拒绝 edit/bash/webfetch/task、Antigravity 等沿用默认权限）。
 
 更多插件技术与运维说明详见 [plugin/README-zh.md](plugin/README-zh.md)（[English](plugin/README.md)）与 [plugin/OVERVIEW.zh-CN.md](plugin/OVERVIEW.zh-CN.md)（[English](plugin/OVERVIEW.md)）。
 

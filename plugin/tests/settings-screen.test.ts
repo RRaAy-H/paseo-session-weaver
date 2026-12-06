@@ -233,6 +233,8 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       'Ask Steward',
       'Remote center',
       'explicit confirmation',
+      'on **Claude**',
+      'other Steward providers',
       'administrator authentication',
       '**General**',
       '**Sources**',
@@ -272,6 +274,7 @@ describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibili
       '**System**',
       'Tailscale',
       '确认',
+      '其他 Steward Provider',
     ]) {
       expect(overviewZh).toContain(phrase);
     }
