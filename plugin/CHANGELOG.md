@@ -1,3 +1,7 @@
+**December 6, 2026 · v0.2.6 — Remote Center Token Isolation Hardening**
+
+- **Prevent Saved Remote Center Token Reuse on Edited URLs**: Hardened `resolveRemoteInput` (`plugin/server/remote-center.ts`) and client form validation (`plugin/client/center-state.ts`, `plugin/client/settings-controls.tsx`, `plugin/client/onboarding.tsx`) so a saved Remote Center bearer token is only reused when the normalized target URL matches the saved center URL. Editing the remote URL while leaving the token blank is now rejected before any network test or save request is sent, requiring a fresh bearer token or `sw-pair://` pairing code for the new center.
+
 **December 5, 2026 · v0.2.5 — Accurate Ask Steward Provider Permission Disclosures**
 
 - **Accurate Ask Steward Permission Disclosures**: Updated `plugin/OVERVIEW.md`, `plugin/OVERVIEW.zh-CN.md`, `README.md`, and `README-zh.md` so Ask Steward's permission and tool-restriction behavior is disclosed accurately per provider — clarifying that `disallowedTools`, `PreToolUse` hooks, and `permissions.ask` per-action confirmations apply specifically when Steward runs on **Claude**, while other Steward providers use their own Paseo permission modes (**Codex** read-only sandbox with web search disabled, **OpenCode** `plan` mode denying `edit`/`bash`/`webfetch`/`task`, and **Antigravity** / other providers using default Paseo permissions with system-prompt guidance).

@@ -7,7 +7,7 @@ import { SettingsAction, SettingsBadge, SettingsButton, SettingsInput, SettingsR
 import { localTime } from '../../src/shared/board-time.ts';
 import { importProgress, settings } from '../shared/settings.ts';
 import {
-  buildRemoteDraftPayload, canSubmitRemoteDraft, isLoopbackListen,
+  buildRemoteDraftPayload, canSubmitRemoteDraft, isLoopbackListen, sameRemoteUrl,
   useCenterStatus, useHostDirectory, useRemoteConnection,
 } from './center-state.ts';
 import { registerHost } from './register-host.ts';
@@ -187,7 +187,8 @@ export function ClientConnectionSettings({ hostId, onConnected }: { hostId?: str
   const isConnectedClient = state?.mode === 'remote';
   const showForm = !isConnectedClient || editing;
   const draft = { manual: manualFields, pairingCode: draftPairing, url: draftUrl, token: draftToken };
-  const canSubmitDraft = canSubmitRemoteDraft({ ...draft, isConnectedClient });
+  const urlMatchesSaved = isConnectedClient && sameRemoteUrl(draftUrl, state?.remoteUrl);
+  const canSubmitDraft = canSubmitRemoteDraft({ ...draft, isConnectedClient, savedRemoteUrl: state?.remoteUrl });
 
   async function testConnection(useDraft: boolean) {
     const next = await remote.test(useDraft ? buildRemoteDraftPayload(draft) : undefined);
@@ -225,7 +226,11 @@ export function ClientConnectionSettings({ hostId, onConnected }: { hostId?: str
       <SettingsInput label="Host center URL" hint="Example: http://100.x.y.z:7718 or http://mac-mini:7718"
         initialValue={draftUrl} onChangeText={setDraftUrl} disabled={busy} />
       <SettingsInput label="Host bearer token"
-        hint={isConnectedClient && state?.remoteTokenLast4 ? `Leave blank to keep the saved token (••••${state.remoteTokenLast4}).` : 'Reveal the bearer token under Settings → System on your Host Mode machine.'}
+        hint={urlMatchesSaved && state?.remoteTokenLast4
+          ? `Leave blank to keep the saved token (••••${state.remoteTokenLast4}) for this URL.`
+          : isConnectedClient && draftUrl.trim() && !urlMatchesSaved
+            ? 'URL changed — enter a fresh bearer token or paste a sw-pair:// pairing code for the new center.'
+            : 'Reveal the bearer token under Settings → System on your Host Mode machine.'}
         initialValue="" secureTextEntry onChangeText={setDraftToken} disabled={busy} />
     </>}
     <SettingsAction

@@ -448,7 +448,7 @@ function PairStep({ colors, compact, hostId }: { colors: Colors; compact: boolea
 
   const connected = state?.mode === 'remote' && state.remoteConnected;
   const draft = { manual, pairingCode, url, token };
-  const canSubmit = canSubmitRemoteDraft({ ...draft, isConnectedClient: state?.mode === 'remote' });
+  const canSubmit = canSubmitRemoteDraft({ ...draft, isConnectedClient: state?.mode === 'remote', savedRemoteUrl: state?.remoteUrl });
 
   async function runTest() {
     const next = await remote.test(buildRemoteDraftPayload(draft));

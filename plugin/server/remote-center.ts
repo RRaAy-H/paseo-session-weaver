@@ -204,9 +204,18 @@ export function resolveRemoteInput(input: {
 }): RemoteCenterSettings {
   const code = input.pairingCode?.trim();
   if (code) return parsePairingCode(code);
-  const url = normalizeRemoteUrl(input.url ?? input.fallbackUrl ?? '');
-  const token = (input.token?.trim() || input.fallbackToken || '').trim();
-  if (!token) throw new Error('Enter the user token or paste a sw-pair:// pairing code from the primary center.');
+  const savedUrl = input.fallbackUrl?.trim() ? normalizeRemoteUrl(input.fallbackUrl) : undefined;
+  const url = normalizeRemoteUrl(input.url ?? savedUrl ?? '');
+  const explicitToken = input.token?.trim() ?? '';
+  // Never leak a saved bearer token to a different remote center URL.
+  const sameSavedCenter = savedUrl !== undefined && url === savedUrl;
+  const token = explicitToken || (sameSavedCenter ? (input.fallbackToken?.trim() ?? '') : '');
+  if (!token) {
+    if (savedUrl && !sameSavedCenter) {
+      throw new Error('Remote center URL changed. Enter a fresh bearer token or paste a sw-pair:// pairing code for the new center.');
+    }
+    throw new Error('Enter the user token or paste a sw-pair:// pairing code from the primary center.');
+  }
   return { url, token };
 }
 

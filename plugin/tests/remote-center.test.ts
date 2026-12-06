@@ -87,6 +87,42 @@ describe('remote-center config helpers', () => {
     expect(detectPrimaryUrl(7718, '127.0.0.1')).toBe('http://127.0.0.1:7718');
     expect(detectPrimaryUrl(7718, '0.0.0.0')).toMatch(/^http:\/\/.+:7718$/);
   });
+
+  it('reuses a saved fallback token only when the target URL matches the saved center URL', () => {
+    const fallback = { fallbackUrl: 'http://100.64.0.10:7718', fallbackToken: 'saved-secret-token' };
+
+    // Omitting URL or supplying an equivalent normalized URL may reuse the saved token.
+    expect(resolveRemoteInput({ ...fallback })).toEqual({ url: 'http://100.64.0.10:7718', token: 'saved-secret-token' });
+    expect(resolveRemoteInput({ url: 'HTTP://100.64.0.10:7718/', ...fallback })).toEqual({
+      url: 'http://100.64.0.10:7718',
+      token: 'saved-secret-token',
+    });
+
+    // Changing host, port, scheme, or path without a fresh token must refuse instead of leaking the saved token.
+    for (const editedUrl of [
+      'http://100.64.0.99:7718',
+      'http://100.64.0.10:8888',
+      'https://100.64.0.10:7718',
+      'http://100.64.0.10:7718/other',
+    ]) {
+      expect(() => resolveRemoteInput({ url: editedUrl, ...fallback })).toThrow(/fresh bearer token/i);
+      expect(() => resolveRemoteInput({ url: editedUrl, token: '   ', ...fallback })).toThrow(/fresh bearer token/i);
+    }
+
+    // Without a saved fallbackUrl, fallbackToken must never be attached to any supplied URL.
+    expect(() => resolveRemoteInput({ url: 'http://100.64.0.99:7718', fallbackToken: 'saved-secret-token' })).toThrow(/Enter the user token/);
+
+    // Providing a fresh token or pairing code for a new URL succeeds cleanly.
+    expect(resolveRemoteInput({ url: 'http://100.64.0.99:7718/', token: 'fresh-token-9999', ...fallback })).toEqual({
+      url: 'http://100.64.0.99:7718',
+      token: 'fresh-token-9999',
+    });
+    const newCode = encodePairingCode('http://100.64.0.99:7718', 'paired-token-9999');
+    expect(resolveRemoteInput({ pairingCode: newCode, ...fallback })).toEqual({
+      url: 'http://100.64.0.99:7718',
+      token: 'paired-token-9999',
+    });
+  });
 });
 
 describe('remote-center HTTP & SSE bridge end-to-end', () => {

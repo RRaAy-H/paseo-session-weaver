@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { isStale } from '../client/base/data.ts';
 import {
   BASE_QUERY_PREFIX, buildRemoteDraftPayload, canSubmitRemoteDraft, invalidateCenterQueries,
-  isLoopbackListen, providerCatalogSignature, providerProbeVersion, queryKeys, sanitizeRemoteCache,
+  isLoopbackListen, providerCatalogSignature, providerProbeVersion, queryKeys, sameRemoteUrl, sanitizeRemoteCache,
   shouldCacheRemoteAction, type ModelProviderState, type RemoteCenterData,
 } from '../client/center-state.ts';
 
@@ -184,9 +184,18 @@ describe('remote pairing draft helpers and listen classification', () => {
     expect(canSubmitRemoteDraft({ manual: true, pairingCode: '', url: 'http://h:7718', token: '', isConnectedClient: false })).toBe(false);
     expect(canSubmitRemoteDraft({ manual: true, pairingCode: '', url: 'http://h:7718', token: 'secret', isConnectedClient: false })).toBe(true);
 
-    // Editing an existing remote connection may omit token to keep the saved one.
-    expect(canSubmitRemoteDraft({ manual: true, pairingCode: '', url: 'http://h:7718', token: '', isConnectedClient: true })).toBe(true);
-    expect(canSubmitRemoteDraft({ manual: true, pairingCode: '', url: '   ', token: '', isConnectedClient: true })).toBe(false);
+    // Editing an existing remote connection may omit token ONLY when the URL matches the saved center URL.
+    expect(canSubmitRemoteDraft({ manual: true, pairingCode: '', url: 'http://h:7718', token: '', isConnectedClient: true, savedRemoteUrl: 'http://h:7718' })).toBe(true);
+    expect(canSubmitRemoteDraft({ manual: true, pairingCode: '', url: 'HTTP://H:7718/', token: '', isConnectedClient: true, savedRemoteUrl: 'http://h:7718' })).toBe(true);
+    expect(canSubmitRemoteDraft({ manual: true, pairingCode: '', url: 'http://other:7718', token: '', isConnectedClient: true, savedRemoteUrl: 'http://h:7718' })).toBe(false);
+    expect(canSubmitRemoteDraft({ manual: true, pairingCode: '', url: 'http://other:7718', token: 'fresh', isConnectedClient: true, savedRemoteUrl: 'http://h:7718' })).toBe(true);
+    expect(canSubmitRemoteDraft({ manual: true, pairingCode: '', url: 'http://h:7718', token: '', isConnectedClient: true })).toBe(false);
+    expect(canSubmitRemoteDraft({ manual: true, pairingCode: '', url: '   ', token: '', isConnectedClient: true, savedRemoteUrl: 'http://h:7718' })).toBe(false);
+
+    expect(sameRemoteUrl('http://mac-mini:7718/', 'HTTP://MAC-MINI:7718')).toBe(true);
+    expect(sameRemoteUrl('http://mac-mini:7718', 'http://other:7718')).toBe(false);
+    expect(sameRemoteUrl('http://mac-mini:7718', 'https://mac-mini:7718')).toBe(false);
+    expect(sameRemoteUrl('not-a-url', 'http://mac-mini:7718')).toBe(false);
   });
 
   it('classifies loopback vs network-reachable listen addresses', () => {

@@ -219,6 +219,47 @@ describe('CenterRuntime lifecycle and Host/Client mode transitions', () => {
     expect(fx.onBeforeStopLocal).not.toHaveBeenCalled();
   });
 
+  it('never sends the saved bearer token to a different remote URL on test or save', async () => {
+    const pingCalls: Array<{ url: string; token: string }> = [];
+    const fx = createFixture({
+      pingResult: (url, token) => {
+        pingCalls.push({ url, token });
+        return { ok: true, serverId: 'srv_target', version: '0.2.6' };
+      },
+    });
+    await fx.runtime.boot();
+    await fx.runtime.configureRemote({
+      action: 'save',
+      url: 'http://100.64.0.10:7718',
+      token: 'saved-old-token',
+    });
+    pingCalls.length = 0;
+
+    // Editing the URL while leaving the token blank must fail before any network ping.
+    await expect(
+      fx.runtime.configureRemote({ action: 'test', url: 'http://100.64.0.99:7718' }),
+    ).rejects.toThrow(/fresh bearer token/i);
+    await expect(
+      fx.runtime.configureRemote({ action: 'save', url: 'http://100.64.0.99:7718', token: '' }),
+    ).rejects.toThrow(/fresh bearer token/i);
+    expect(pingCalls).toEqual([]);
+    expect(readRemoteCenter(fx.configPath)).toEqual({ url: 'http://100.64.0.10:7718', token: 'saved-old-token' });
+
+    // Re-testing the exact same normalized URL may reuse the saved token.
+    const sameUrlTest = await fx.runtime.configureRemote({ action: 'test', url: 'http://100.64.0.10:7718/' });
+    expect(sameUrlTest.remoteConnected).toBe(true);
+    expect(pingCalls).toEqual([{ url: 'http://100.64.0.10:7718', token: 'saved-old-token' }]);
+
+    // Testing a new URL with a fresh token uses only the new token.
+    const newUrlTest = await fx.runtime.configureRemote({
+      action: 'test',
+      url: 'http://100.64.0.99:7718',
+      token: 'fresh-new-token',
+    });
+    expect(newUrlTest.remoteConnected).toBe(true);
+    expect(pingCalls.at(-1)).toEqual({ url: 'http://100.64.0.99:7718', token: 'fresh-new-token' });
+  });
+
   it('updates listen mode in config.json via set_network, restarts local center, and blocks set_network in remote mode', async () => {
     const fx = createFixture();
     await fx.runtime.boot();

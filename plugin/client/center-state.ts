@@ -114,6 +114,24 @@ export function isLoopbackListen(listen: string | null | undefined): boolean {
   return listen === '127.0.0.1' || listen === '::1' || listen === 'localhost';
 }
 
+/** Returns true when two http(s) remote center URLs normalize to the exact same endpoint. */
+export function sameRemoteUrl(a: string | undefined, b: string | undefined): boolean {
+  const left = a?.trim();
+  const right = b?.trim();
+  if (!left || !right) return false;
+  try {
+    const u1 = new URL(left);
+    const u2 = new URL(right);
+    if ((u1.protocol !== 'http:' && u1.protocol !== 'https:') || (u2.protocol !== 'http:' && u2.protocol !== 'https:')) {
+      return false;
+    }
+    if (u1.username || u1.password || u2.username || u2.password) return false;
+    return u1.origin + u1.pathname.replace(/\/+$/, '') === u2.origin + u2.pathname.replace(/\/+$/, '');
+  } catch {
+    return false;
+  }
+}
+
 export function buildRemoteDraftPayload(draft: RemoteDraft): RemoteConnectPayload {
   if (!draft.manual && draft.pairingCode.trim()) {
     return { pairingCode: draft.pairingCode.trim() };
@@ -121,9 +139,13 @@ export function buildRemoteDraftPayload(draft: RemoteDraft): RemoteConnectPayloa
   return { url: draft.url, token: draft.token || undefined };
 }
 
-export function canSubmitRemoteDraft(draft: RemoteDraft & { isConnectedClient: boolean }): boolean {
+export function canSubmitRemoteDraft(
+  draft: RemoteDraft & { isConnectedClient: boolean; savedRemoteUrl?: string },
+): boolean {
   if (draft.manual) {
-    return Boolean(draft.url.trim() && (draft.isConnectedClient || draft.token.trim()));
+    if (!draft.url.trim()) return false;
+    if (draft.token.trim()) return true;
+    return draft.isConnectedClient && sameRemoteUrl(draft.url, draft.savedRemoteUrl);
   }
   return Boolean(draft.pairingCode.trim());
 }
