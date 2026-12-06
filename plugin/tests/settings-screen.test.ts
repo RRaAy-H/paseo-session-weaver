@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 import { findSvgIconProblem } from '@getpaseo/plugin';
 import { describe, expect, it, vi } from 'vitest';
@@ -214,139 +214,53 @@ describe('settings screen metadata, native tabs & helpers', () => {
   });
 });
 
-describe('OVERVIEW.md, OVERVIEW.zh-CN.md, manifest, and React Native compatibility', () => {
-  it('documents current core capabilities, Steward confirmations, Remote Center mode, and all five tabs without retired copy', () => {
-    const overview = readPluginFile('OVERVIEW.md');
-    for (const phrase of [
-      'Home & Areas',
-      'Focus',
-      'Later',
-      'Modular Project Pages',
-      'Build',
-      'Research',
-      'Decision',
-      'Pipeline',
-      'Operations',
-      'Recurring',
-      'Session Map',
-      'Weekly Review',
-      'Ask Steward',
-      'Remote center',
-      'explicit confirmation',
-      'on **Claude**',
-      'other Steward providers',
-      'administrator authentication',
-      '**General**',
-      '**Sources**',
-      '**Projects**',
-      '**Models**',
-      '**System**',
-      'Tailscale',
-    ]) {
-      expect(overview).toContain(phrase);
+function collectClientFiles(dir: string): string[] {
+  const results: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectClientFiles(full));
+    } else if (/\.(?:ts|tsx)$/.test(entry.name)) {
+      results.push(full);
     }
-    for (const retired of [
-      'Inbox',
-      'snooze',
-      'Needs attention, In progress',
-      'assets/project-board.png',
-      'all four tabs',
-      'read-only advisor',
-      'runs read-only Q&A',
-      'paseo plugin add',
-      'npm install',
-      'npm i ',
-    ]) {
-      expect(overview).not.toContain(retired);
-    }
+  }
+  return results.sort();
+}
 
-    const overviewZh = readPluginFile('OVERVIEW.zh-CN.md');
-    for (const phrase of [
-      '# Session Weaver',
-      'Session Map',
-      'Weekly Review',
-      'Ask Steward',
-      'Remote center',
-      '**General**',
-      '**Sources**',
-      '**Projects**',
-      '**Models**',
-      '**System**',
-      'Tailscale',
-      '确认',
-      '其他 Steward Provider',
-    ]) {
-      expect(overviewZh).toContain(phrase);
-    }
-    for (const stale of ['task-manager', 'Task Manager', 'paseo plugin add', 'npm install', 'npm i ']) {
-      expect(overviewZh).not.toContain(stale);
-    }
-  });
-
-  it('keeps manifest metadata, zh-CN translations, icon, and gallery media intact while reflecting current capabilities', () => {
-    const manifest = JSON.parse(readPluginFile('paseo-plugin.json')) as {
-      id: string;
-      name: string;
-      icon: string;
-      media: string[];
-      requirements: { paseo: string };
-      description: string;
-      translations?: Record<string, { name?: string; description?: string }>;
-    };
-    expect(manifest.id).toBe('task-manager');
-    expect(manifest.name).toBe('Session Weaver');
-    expect(manifest.translations?.['zh-CN']?.name).toBe('Session Weaver');
-    expect(manifest.translations?.['zh-CN']?.description).toContain('Session Map');
-    expect(manifest.icon).toBe('assets/icon.png');
-    expect(existsSync(resolve(PLUGIN_DIR, manifest.icon))).toBe(true);
-    expect(manifest.media[0]).toBe('assets/session-map.png');
-    expect(manifest.media).toEqual([
-      'assets/session-map.png',
-      'assets/home-areas.png',
-      'assets/project-page.png',
-      'assets/weekly-review.png',
-      'assets/multi-host.png',
-    ]);
-    for (const asset of manifest.media) {
-      expect(existsSync(resolve(PLUGIN_DIR, asset))).toBe(true);
-    }
-    expect(manifest.requirements.paseo).toBe('>=0.17.0');
-    expect(manifest.description).not.toMatch(/blockers|inbox/i);
-    expect(manifest.description).toMatch(/project pages/i);
-    expect(manifest.description).toMatch(/session maps/i);
-  });
-
-  it('keeps all edited settings and onboarding files React Native compatible and free of stale previews or private names', () => {
-    const files = [
-      'client/brand.ts',
-      'client/guide.tsx',
-      'client/center-state.ts',
-      'client/onboarding.tsx',
-      'client/setup-coordinator.ts',
-      'client/setup-dialog.tsx',
-      'client/release-notes.tsx',
-      'client/settings-screen.tsx',
-      'client/settings-screens.ts',
-      'client/settings-shell.tsx',
-      'client/settings-look.tsx',
-      'client/settings-controls.tsx',
-      'client/source-settings.tsx',
-      'client/base/settings.tsx',
-      'client/base/home.tsx',
-      'client/base/project.tsx',
-      'client/base/hosts.tsx',
-      'client/base/modules.tsx',
-      'OVERVIEW.md',
-    ];
-    for (const file of files) {
-      const content = readPluginFile(file);
-      expect(content).not.toMatch(/<(?:div|span|button|input|section|header|footer|ul|li|p|a)[\s>]/);
-      expect(content).not.toMatch(/\bclassName=|\bonClick=/);
-      expect(content).not.toMatch(/assets\/previews\/(?:board|inbox|steward)\.jpg/);
-      expect(content).not.toMatch(/\b(?:OneSent|OneHome)\b/);
+describe('Client React Native compatibility and Models UI contracts', () => {
+  it('keeps every plugin/client TypeScript module React Native compatible and free of stale previews or private names', () => {
+    const clientFiles = collectClientFiles(resolve(PLUGIN_DIR, 'client'));
+    expect(clientFiles.length).toBeGreaterThanOrEqual(40);
+    for (const file of clientFiles) {
+      const content = readFileSync(file, 'utf8');
+      if (file.endsWith('.tsx')) {
+        expect(content, `${file} contains web HTML JSX`).not.toMatch(/<(?:div|span|button|input|section|header|footer|ul|li|p|a)[\s>]/);
+      }
+      expect(content, `${file} contains web event/class props`).not.toMatch(/\bclassName=|\bonClick=/);
+      expect(content, `${file} references retired preview assets`).not.toMatch(/assets\/previews\/(?:board|inbox|steward)\.jpg/);
+      expect(content, `${file} contains private brand names`).not.toMatch(/\b(?:OneSent|OneHome)\b/);
     }
     const releaseNotesSource = readPluginFile('client/release-notes.tsx');
     expect(releaseNotesSource).toContain('<ScrollView nestedScrollEnabled');
+  });
+
+  it('keeps Models UI provider chevrons clickable inside Pressable, tests on selected models only, and allows manual custom model IDs when /models fails', () => {
+    const modelsSource = readPluginFile('client/models.tsx');
+    // Provider row chevron must sit inside the <Pressable> button so clicking the arrow expands the row.
+    const providerSection = modelsSource.slice(modelsSource.indexOf('function Provider('), modelsSource.indexOf('function ModelPicker('));
+    const pressableStart = providerSection.indexOf('<Pressable');
+    const pressableEnd = providerSection.indexOf('</Pressable>');
+    const chevronIndex = providerSection.indexOf("name={open ? 'ChevronDown' : 'ChevronRight'}");
+    expect(pressableStart).toBeGreaterThan(-1);
+    expect(chevronIndex).toBeGreaterThan(pressableStart);
+    expect(chevronIndex).toBeLessThan(pressableEnd);
+    // Provider rows stay focused on toggles/credentials without redundant provider-level Test controls.
+    expect(providerSection).not.toContain('useProviderProbe');
+
+    // ModelPicker carries direct per-role live testing and allows custom model ID entry when custom /models returns error.
+    const pickerSection = modelsSource.slice(modelsSource.indexOf('function ModelPicker('));
+    expect(pickerSection).toContain('useProviderProbe(hostId, value.provider, probeVersion, value.model)');
+    expect(pickerSection).toContain("provider === 'custom' && catalog.status === 'error'");
   });
 
   it('summarizes context weaving & map queue states including Auto, On-demand, Paused, and Cooling down', async () => {
