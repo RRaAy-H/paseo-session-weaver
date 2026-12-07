@@ -110,15 +110,17 @@ test('Provider fields and model selections are checked before they are stored.',
   expect(() => center.settings.setSelection('digest', { provider: 'paseo', model: '/leading-slash' })).toThrow(/a model id/);
   center.settings.setProvider('custom', { enabled: true, baseUrl: 'https://api.example.com/v4/' });
   expect(center.settings.providers().custom).toEqual({ enabled: true, baseUrl: 'https://api.example.com/v4' });
-  // Multi-provider Paseo IDs (including nested OpenCode IDs) and OpenRouter IDs with slashes are accepted.
+  // Multi-provider Paseo IDs (including nested/Unicode OpenCode provider IDs) and OpenRouter IDs with slashes are accepted.
   center.settings.setSelection('digest', { provider: 'paseo', model: 'opencode/zhipuai-coding-plan/glm-5.4' });
-  center.settings.setSelection('curate', { provider: 'paseo', model: 'antigravity/gemini-4-neon' });
+  center.settings.setSelection('curate', { provider: 'paseo', model: 'opencode/火山AI网关/tencent/deepseek-v4.1-flash' });
   center.settings.setSelection('restage', { provider: 'openrouter', model: 'anthropic/claude-sonnet-4.5' });
   expect(center.settings.references()).toEqual({
     digest: 'paseo/opencode/zhipuai-coding-plan/glm-5.4',
-    curate: 'paseo/antigravity/gemini-4-neon',
+    curate: 'paseo/opencode/火山AI网关/tencent/deepseek-v4.1-flash',
     restage: 'openrouter/anthropic/claude-sonnet-4.5',
   });
+  expect(() => center.settings.setSelection('curate', { provider: 'paseo', model: 'opencode/bad;cmd' })).toThrow(/a model id/);
+  expect(() => center.settings.setSelection('curate', { provider: 'paseo', model: 'opencode/a//b' })).toThrow(/a model id/);
 });
 
 test('Setting one role leaves the others as they were and moves them to the new form together.', async () => {

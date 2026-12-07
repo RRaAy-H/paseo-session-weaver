@@ -35,7 +35,7 @@ export const ModelId = z
   .string()
   .min(1, 'a model id: letters, digits and / . _ : - [ ]')
   .max(200, 'a model id must be at most 200 characters')
-  .regex(/^[A-Za-z0-9._:[\]@+-]+(?:\/[A-Za-z0-9._:[\]@+-]+)*$/, 'a model id: letters, digits and / . _ : - [ ]');
+  .regex(/^[\p{L}\p{N}._:[\]@+-]+(?:\/[\p{L}\p{N}._:[\]@+-]+)*$/u, 'a model id: letters, digits and / . _ : - [ ]');
 export const PaseoProviderId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/, 'a Paseo provider id');
 const Selection = z.object({ provider: z.enum(MODEL_PROVIDERS), model: ModelId });
 const ProviderPatch = z.object({

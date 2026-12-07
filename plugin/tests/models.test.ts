@@ -157,6 +157,8 @@ test('The steward accepts any valid Paseo provider and rejects malformed provide
   expect(manageModels(center, {}).steward).toEqual({ provider: 'codex', model: 'gpt-6.2-astra' });
   manageModels(center, { change: { kind: 'steward', provider: 'opencode', model: 'zhipuai-coding-plan/glm-5.4' } });
   expect(manageModels(center, {}).steward).toEqual({ provider: 'opencode', model: 'zhipuai-coding-plan/glm-5.4' });
+  manageModels(center, { change: { kind: 'steward', provider: 'opencode', model: '火山AI网关/volcengine/deepseek-v4.1-flash' } });
+  expect(manageModels(center, {}).steward).toEqual({ provider: 'opencode', model: '火山AI网关/volcengine/deepseek-v4.1-flash' });
   manageModels(center, { change: { kind: 'steward', provider: 'antigravity', model: 'gemini-4-neon' } });
   expect(manageModels(center, {}).steward).toEqual({ provider: 'antigravity', model: 'gemini-4-neon' });
   expect(modelSettings.input.safeParse({ change: { kind: 'steward', provider: 'bad/provider', model: 'example' } }).success).toBe(false);
