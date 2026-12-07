@@ -12,7 +12,7 @@ import {
 } from '../../src/shared/model-settings.ts';
 import { SDK_STRUCTURED_OUTPUT_RETRIES } from '../../src/understand/agent-sdk.ts';
 import { directAccess } from '../../src/understand/api-runner.ts';
-import { modelCatalog, modelSettings, workerCheck } from '../shared/models.ts';
+import { modelCatalog, modelSettings, workerCheck, type ProbeMode } from '../shared/models.ts';
 
 const ROLE_LABEL = { digest: 'Session digest', curate: 'Project curator', restage: 'Stage review' } as const;
 const PASEO_PROVIDER_READY_TIMEOUT_MS = 15_000;
@@ -138,8 +138,13 @@ export async function probeModel(center: RunningCenter, provider: ModelProvider,
   });
 }
 
-/** Runs the synthetic tool call every provider gets as its test, the way a digest would run. */
-export async function testProvider(center: RunningCenter, provider: ModelProvider, model?: string): Promise<Probe> {
+/** Runs the synthetic tool call every provider gets as its test, matching either structured analysis or Steward's tool+reply flow. */
+export async function testProvider(
+  center: RunningCenter,
+  provider: ModelProvider,
+  model?: string,
+  mode: ProbeMode = 'analysis',
+): Promise<Probe> {
   const catalog = await center.catalog.list(provider);
   const chosen = resolveProbeModel({
     provider,
@@ -158,14 +163,54 @@ export async function testProvider(center: RunningCenter, provider: ModelProvide
     return { status: 'failed', message: 'No model to test with. Load the provider’s models first.' };
   }
   const token = randomUUID();
+  let toolCalled = false;
+  if (mode === 'steward') {
+    // Ask Steward calls board tools and replies in prose (never `submit_analysis`), so verify tool execution + token echo directly.
+    const result = await center.run({
+      role: 'digest',
+      model: modelRef({ provider, model: chosen.id }),
+      maxTurns: PROBE_MAX_TURNS,
+      timeoutMs: PROBE_TIMEOUT_MS,
+      system: 'This is a synthetic Steward connection test. Call read_probe to get the verification token, then reply with that exact token.',
+      prompt: 'Call read_probe to get the verification token, then include that exact token in your reply.',
+      tools: [{
+        name: 'read_probe',
+        description: 'Read the synthetic test token.',
+        input: {},
+        handler: async () => {
+          toolCalled = true;
+          return { text: token };
+        },
+      }],
+    });
+    if (!result.ok) {
+      return { status: 'failed', message: result.message };
+    }
+    if (!toolCalled) {
+      return { status: 'failed', message: `${chosen.label} replied without calling its tool.` };
+    }
+    if (!result.text.includes(token)) {
+      return { status: 'failed', message: `${chosen.label} called its tool but did not return the test token.` };
+    }
+    return { status: 'passed', message: `${chosen.label} connected, called its tool and replied cleanly.` };
+  }
+
   const result = await center.run({
     role: 'digest',
     model: modelRef({ provider, model: chosen.id }),
     maxTurns: PROBE_MAX_TURNS,
     timeoutMs: PROBE_TIMEOUT_MS,
-    system: 'This is a synthetic connection test. Read the token using read_probe, then return it.',
-    prompt: 'Call read_probe to get the token, then return it as the result.',
-    tools: [{ name: 'read_probe', description: 'Read the synthetic test token.', input: {}, handler: async () => ({ text: token }) }],
+    system: 'This is a synthetic connection test. Read the token using read_probe, then return it as structured output.',
+    prompt: 'Call read_probe to get the token, then return { "token": "<the token>" } as the result.',
+    tools: [{
+      name: 'read_probe',
+      description: 'Read the synthetic test token.',
+      input: {},
+      handler: async () => {
+        toolCalled = true;
+        return { text: token };
+      },
+    }],
     outputSchema: { type: 'object', properties: { token: { type: 'string' } }, required: ['token'], additionalProperties: false },
   });
   const passed = result.ok && (result.structured as { token?: string } | null)?.token === token;
@@ -175,8 +220,8 @@ export async function testProvider(center: RunningCenter, provider: ModelProvide
   return { status: 'failed', message: result.ok ? `${chosen.label} returned an incorrect test result.` : result.message };
 }
 
-function probeKey(provider: ModelProvider, model?: string): string {
-  return `${provider}\0${canonicalProbeModel(provider, model)}`;
+function probeKey(provider: ModelProvider, model?: string, mode: ProbeMode = 'analysis'): string {
+  return `${provider}\0${mode}\0${canonicalProbeModel(provider, model)}`;
 }
 
 function affectedProbeInvalidation(
@@ -215,9 +260,11 @@ export function registerModelHandlers(server: Pick<PluginServerContext, 'handle'
 
   const clearProbes = (provider: ModelProvider, scope: 'all' | 'default'): void => {
     if (scope === 'default') {
-      const key = probeKey(provider);
-      probes.delete(key);
-      probeEpochs.set(key, ++nextEpoch);
+      for (const mode of ['analysis', 'steward'] as const) {
+        const key = probeKey(provider, undefined, mode);
+        probes.delete(key);
+        probeEpochs.set(key, ++nextEpoch);
+      }
       return;
     }
     const prefix = `${provider}\0`;
@@ -230,9 +277,10 @@ export function registerModelHandlers(server: Pick<PluginServerContext, 'handle'
     providerEpochs.set(provider, ++nextEpoch);
   };
 
-  server.handle(workerCheck, ({ provider, model, start }) => {
+  server.handle(workerCheck, ({ provider, model, mode, start }) => {
     const center = syncCenter();
-    const key = probeKey(provider, model);
+    const effectiveMode: ProbeMode = mode ?? 'analysis';
+    const key = probeKey(provider, model, effectiveMode);
     if (start && probes.get(key)?.status !== 'running') {
       if (!center || access.isStopped()) throw new Error('Center unavailable.');
       const epoch = ++nextEpoch;
@@ -253,7 +301,7 @@ export function registerModelHandlers(server: Pick<PluginServerContext, 'handle'
         probes.set(key, probe);
       };
       // A failure to run at all is a failed test; the UI polls the outcome from `probes`.
-      testProvider(center, provider, model).then(
+      testProvider(center, provider, model, effectiveMode).then(
         commit,
         () => commit({ status: 'failed', message: 'The test could not run.' }),
       );

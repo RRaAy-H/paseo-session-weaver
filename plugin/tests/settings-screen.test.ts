@@ -427,10 +427,13 @@ describe('Client React Native compatibility and Models UI contracts', () => {
     // Provider rows stay focused on toggles/credentials without redundant provider-level Test controls.
     expect(providerSection).not.toContain('useProviderProbe');
 
-    // ModelPicker carries direct per-role live testing and allows custom model ID entry when custom /models returns error.
+    // ModelPicker carries direct per-role live testing, hides the inactive legacy `restage` role,
+    // runs Steward tests in tool-only `steward` mode, and allows manual custom model ID entry when `/models` fails.
     const pickerSection = modelsSource.slice(modelsSource.indexOf('function ModelPicker('));
-    expect(pickerSection).toContain('useProviderProbe(hostId, value.provider, probeVersion, value.model)');
+    expect(pickerSection).toContain('useProviderProbe(hostId, value.provider, probeVersion, value.model, probeMode)');
     expect(pickerSection).toContain("provider === 'custom' && catalog.status === 'error'");
+    expect(pickerSection).toContain("row.role !== 'restage'");
+    expect(pickerSection).toContain('probeMode="steward"');
   });
 
   it('summarizes context weaving & map queue states including Auto, On-demand, Paused, and Cooling down', async () => {

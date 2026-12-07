@@ -50,7 +50,9 @@ export const modelCatalog = defineRpc({ name: 'models.catalog', input: z.object(
 export const askSteward = defineRpc({ name: 'steward.create', input: z.strictObject({ question: z.string().optional(), projectId: z.string().min(1).optional(), requestKey: z.string().min(1).max(128).optional() }),
   output: z.object({ serverId: z.string(), agentId: z.string() }) });
 
-/** Runs a synthetic tool call through one provider, the way analysis would. `model` defaults to a model the provider offers. */
+/** Runs a synthetic tool call through one provider, the way analysis or Steward would. `model` defaults to a model the provider offers. */
+export const probeMode = z.enum(['analysis', 'steward']);
+export type ProbeMode = z.infer<typeof probeMode>;
 export const workerCheck = defineRpc({ name: 'models.worker-check',
-  input: z.object({ provider, model: z.string().min(1).optional(), start: z.boolean().optional() }),
+  input: z.object({ provider, model: z.string().min(1).optional(), mode: probeMode.optional(), start: z.boolean().optional() }),
   output: z.object({ status: z.enum(['ready', 'running', 'passed', 'failed']), message: z.string() }) });

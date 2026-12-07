@@ -4,9 +4,12 @@ import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { localTime } from '../../src/shared/board-time.ts';
 import {
-  ANTHROPIC_ACCOUNTS, formatPaseoModel, parsePaseoModel, samePaseoModel,
+  ANTHROPIC_ACCOUNTS, LLM_ROLES, formatPaseoModel, parsePaseoModel, samePaseoModel,
   type AnthropicAccount, type CatalogModel, type ModelProvider, type ModelSelection, type SecretSlot,
 } from '../../src/shared/model-settings.ts';
+import type { ProbeMode } from '../shared/models.ts';
+
+type LlmRole = (typeof LLM_ROLES)[number];
 import {
   MODELS_POLL_MS, providerProbeVersion, useModelProviders, useProviderProbe,
   type ModelCatalogEntry, type ModelChange, type ModelProviderState,
@@ -160,14 +163,20 @@ function Provider({ provider, catalog, saving, save }: {
   </>;
 }
 
+const ROLE_ABOUT: Partial<Record<LlmRole, string>> = {
+  digest: 'Session summaries, Session Maps & turn headers',
+  curate: 'Project boards, modules & reviews',
+};
+
 /** One role's model. Expands in place to pick a model and includes a direct live Test button for the assigned model. */
-function ModelPicker({ hostId, label, hint, value, sources, probeVersion, canTest, saving, save }: {
+function ModelPicker({ hostId, label, hint, value, sources, probeVersion, probeMode, canTest, saving, save }: {
   hostId?: string;
   label: string;
   hint: string;
   value: ModelSelection;
   sources: Source[];
   probeVersion: string;
+  probeMode?: ProbeMode;
   canTest: boolean;
   saving: boolean;
   save(selection: ModelSelection): Promise<boolean>;
@@ -176,7 +185,7 @@ function ModelPicker({ hostId, label, hint, value, sources, probeVersion, canTes
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
-  const probeState = useProviderProbe(hostId, value.provider, probeVersion, value.model);
+  const probeState = useProviderProbe(hostId, value.provider, probeVersion, value.model, probeMode);
   const feedback = probeStatus(probeState);
   const current = sources.find(source => source.provider === value.provider)?.catalog.models.find(model => sameSelectionModel(value.provider, model.id, value.model));
   const search = query.trim().toLowerCase();
@@ -315,12 +324,13 @@ export function ModelSettings({ wide, hostId }: { wide: boolean; hostId?: string
             : catalog.isPending ? 'Loading models…' : loaded.length === 0 ? 'No provider is on yet.'
             : `Loaded ${localTime(loaded.map(item => item.at).sort().at(-1)!)} from ${loaded.length} ${loaded.length === 1 ? 'provider' : 'providers'}.`}
           onPress={reloadCatalog} />
-        {state.roles.map(row => {
+        {state.roles.filter(row => row.role !== 'restage').map(row => {
           const provider = state.providers.find(item => item.provider === row.provider);
           const problem = !provider?.enabled ? `${PROVIDERS[row.provider].name} is off.` : !provider.ready ? provider.missing : undefined;
+          const usage = `${row.calls} calls in 7 days · ${row.failures} failed`;
           return <ModelPicker key={row.role} hostId={hostId} label={row.label} value={{ provider: row.provider, model: row.model }}
             sources={roleSources} probeVersion={provider ? providerProbeVersion(provider) : ''} canTest={Boolean(provider?.enabled && provider.ready)} saving={saving}
-            hint={[problem, `${row.calls} calls in 7 days · ${row.failures} failed`].filter(Boolean).join(' ')}
+            hint={[problem, ROLE_ABOUT[row.role], usage].filter(Boolean).join(' · ')}
             save={({ provider: next, model }) => save({ kind: 'model', role: row.role, provider: next, model })} />;
         })}
         <ModelPicker
@@ -329,6 +339,7 @@ export function ModelSettings({ wide, hostId }: { wide: boolean; hostId?: string
           value={{ provider: 'paseo', model: formatPaseoModel(state.steward.provider, state.steward.model) }}
           sources={stewardSources}
           probeVersion={paseoProvider ? providerProbeVersion(paseoProvider) : ''}
+          probeMode="steward"
           canTest={Boolean(paseoProvider?.ready)}
           saving={saving}
           hint="Used for Ask Steward conversations. Runs on any ready provider configured in Paseo."

@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
 import type { PaseoAgentCreateOptions, PaseoClient } from '@getpaseo/client';
 import type { AgentToolContext, PluginSessionOpenRequest } from '@getpaseo/plugin/server';
-import { analysisAgents } from '../server/analysis-agent.ts';
+import { analysisAgents, extractStructuredOutput } from '../server/analysis-agent.ts';
 import { isAnalysisWorker } from '../../src/shared/model-settings.ts';
 
 const dirs: string[] = [];
@@ -48,10 +48,78 @@ test('a dedicated worker receives its own schema and is archived after submissio
   expect(await f.worker.run(call)).toMatchObject({ ok: true, structured: { text: 'validated' }, usage: { input_tokens: 12 }, costUsd: null });
   expect(f.archive).toHaveBeenCalledOnce();
 });
-test('a completed turn without a structured submission fails closed', async () => {
+test('a completed turn without a structured submission fails closed after one nudge', async () => {
   const f = fixture(false);
-  expect(await f.worker.run(call)).toMatchObject({ ok: false, kind: 'bad_output' });
+  expect(await f.worker.run(call)).toMatchObject({ ok: false, kind: 'bad_output', message: 'Worker ended without submitting its analysis.' });
   expect(f.archive).toHaveBeenCalledOnce();
+});
+
+test('accepts schema-validated JSON in lastMessage or succeeds after a single submit_analysis nudge', async () => {
+  const validator = z.strictObject({ text: z.string() });
+  expect(extractStructuredOutput('{"text":"bare"}', validator)).toEqual({ ok: true, value: { text: 'bare' } });
+  expect(extractStructuredOutput('Here is the result:\n```json\n{"text":"fenced"}\n```', validator))
+    .toEqual({ ok: true, value: { text: 'fenced' } });
+  expect(extractStructuredOutput('{"text":123}', validator)).toEqual({ ok: false });
+  expect(extractStructuredOutput('plain prose without json', validator)).toEqual({ ok: false });
+
+  // 1. Model answers with schema-valid JSON directly in lastMessage (no second submit_analysis tool call).
+  const root1 = makeRoot();
+  const archive1 = vi.fn(async () => ({}));
+  const run1 = vi.fn(async () => ({ status: 'idle', lastMessage: '```json\n{"text":"from-prose"}\n```', final: { lastUsage: { inputTokens: 9 } } }));
+  const client1 = {
+    connect: async () => {},
+    agents: {
+      create: vi.fn(async (options: PaseoAgentCreateOptions) => {
+        const opened = worker1.open({
+          agentId: options.agentId!, background: options.background, provider: 'claude', purpose: 'interactive',
+          labels: options.labels, cwd: options.cwd, env: {}, tools: [],
+        } as unknown as PluginSessionOpenRequest)!;
+        expect(opened.appendSystemPrompt?.join('\n')).toContain('mcp__paseo__submit_analysis');
+        return { archive: archive1, run: run1 };
+      }),
+      ref: () => ({ archive: archive1 }),
+    },
+  } as unknown as PaseoClient;
+  const worker1 = analysisAgents(client1, root1);
+  expect(await worker1.run(call)).toMatchObject({ ok: true, structured: { text: 'from-prose' } });
+  expect(run1).toHaveBeenCalledTimes(1);
+  expect(archive1).toHaveBeenCalledOnce();
+
+  // 2. Model answers in plain text on turn 1, then calls submit_analysis when nudged once.
+  const root2 = makeRoot();
+  const archive2 = vi.fn(async () => ({}));
+  const prompts: string[] = [];
+  const client2 = {
+    connect: async () => {},
+    agents: {
+      create: vi.fn(async (options: PaseoAgentCreateOptions) => {
+        const opened = worker2.open({
+          agentId: options.agentId!, background: options.background, provider: 'codex', purpose: 'interactive',
+          labels: options.labels, cwd: options.cwd, env: {}, tools: [],
+        } as unknown as PluginSessionOpenRequest)!;
+        expect(opened.appendSystemPrompt?.join('\n')).toContain('submit_analysis');
+        const submitTool = opened.tools[0]!;
+        const ctx = { agent: { id: options.agentId! } } as AgentToolContext;
+        return {
+          archive: archive2,
+          run: vi.fn(async (prompt: string) => {
+            prompts.push(prompt);
+            if (prompts.length === 1) {
+              return { status: 'idle', lastMessage: 'The answer is ok', final: {} };
+            }
+            await submitTool.execute({ text: 'after-nudge' }, ctx);
+            return { status: 'idle', lastMessage: 'submitted', final: {} };
+          }),
+        };
+      }),
+      ref: () => ({ archive: archive2 }),
+    },
+  } as unknown as PaseoClient;
+  const worker2 = analysisAgents(client2, root2);
+  expect(await worker2.run({ ...call, model: 'codex/gpt-6.2-sol' })).toMatchObject({ ok: true, structured: { text: 'after-nudge' } });
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toContain('Call submit_analysis now');
+  expect(archive2).toHaveBeenCalledOnce();
 });
 test('tool-only calls without outputSchema do not require submit_analysis and accept canonical symlinked cwd', async () => {
   const base = makeRoot();

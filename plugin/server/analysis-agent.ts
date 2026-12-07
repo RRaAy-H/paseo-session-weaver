@@ -12,6 +12,37 @@ import { ANALYSIS_ROLE_LABEL, formatPaseoModel, parsePaseoModel } from '../../sr
 
 type Job = { call: LlmCall; provider: string; workspaceId: string | null; submitted: boolean; value?: unknown };
 const submit = 'submit_analysis';
+const MIN_NUDGE_REMAINING_MS = 500;
+
+/** Extracts and schema-validates a JSON value from prose or fenced ```json blocks when a worker skips `submit_analysis`. */
+export function extractStructuredOutput(
+  text: string | null | undefined,
+  validator: z.ZodType,
+): { ok: true; value: unknown } | { ok: false } {
+  const trimmed = (text ?? '').trim();
+  if (!trimmed) return { ok: false };
+  const candidates: string[] = [trimmed];
+  for (const match of trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    const inner = match[1]?.trim();
+    if (inner) candidates.push(inner);
+  }
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+  const seen = new Set<string>();
+  for (const raw of candidates) {
+    if (seen.has(raw)) continue;
+    seen.add(raw);
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      const checked = validator.safeParse(parsed);
+      if (checked.success) return { ok: true, value: checked.data };
+    } catch { /* try next candidate */ }
+  }
+  return { ok: false };
+}
 function canonicalDir(dir: string): string {
   try { return realpathSync(dir); }
   catch { return resolve(dir); }
@@ -198,7 +229,14 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
       }));
     }
     const env = request.provider === 'claude' ? { ...request.env, ENABLE_TOOL_SEARCH: 'false' } : request.env;
-    return { ...request, tools, env };
+    const submitTool = request.provider === 'claude' ? 'mcp__paseo__' + submit : submit;
+    const appendSystemPrompt = expectsStructured
+      ? [
+          ...(request.appendSystemPrompt ?? []),
+          `When finished, call ${submitTool} with the JSON result matching its schema, then end your turn.`,
+        ]
+      : request.appendSystemPrompt;
+    return { ...request, ...(appendSystemPrompt ? { appendSystemPrompt } : {}), tools, env };
   }
   const run: LlmRunner = async call => {
     const started = Date.now();
@@ -206,6 +244,8 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
     const target = parsePaseoModel(call.model);
     const job: Job = { call, provider: target.provider, workspaceId: null, submitted: false };
     const expectsStructured = call.outputSchema !== undefined;
+    const outputValidator = expectsStructured ? z.fromJSONSchema(call.outputSchema!) : undefined;
+    const submitTool = target.provider === 'claude' ? 'mcp__paseo__' + submit : submit;
     const timeout = call.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS;
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeout)]);
     const toolNames = [...(call.tools ?? []).map(t => t.name), ...(expectsStructured ? [submit] : [])];
@@ -230,35 +270,63 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
       const allowedToolSet = new Set(toolNames);
       const maxPermissions = Math.max(10, (call.maxTurns + 2) * 4);
       let handledPermissions = 0;
-      let result = await handle.run(call.prompt, { timeoutMs: Math.max(1, timeout - (Date.now() - started)) });
-      while (result.status === 'permission' && handledPermissions < maxPermissions) {
-        const pending = result.final?.pendingPermissions ?? handle.pendingPermissions ?? [];
-        if (pending.length === 0 || signal.aborted) break;
-        for (const req of pending) {
-          handledPermissions += 1;
-          const allowed = isAllowedAnalysisTool(req, allowedToolSet);
-          const allowAction = req.actions?.find(a => a.behavior === 'allow')?.id;
-          const denyAction = req.actions?.find(a => a.behavior === 'deny')?.id;
-          await handle.respondToPermission({
-            requestId: req.id,
-            response: allowed
-              ? { behavior: 'allow', ...(allowAction ? { selectedActionId: allowAction } : {}) }
-              : {
-                  behavior: 'deny',
-                  ...(denyAction ? { selectedActionId: denyAction } : {}),
-                  message: 'Analysis workers may only call their attached analysis tools.',
-                },
-          });
+      const runTurn = async (prompt: string) => {
+        let turnResult = await handle.run(prompt, { timeoutMs: Math.max(1, timeout - (Date.now() - started)) });
+        while (turnResult.status === 'permission' && handledPermissions < maxPermissions) {
+          const pending = turnResult.final?.pendingPermissions ?? handle.pendingPermissions ?? [];
+          if (pending.length === 0 || signal.aborted) break;
+          for (const req of pending) {
+            handledPermissions += 1;
+            const allowed = isAllowedAnalysisTool(req, allowedToolSet);
+            const allowAction = req.actions?.find(a => a.behavior === 'allow')?.id;
+            const denyAction = req.actions?.find(a => a.behavior === 'deny')?.id;
+            await handle.respondToPermission({
+              requestId: req.id,
+              response: allowed
+                ? { behavior: 'allow', ...(allowAction ? { selectedActionId: allowAction } : {}) }
+                : {
+                    behavior: 'deny',
+                    ...(denyAction ? { selectedActionId: denyAction } : {}),
+                    message: 'Analysis workers may only call their attached analysis tools.',
+                  },
+            });
+          }
+          const remaining = timeout - (Date.now() - started);
+          if (remaining <= 0 || signal.aborted) break;
+          turnResult = await handle.waitForFinish(Math.max(1, remaining));
         }
-        const remaining = timeout - (Date.now() - started);
-        if (remaining <= 0 || signal.aborted) break;
-        result = await handle.waitForFinish(Math.max(1, remaining));
-      }
-      const durationMs = Date.now() - started;
+        return turnResult;
+      };
+
+      let result = await runTurn(call.prompt);
       if (result.status !== 'idle') {
         const message = result.error || 'Paseo analysis ended with status ' + result.status;
-        return { ok: false, kind: failureKind(message), message, durationMs } as const;
+        return { ok: false, kind: failureKind(message), message, durationMs: Date.now() - started } as const;
       }
+
+      if (expectsStructured && !job.submitted && outputValidator) {
+        const prose = extractStructuredOutput(result.lastMessage, outputValidator);
+        if (prose.ok) {
+          job.value = prose.value;
+          job.submitted = true;
+        } else if (!signal.aborted && timeout - (Date.now() - started) > MIN_NUDGE_REMAINING_MS) {
+          // Give the worker one concise nudge when it answered in plain text instead of calling `submit_analysis`.
+          result = await runTurn(`Do not answer in plain text. Call ${submitTool} now with the finished JSON result matching its schema.`);
+          if (result.status !== 'idle') {
+            const message = result.error || 'Paseo analysis ended with status ' + result.status;
+            return { ok: false, kind: failureKind(message), message, durationMs: Date.now() - started } as const;
+          }
+          if (!job.submitted) {
+            const retryProse = extractStructuredOutput(result.lastMessage, outputValidator);
+            if (retryProse.ok) {
+              job.value = retryProse.value;
+              job.submitted = true;
+            }
+          }
+        }
+      }
+
+      const durationMs = Date.now() - started;
       if (expectsStructured && !job.submitted) return { ok: false, kind: 'bad_output', message: 'Worker ended without submitting its analysis.', durationMs } as const;
       const usage = result.final?.lastUsage;
       return { ok: true, text: result.lastMessage ?? '', structured: expectsStructured ? job.value : undefined, durationMs, costUsd: usage?.totalCostUsd ?? null,

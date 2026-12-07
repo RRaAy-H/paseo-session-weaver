@@ -389,3 +389,63 @@ test('registerModelHandlers isolates probes per (provider, model), normalizes le
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(callCheck({ provider: 'paseo', model: 'codex/gpt-5.4' })).toMatchObject({ status: 'ready' });
 });
+
+test('steward mode runs a tool-only probe without requiring submit_analysis and isolates its cache from analysis mode', async () => {
+  let behavior: 'reply-with-token' | 'skip-tool' | 'wrong-text' = 'reply-with-token';
+  const seenSchemas: Array<unknown> = [];
+  const paseoRunner = vi.fn<LlmRunner>(async (req) => {
+    seenSchemas.push(req.outputSchema);
+    if (req.outputSchema) {
+      // Simulate a model that refuses submit_analysis when outputSchema is requested.
+      return { ok: false, kind: 'bad_output', message: 'Worker ended without submitting its analysis.', durationMs: 1 };
+    }
+    const token = behavior === 'skip-tool' ? 'guessed-token' : (await req.tools![0]!.handler({})).text;
+    return {
+      ok: true,
+      text: behavior === 'wrong-text' ? 'Connected!' : `Verification token: ${token}`,
+      structured: undefined,
+      usage: { input_tokens: 1, output_tokens: 1, cache_read_tokens: 0 },
+      costUsd: null,
+      durationMs: 1,
+    };
+  });
+  const paseoMulti = [{ id: 'claude/claude-opus-5-5', label: 'Claude · Opus 5.5', group: 'Claude' }];
+  const center = await open({ claudeModels: async () => claude, paseoModels: async () => paseoMulti, paseoRunner });
+
+  const passed = await testProvider(center, 'paseo', 'claude/claude-opus-5-5', 'steward');
+  expect(passed).toEqual({ status: 'passed', message: 'Claude · Opus 5.5 connected, called its tool and replied cleanly.' });
+  expect(seenSchemas).toEqual([undefined]);
+
+  behavior = 'skip-tool';
+  expect(await testProvider(center, 'paseo', 'claude/claude-opus-5-5', 'steward')).toEqual({
+    status: 'failed',
+    message: 'Claude · Opus 5.5 replied without calling its tool.',
+  });
+
+  behavior = 'wrong-text';
+  expect(await testProvider(center, 'paseo', 'claude/claude-opus-5-5', 'steward')).toEqual({
+    status: 'failed',
+    message: 'Claude · Opus 5.5 called its tool but did not return the test token.',
+  });
+
+  // Same model tested via workerCheck in steward vs analysis mode keeps isolated statuses.
+  behavior = 'reply-with-token';
+  const handlers = new Map<string, (input: unknown) => unknown>();
+  const fakeServer: Pick<PluginServerContext, 'handle'> = {
+    handle(contract: { name: string }, handler: (input: unknown, context: never) => unknown) {
+      handlers.set(contract.name, (input) => handler(input, undefined as never));
+    },
+  };
+  registerModelHandlers(fakeServer, {
+    currentCenter: () => center,
+    isRemoteMode: () => false,
+    isStopped: () => false,
+  });
+  const callCheck = (input: unknown) => workerCheck.output.parse(handlers.get(workerCheck.name)!(workerCheck.input.parse(input)));
+  expect(callCheck({ provider: 'paseo', model: 'claude/claude-opus-5-5', mode: 'steward', start: true })).toMatchObject({ status: 'running' });
+  expect(callCheck({ provider: 'paseo', model: 'claude/claude-opus-5-5', mode: 'analysis', start: true })).toMatchObject({ status: 'running' });
+  await vi.waitFor(() => {
+    expect(callCheck({ provider: 'paseo', model: 'claude/claude-opus-5-5', mode: 'steward' })).toMatchObject({ status: 'passed' });
+    expect(callCheck({ provider: 'paseo', model: 'claude/claude-opus-5-5', mode: 'analysis' })).toMatchObject({ status: 'failed' });
+  });
+});
