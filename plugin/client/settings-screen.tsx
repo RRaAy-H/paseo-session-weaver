@@ -8,7 +8,9 @@ import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import manifest from '../paseo-plugin.json' with { type: 'json' };
 import pkg from '../package.json' with { type: 'json' };
 import overview from '../OVERVIEW.md';
+import overviewZh from '../OVERVIEW.zh-CN.md';
 import { baseAreas, baseMapQueue, boardOverview } from '../shared/base.ts';
+import { GITHUB_REPO_SLUG } from '../shared/changelog.ts';
 import { setupEntryState } from '../shared/onboarding.ts';
 import { catalogOverview, settings } from '../shared/settings.ts';
 import {
@@ -18,10 +20,10 @@ import {
 import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
 import { useCatalogDetails } from './catalog-details.ts';
 import { queryKeys, useCenterStatus, useModelProviders } from './center-state.ts';
-import { useGuideT, type CenterUiMode } from './guide.tsx';
+import { useGuideLocale, useGuideT, type CenterUiMode } from './guide.tsx';
 import { ModelSettings } from './models.tsx';
 import { SetupGate } from './onboarding.tsx';
-import { ReleaseNotes } from './release-notes.tsx';
+import { HelpSection, LATEST_RELEASE_DATE, ReleaseNotesSection, WhatsNewGate } from './release-notes.tsx';
 import {
   ClientConnectionSettings, DatabaseSettings, HostPairingSettings, HostSettings, StoragePreferences, SwitchToHostCard,
 } from './settings-controls.tsx';
@@ -29,7 +31,7 @@ import {
   SettingsAction, SettingsBadge, SettingsLook, SettingsRow, SettingsSection, settingsLook, useSettingsLook,
   type SettingsTone,
 } from './settings-look.tsx';
-import { BackHeader, CategoryList, CategoryTabs, Disclosure, useViewVersion } from './settings-shell.tsx';
+import { BackHeader, CategoryList, CategoryTabs, useViewVersion } from './settings-shell.tsx';
 import { useOnboarding, useSetupLauncher } from './setup-coordinator.ts';
 import { SourceSettings } from './source-settings.tsx';
 
@@ -40,16 +42,18 @@ const SETTINGS_SUMMARY_STALE_MS = 10_000;
 
 export { SETTINGS_CATEGORIES, resolveSettingsCategory, type SettingsCategory };
 
-// The gallery supplies media and resolves relative links. Inside settings, links need a full URL.
+// The gallery supplies media and resolves relative links. Inside settings, keep the brand heading
+// (`# Session Weaver`) just like Follow-up's Overview, stripping only the retired `# task-manager` slug.
 export function formatOverviewBody(raw: string): string {
   return raw
-    .replace(/^# .*\n/, '')
+    .replace(/^# task-manager\s*\n/i, '')
     .replace(/^!\[.*?\]\(.*?\)\s*$/gm, '')
     .replace('(README.md)', '(https://github.com/yiju-zhao/paseo-session-weaver/blob/main/plugin/README.md)')
     .trim();
 }
 
-const overviewBody = formatOverviewBody(overview);
+const overviewBodyEn = formatOverviewBody(overview);
+const overviewBodyZh = formatOverviewBody(overviewZh);
 
 export function deriveSettingsStatus(input: {
   center?: { running: boolean; reason: string; mode?: 'local' | 'remote'; remoteUrl?: string; remoteConnected?: boolean };
@@ -221,6 +225,7 @@ const SettingsFooter = memo(function SettingsFooter({
   embedded: boolean;
 }) {
   const { font } = useSettingsLook();
+  const locale = useGuideLocale();
   const { source, attached } = useCatalogDetails(embedded);
   const readCatalog = useRpc(catalogOverview);
   const catalog = useQuery({
@@ -230,8 +235,13 @@ const SettingsFooter = memo(function SettingsFooter({
     staleTime: Infinity,
     retry: false,
   });
-  const rows = [
-    ['Package version', pkg.version],
+  const isRegistryInstall = catalog.data === true;
+  const rows: ReadonlyArray<[string, string]> = [
+    ['Version', pkg.version],
+    ['Source', isRegistryInstall ? `plugins.paseo.sh/yiju-zhao/session-weaver · ${pkg.version}` : `Local installation · ${pkg.version}`],
+    ['License', 'MIT'],
+    ...(LATEST_RELEASE_DATE ? [['Updated', LATEST_RELEASE_DATE] as [string, string]] : []),
+    ['Repository', `github.com/${GITHUB_REPO_SLUG}`],
     ['Source revision', TASK_MANAGER_REVISION ?? 'Unavailable'],
     ['Manifest ID', manifest.id],
     ['Paseo requirement', manifest.requirements.paseo],
@@ -244,25 +254,26 @@ const SettingsFooter = memo(function SettingsFooter({
     </Text>
   );
   const showOverview = !embedded || catalog.isError || catalog.data === false;
+  const overviewMarkdown = locale.toLowerCase().startsWith('zh') ? overviewBodyZh : overviewBodyEn;
   return <>
-    {/* Host rows for Paseo's gallery Details card; each carries its own divider because the card adds none. */}
+    {/* Host rows for Paseo's gallery Details card; `useCatalogDetails` skips any label already rendered by Paseo. */}
     {embedded && Platform.OS === 'web' && (
       <View ref={source} style={{ display: 'none' }}>
         {rows.map(([label, text]) => (
-          <View key={label} style={{ borderTopWidth: 1, borderTopColor: colors.border }}>
+          <View key={label} accessibilityLabel={label} style={{ borderTopWidth: 1, borderTopColor: colors.border }}>
             <HostRow label={label}>{value(text)}</HostRow>
           </View>
         ))}
       </View>
     )}
     {(showOverview || !attached) && (
-      <View style={{ gap: 16 }}>
+      <View style={{ width: '100%', maxWidth: '100%', gap: 18 }}>
         {showOverview && (
-          <Disclosure id="general.overview" title="Overview & Reference" summary="Documentation & data access" defaultOpen={false}>
+          <SettingsSection title="Overview">
             <View style={{ padding: 16 }}>
-              <Markdown>{overviewBody}</Markdown>
+              <Markdown>{overviewMarkdown}</Markdown>
             </View>
-          </Disclosure>
+          </SettingsSection>
         )}
         {!attached && (
           <SettingsSection title="Details">
@@ -426,8 +437,8 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
       {actualMode === 'client' && viewMode === 'host' && (
         <SwitchToHostCard hostId={props.host.id} remoteUrl={remoteUrl} onSwitched={() => setSelectedMode(undefined)} />
       )}
-      <ReleaseNotes collapsible />
-      <SettingsFooter colors={colors} host={props.host} embedded={embedded} />
+      <ReleaseNotesSection />
+      <HelpSection mode={actualMode} revision={TASK_MANAGER_REVISION} />
     </>
   ) : category === 'sources' ? (
     isRemoteMode ? (
@@ -475,16 +486,26 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
     )
   );
 
-  const setupGate = (
-    <SetupGate
-      surface="settings"
-      hostId={props.host.id}
-      colors={colors}
-      compact={compact}
-      autoOpen={false}
-      openSettings={navigateCategory}
-      openHome={props.openHome}
-    />
+  const footer = <SettingsFooter colors={colors} host={props.host} embedded={embedded} />;
+
+  const gates = (
+    <>
+      <SetupGate
+        surface="settings"
+        hostId={props.host.id}
+        colors={colors}
+        compact={compact}
+        autoOpen={false}
+        openSettings={navigateCategory}
+        openHome={props.openHome}
+      />
+      <WhatsNewGate
+        surface="settings"
+        hostId={props.host.id}
+        colors={colors}
+        compact={compact}
+      />
+    </>
   );
 
   // Under Paseo's native plugin settings tabs: clean single column lined up directly under the host's tab bar.
@@ -497,8 +518,9 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
           </View>
         )}
         {categoryBody}
+        {footer}
       </View>
-      {setupGate}
+      {gates}
     </SettingsLook.Provider>;
   }
 
@@ -509,15 +531,20 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
         <BackHeader title={categoryTitle(category)} onBack={() => setDrilled(false)} colors={colors} />
         {!!leadLine && <Text style={{ ...look.font(-1), color: colors.foregroundMuted, paddingHorizontal: 4 }}>{leadLine}</Text>}
         {categoryBody}
+        {footer}
       </>
     ) : (
-      <CategoryList summaries={summaries} onOpen={id => { writeCategory(id); setDrilled(true); }} />
+      <>
+        <CategoryList summaries={summaries} onOpen={id => { writeCategory(id); setDrilled(true); }} />
+        {footer}
+      </>
     )
   ) : (
     <>
       <CategoryTabs value={category} onChange={id => writeCategory(id)} alerts={derived.categoryAlerts} />
       {!!leadLine && <Text style={{ ...look.font(-1), color: colors.foregroundMuted, paddingHorizontal: 4, marginTop: -6 }}>{leadLine}</Text>}
       {categoryBody}
+      {footer}
     </>
   );
 
@@ -526,7 +553,7 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
       <View style={{ alignSelf: 'stretch', backgroundColor: colors.surface0, paddingVertical: 14, gap: 18, minWidth: 0 }}>
         {fallbackBody}
       </View>
-      {setupGate}
+      {gates}
     </SettingsLook.Provider>;
   }
 
@@ -546,6 +573,6 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
     >
       {fallbackBody}
     </ScrollView>
-    {setupGate}
+    {gates}
   </SettingsLook.Provider>;
 }

@@ -144,11 +144,20 @@ describe('Paseo registry release policy and packaging guardrails', () => {
     }
     expect(overview).not.toMatch(/<(?:div|span|button|input|section|header|footer|ul|li|p|a)[\s>]/);
 
-    // PR #4324 disclosure guardrail: System bullet must mention pushing local sessions in Remote Center mode.
-    const enSystemBullet = overview.split('\n').find((line) => line.startsWith('- **System**')) ?? '';
-    expect(enSystemBullet).toMatch(/push.*local sessions/i);
-    const zhSystemBullet = overviewZh.split('\n').find((line) => line.startsWith('- **System**')) ?? '';
-    expect(zhSystemBullet).toContain('自动推送本机会话');
+    // PR #4324 disclosure guardrail: Remote center / System bullet must mention pushing local sessions in Client Mode.
+    const enRemoteBullet = overview.split('\n').find((line) => line.startsWith('- ') && line.includes('Remote center')) ?? '';
+    expect(enRemoteBullet).toMatch(/push.*local sessions/i);
+    const zhRemoteBullet = overviewZh.split('\n').find((line) => line.startsWith('- ') && line.includes('Remote center')) ?? '';
+    expect(zhRemoteBullet).toContain('自动推送本机会话');
+
+    // Data-access doc linked from both overviews must exist and disclose every Steward provider branch.
+    expect(overview).toContain('docs/data-access.md');
+    expect(overviewZh).toContain('docs/data-access.md');
+    expect(existsSync(resolve(REPO_ROOT, 'docs/data-access.md'))).toBe(true);
+    const dataAccessDoc = readRepoFile('docs/data-access.md');
+    for (const provider of configuredProviders) {
+      expect(dataAccessDoc, `docs/data-access.md must disclose Steward provider '${provider}'`).toMatch(new RegExp(`\\b${provider}\\b`, 'i'));
+    }
 
     for (const phrase of [
       '# Session Weaver', 'Session Map', 'Weekly Review', 'Ask Steward', 'Remote center',

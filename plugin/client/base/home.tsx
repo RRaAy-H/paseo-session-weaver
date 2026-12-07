@@ -13,6 +13,7 @@ import { SESSION_WEAVER_ICON, SESSION_WEAVER_MARK_URI } from '../brand.ts';
 import { useCenterStatus } from '../center-state.ts';
 import { HomeEmptyPrompt, HomeQuickGuide, shouldShowSidebarRow, useGuideT } from '../guide.tsx';
 import { FinishSetupLine, SetupGate, SetupOffer } from '../onboarding.tsx';
+import { WhatsNewGate } from '../release-notes.tsx';
 import { setupCoordinator, useOnboarding, useSetupLauncher } from '../setup-coordinator.ts';
 import { useOpenSteward } from '../steward.tsx';
 
@@ -722,6 +723,12 @@ export function Home({ params }: { params?: Record<string, string> } = {}): Reac
       autoOpen
       openSettings={(cat) => openSettings(cat ? categoryScreenId(cat) : 'collection')}
       openHome={() => openScreen({ screenId: SCREENS.home })}
+    />
+    <WhatsNewGate
+      surface="home"
+      hostId={host.id}
+      colors={colors}
+      compact={layout.compact}
     />
   </Screen>;
 }

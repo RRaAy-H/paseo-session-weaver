@@ -357,6 +357,14 @@ export const guideMessages = defineTranslations({
 
 export type GuideKey = keyof typeof ZH_MESSAGES;
 
+export function useGuideLocale(): string {
+  try {
+    return useTranslation(guideMessages).locale || 'en';
+  } catch {
+    return 'en';
+  }
+}
+
 export function useGuideT() {
   try {
     return useTranslation(guideMessages).t;

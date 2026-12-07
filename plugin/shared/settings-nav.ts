@@ -14,7 +14,7 @@ export const SETTINGS_CATEGORIES = [
     screenId: PRIMARY_SETTINGS_SCREEN,
     title: 'General',
     icon: 'Settings2',
-    blurb: 'Setup guide, mode, version & updates',
+    blurb: 'Setup guide, mode, release notes & help',
   },
   {
     id: 'sources',
@@ -121,6 +121,8 @@ export const deviceStorage: KeyValue = {
 };
 
 export const CATEGORY_KEY = 'session-weaver.settings.category';
+export const WHATS_NEW_ENABLED_KEY = 'session-weaver.whats-new.enabled';
+export const WHATS_NEW_SEEN_KEY = 'session-weaver.whats-new.seen';
 export const collapseKey = (id: string): string => `session-weaver.settings.fold.${id}`;
 
 export function readCategory(store: KeyValue = deviceStorage): SettingsCategory {
@@ -141,3 +143,19 @@ export function readOpen(id: string, fallback: boolean, store: KeyValue = device
 
 export const writeOpen = (id: string, open: boolean, store: KeyValue = deviceStorage): void =>
   store.set(collapseKey(id), open ? '1' : '0');
+
+/** Defaults to enabled so stable updates announce their release notes once per device. */
+export function readWhatsNewEnabled(store: KeyValue = deviceStorage): boolean {
+  return store.get(WHATS_NEW_ENABLED_KEY) !== '0';
+}
+
+export const writeWhatsNewEnabled = (enabled: boolean, store: KeyValue = deviceStorage): void =>
+  store.set(WHATS_NEW_ENABLED_KEY, enabled ? '1' : '0');
+
+export function readWhatsNewSeen(store: KeyValue = deviceStorage): string | null {
+  const value = store.get(WHATS_NEW_SEEN_KEY);
+  return value && value.trim() ? value.trim() : null;
+}
+
+export const writeWhatsNewSeen = (version: string, store: KeyValue = deviceStorage): void =>
+  store.set(WHATS_NEW_SEEN_KEY, version);

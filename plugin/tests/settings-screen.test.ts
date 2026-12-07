@@ -4,6 +4,13 @@ import { join, resolve } from 'node:path';
 import { findSvgIconProblem } from '@getpaseo/plugin';
 import { describe, expect, it, vi } from 'vitest';
 
+import {
+  buildReportIssueUrl, inlineRuns, isPrerelease, latestReleaseIsoDate, parseChangelog, shouldShowWhatsNew,
+} from '../shared/changelog.ts';
+import {
+  readWhatsNewEnabled, readWhatsNewSeen, writeWhatsNewEnabled, writeWhatsNewSeen, type KeyValue,
+} from '../shared/settings-nav.ts';
+
 vi.mock('react-native', () => ({
   ActivityIndicator: 'ActivityIndicator',
   Animated: { Value: vi.fn(), timing: vi.fn(() => ({ start: vi.fn(), stop: vi.fn() })), View: 'AnimatedView' },
@@ -21,6 +28,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('@getpaseo/plugin/client', () => ({
   defineTranslations: (def: unknown) => def,
+  openExternalUrl: vi.fn(() => Promise.resolve()),
   useHosts: vi.fn(() => []),
   usePaseo: vi.fn(),
   useRpc: vi.fn(),
@@ -36,7 +44,15 @@ vi.mock('@getpaseo/plugin/client/ui', () => ({
   SettingsRow: 'SettingsRow',
 }));
 vi.mock('../OVERVIEW.md', () => ({ default: '# task-manager\n\nBody text. See [setup guide](README.md).\n![old](assets/x.png)\n' }));
-vi.mock('../CHANGELOG.md', () => ({ default: '# Changelog\n' }));
+vi.mock('../OVERVIEW.zh-CN.md', () => ({ default: '# Session Weaver\n\n中文概览。\n' }));
+vi.mock('../CHANGELOG.md', () => ({
+  default: [
+    '**December 6, 2026 · v0.2.6 — Token Hardening**',
+    '',
+    '- **Hardened token reuse**: Rejects edited URLs.',
+    '',
+  ].join('\n'),
+}));
 vi.mock('../assets/icon-64.png', () => ({ default: 'data:image/png;base64,AA==' }));
 
 type SettingsCategory = 'general' | 'sources' | 'projects' | 'models' | 'system';
@@ -58,9 +74,14 @@ const settingsScreenPath = ['..', 'client', 'settings-screen.tsx'].join('/');
 const settingsScreensPath = ['..', 'client', 'settings-screens.ts'].join('/');
 const brandPath = ['..', 'client', 'brand.ts'].join('/');
 const releaseNotesPath = ['..', 'client', 'release-notes.tsx'].join('/');
+const catalogDetailsPath = ['..', 'client', 'catalog-details.ts'].join('/');
 const guidePath = ['..', 'client', 'guide.tsx'].join('/');
 const { SETTINGS_CATEGORIES, deriveSettingsStatus, formatOverviewBody, resolveSettingsCategory } =
   (await import(/* @vite-ignore */ settingsScreenPath)) as SettingsScreenExports;
+const { canonicalDetailKey, existingDetailKeys } = (await import(/* @vite-ignore */ catalogDetailsPath)) as {
+  canonicalDetailKey(label: string | null | undefined): string;
+  existingDetailKeys(card: { children?: ArrayLike<{ getAttribute?: (k: string) => string | null; textContent?: string | null; childNodes?: ArrayLike<{ nodeType?: number; textContent?: string | null }> }> }): Set<string>;
+};
 const { createSettings, hasNativeSettingsTabs, revealTab, tabSelector } = (await import(/* @vite-ignore */ settingsScreensPath)) as {
   hasNativeSettingsTabs(client: object): boolean;
   tabSelector(screenId: string): string;
@@ -184,6 +205,93 @@ describe('settings screen metadata, native tabs & helpers', () => {
     expect(formatted).not.toContain('# task-manager');
     expect(formatted).not.toContain('assets/foo.png');
     expect(formatted).toContain('https://github.com/yiju-zhao/paseo-session-weaver/blob/main/plugin/README.md');
+
+    const brandFormatted = formatOverviewBody('# Session Weaver\n\n**Every agent session, woven into projects.**\n');
+    expect(brandFormatted).toContain('# Session Weaver');
+  });
+
+  it('parses CHANGELOG.md entries, gates What’s new per device cleanly, and builds safe GitHub report URLs', () => {
+    const changelog = readPluginFile('CHANGELOG.md');
+    const entries = parseChangelog(changelog);
+    expect(entries.length).toBeGreaterThanOrEqual(7);
+    expect(entries[0]!.version).toBe('0.2.6');
+    expect(entries[0]!.isoDate).toBe('2026-12-06');
+    expect(entries[0]!.title).toContain('Remote Center');
+    expect(entries[0]!.items.length).toBeGreaterThan(0);
+    expect(latestReleaseIsoDate(entries)).toBe('2026-12-06');
+
+    const legacy = entries.find((e) => e.version === null);
+    expect(legacy?.isoDate).toBe('2026-11-26');
+    expect(legacy?.title).toBe('Settings and navigation');
+
+    expect(inlineRuns('**Bold lead**: use `sw-pair://` now')).toEqual([
+      { text: 'Bold lead', bold: true },
+      { text: ': use ' },
+      { text: 'sw-pair://', code: true },
+      { text: ' now' },
+    ]);
+
+    expect(isPrerelease('0.2.6')).toBe(false);
+    expect(isPrerelease('0.2.7-beta.1')).toBe(true);
+
+    // First install records silently without popping a modal.
+    expect(shouldShowWhatsNew({ installed: '0.2.6', lastSeen: null, enabled: true, onboarding: false, entries }))
+      .toEqual({ show: false, record: '0.2.6' });
+    // Onboarding active defers without recording.
+    expect(shouldShowWhatsNew({ installed: '0.2.6', lastSeen: '0.2.5', enabled: true, onboarding: true, entries }))
+      .toEqual({ show: false });
+    // Stable update with release notes opens once.
+    expect(shouldShowWhatsNew({ installed: '0.2.6', lastSeen: '0.2.5', enabled: true, onboarding: false, entries }))
+      .toEqual({ show: true });
+    // Already seen stays quiet.
+    expect(shouldShowWhatsNew({ installed: '0.2.6', lastSeen: '0.2.6', enabled: true, onboarding: false, entries }))
+      .toEqual({ show: false });
+    // Betas stay quiet and preserve lastSeen.
+    expect(shouldShowWhatsNew({ installed: '0.2.7-beta.1', lastSeen: '0.2.6', enabled: true, onboarding: false, entries }))
+      .toEqual({ show: false });
+    // Switch off suppresses and records so re-enabling won't replay old notes.
+    expect(shouldShowWhatsNew({ installed: '0.2.6', lastSeen: '0.2.5', enabled: false, onboarding: false, entries }))
+      .toEqual({ show: false, record: '0.2.6' });
+
+    const backing = new Map<string, string>();
+    const store: KeyValue = { get: (k) => backing.get(k) ?? null, set: (k, v) => { backing.set(k, v); } };
+    expect(readWhatsNewEnabled(store)).toBe(true);
+    writeWhatsNewEnabled(false, store);
+    expect(readWhatsNewEnabled(store)).toBe(false);
+    expect(readWhatsNewSeen(store)).toBeNull();
+    writeWhatsNewSeen('0.2.6', store);
+    expect(readWhatsNewSeen(store)).toBe('0.2.6');
+
+    const reportUrl = buildReportIssueUrl({ version: '0.2.6', revision: 'abc1234', mode: 'host' });
+    const parsedReportUrl = new URL(reportUrl);
+    expect(`${parsedReportUrl.origin}${parsedReportUrl.pathname}`).toBe('https://github.com/yiju-zhao/paseo-session-weaver/issues/new');
+    const reportBody = parsedReportUrl.searchParams.get('body') ?? '';
+    expect(reportBody).toContain('Session Weaver: v0.2.6');
+    expect(reportBody).toContain('Source revision: abc1234');
+    expect(reportBody).toContain('Operating mode: Host Mode');
+  });
+
+  it('deduplicates injected Details rows against Paseo host rows in both English and Chinese', () => {
+    expect(canonicalDetailKey('Version')).toBe('version');
+    expect(canonicalDetailKey('版本')).toBe('version');
+    expect(canonicalDetailKey('Repository')).toBe('repository');
+    expect(canonicalDetailKey('仓库')).toBe('repository');
+    expect(canonicalDetailKey('Updated')).toBe('updated');
+    expect(canonicalDetailKey('更新时间')).toBe('updated');
+
+    const registryCard = {
+      children: [
+        { childNodes: [{ nodeType: 3, textContent: 'Version' }, { nodeType: 3, textContent: '0.2.6' }] },
+        { childNodes: [{ nodeType: 3, textContent: '来源' }, { nodeType: 3, textContent: 'plugins.paseo.sh/...' }] },
+        { childNodes: [{ nodeType: 3, textContent: 'License' }, { nodeType: 3, textContent: 'MIT' }] },
+      ],
+    };
+    const keys = existingDetailKeys(registryCard);
+    expect(keys.has('version')).toBe(true);
+    expect(keys.has('source')).toBe(true);
+    expect(keys.has('license')).toBe(true);
+    expect(keys.has('source revision')).toBe(false);
+    expect(keys.has('connected host')).toBe(false);
   });
 
   it('derives live status pills and category alerts accurately from host, center, and map states', () => {
@@ -277,9 +385,31 @@ describe('Client React Native compatibility and Models UI contracts', () => {
       expect(content, `${file} contains private brand names`).not.toMatch(/\b(?:OneSent|OneHome)\b/);
     }
     const releaseNotesSource = readPluginFile('client/release-notes.tsx');
-    expect(releaseNotesSource).toContain('<ScrollView nestedScrollEnabled');
+    expect(releaseNotesSource).toContain('<ScrollView');
+    expect(releaseNotesSource).toContain('nestedScrollEnabled');
     expect(releaseNotesSource).not.toContain('Version & updates');
     expect(releaseNotesSource).not.toContain('Check for updates');
+    expect(releaseNotesSource).toContain("Show What's new after updates");
+    expect(releaseNotesSource).toContain('Opens once after an update that brings new release notes. Betas stay quiet.');
+    expect(releaseNotesSource).toContain('actionLabel="See all"');
+    expect(releaseNotesSource).toContain('title="Help"');
+    expect(releaseNotesSource).toContain('label="Report an issue"');
+    expect(releaseNotesSource).toContain('actionLabel="Report"');
+    expect(releaseNotesSource).not.toContain('An agent writes it up');
+
+    // SettingsFooter must render below EVERY settings tab (never gated inside `category === 'general'`),
+    // and Overview must render open rather than hidden behind a collapsed Disclosure.
+    const settingsScreenSource = readPluginFile('client/settings-screen.tsx');
+    const generalBranch = settingsScreenSource.slice(
+      settingsScreenSource.indexOf("category === 'general'"),
+      settingsScreenSource.indexOf(": category === 'sources'"),
+    );
+    expect(generalBranch).not.toContain('<SettingsFooter');
+    expect(generalBranch).toContain('<ReleaseNotesSection');
+    expect(generalBranch).toContain('<HelpSection');
+    expect(settingsScreenSource).toContain('<SettingsSection title="Overview">');
+    expect(settingsScreenSource).toContain('const footer = <SettingsFooter');
+    expect(settingsScreenSource).toContain('{footer}');
   });
 
   it('keeps Models UI provider chevrons clickable inside Pressable, tests on selected models only, and allows manual custom model IDs when /models fails', () => {
