@@ -490,6 +490,16 @@ export function mapQueue(db: DatabaseSync): { due: number; stopped: number; unma
   return { due: Number(row.due), stopped: Number(row.stopped), unmapped: Number(unmapped) };
 }
 
+export type MapQueueHostProgress = {
+  host: string;
+  mapped: number;
+  due: number;
+  stopped: number;
+  unmapped: number;
+  total: number;
+  last_mapped_at: string | null;
+};
+
 export type MapQueueProgress = {
   due: number;
   due_live: number;
@@ -499,11 +509,15 @@ export type MapQueueProgress = {
   mapped: number;
   total: number;
   last_mapped_at: string | null;
+  by_host: MapQueueHostProgress[];
 };
 
+const HOST_KEY_EXPR = "coalesce(nullif(trim(s.machine), ''), 'unknown')";
+
 /**
- * Detailed snapshot of Session Map coverage and queue split (live updates vs historical backfill).
- * `mapped + due + unmapped` equals `total`.
+ * Detailed snapshot of Session Map coverage and queue split (live updates vs historical backfill),
+ * both globally and broken down per device (`sessions.machine`, plus any registered `ingest_sources` hosts).
+ * `mapped + due + unmapped` equals `total` both globally and per host.
  */
 export function mapQueueProgress(db: DatabaseSync): MapQueueProgress {
   const row = db
@@ -519,6 +533,76 @@ export function mapQueueProgress(db: DatabaseSync): MapQueueProgress {
     )
     .get(MAP_MAX_FAILURES)!;
   const { unmapped } = db.prepare(`SELECT count(*) AS unmapped FROM sessions s WHERE ${UNMAPPED}`).get()!;
+
+  const hostBuckets = new Map<string, MapQueueHostProgress>();
+  const ensureHost = (host: string): MapQueueHostProgress => {
+    let bucket = hostBuckets.get(host);
+    if (!bucket) {
+      bucket = { host, mapped: 0, due: 0, stopped: 0, unmapped: 0, total: 0, last_mapped_at: null };
+      hostBuckets.set(host, bucket);
+    }
+    return bucket;
+  };
+
+  const mappedRows = db
+    .prepare(
+      `SELECT
+         ${HOST_KEY_EXPR} AS host,
+         coalesce(sum(m.due_since IS NULL), 0) AS mapped,
+         coalesce(sum(m.due_since IS NOT NULL), 0) AS due,
+         coalesce(sum(m.due_since IS NOT NULL AND m.failures >= ?1), 0) AS stopped,
+         max(CASE WHEN m.due_since IS NULL AND m.header IS NOT NULL THEN m.updated_at END) AS last_mapped_at
+       FROM session_maps m
+       LEFT JOIN sessions s ON s.key = m.session_key
+       GROUP BY ${HOST_KEY_EXPR}`,
+    )
+    .all(MAP_MAX_FAILURES) as Array<{
+      host: string;
+      mapped: number;
+      due: number;
+      stopped: number;
+      last_mapped_at: string | null;
+    }>;
+  for (const item of mappedRows) {
+    const bucket = ensureHost(String(item.host));
+    bucket.mapped = Number(item.mapped);
+    bucket.due = Number(item.due);
+    bucket.stopped = Number(item.stopped);
+    bucket.last_mapped_at = item.last_mapped_at === null ? null : String(item.last_mapped_at);
+  }
+
+  const unmappedRows = db
+    .prepare(
+      `SELECT ${HOST_KEY_EXPR} AS host, count(*) AS unmapped
+       FROM sessions s
+       WHERE ${UNMAPPED}
+       GROUP BY ${HOST_KEY_EXPR}`,
+    )
+    .all() as Array<{ host: string; unmapped: number }>;
+  for (const item of unmappedRows) {
+    const bucket = ensureHost(String(item.host));
+    bucket.unmapped = Number(item.unmapped);
+  }
+
+  // Also include known connected/registered ingest hosts even before they push their first turn-bearing session.
+  const sourceRows = db
+    .prepare("SELECT DISTINCT trim(machine) AS host FROM ingest_sources WHERE trim(coalesce(machine, '')) <> ''")
+    .all() as Array<{ host: string }>;
+  for (const item of sourceRows) {
+    ensureHost(String(item.host));
+  }
+
+  const byHost: MapQueueHostProgress[] = [];
+  for (const bucket of hostBuckets.values()) {
+    bucket.total = bucket.mapped + bucket.due + bucket.unmapped;
+    byHost.push(bucket);
+  }
+  byHost.sort((a, b) => {
+    if ((a.total > 0) !== (b.total > 0)) return a.total > 0 ? -1 : 1;
+    if (b.total !== a.total) return b.total - a.total;
+    return a.host.localeCompare(b.host);
+  });
+
   const mapped = Number(row.mapped);
   const due = Number(row.due);
   const unmappedCount = Number(unmapped);
@@ -531,6 +615,7 @@ export function mapQueueProgress(db: DatabaseSync): MapQueueProgress {
     mapped,
     total: mapped + due + unmappedCount,
     last_mapped_at: row.last_mapped_at === null ? null : String(row.last_mapped_at),
+    by_host: byHost,
   };
 }
 

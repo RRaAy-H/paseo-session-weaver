@@ -436,10 +436,15 @@ describe('Client React Native compatibility and Models UI contracts', () => {
     expect(pickerSection).toContain('probeMode="steward"');
   });
 
-  it('summarizes context weaving & map queue states including Auto, On-demand, Paused, and Cooling down', async () => {
+  it('summarizes context weaving & map queue states including Auto, On-demand, Paused, Cooling down, and per-device progress', async () => {
     const baseSettingsPath = ['..', 'client', 'base', 'settings.tsx'].join('/');
-    const { formatPauseCause, summarizeMapQueue } = await import(/* @vite-ignore */ baseSettingsPath) as {
+    const { formatPauseCause, summarizeHostProgress, summarizeMapQueue } = await import(/* @vite-ignore */ baseSettingsPath) as {
       formatPauseCause(reason: string | null | undefined): string | null;
+      summarizeHostProgress(
+        row: { host: string; mapped: number; due: number; stopped: number; unmapped: number; total: number; lastMappedAt: string | null },
+        activeHost: string | null | undefined,
+        activeKind: 'map' | 'digest' | 'curate' | 'module' | 'turn_headers' | 'review' | 'restage' | null,
+      ): { host: string; color: string; percent: number | null; countsLabel: string; detail: string; tone: SettingsTone; isActive: boolean };
       summarizeMapQueue(counts: {
         due: number;
         stopped: number;
@@ -453,6 +458,7 @@ describe('Client React Native compatibility and Models UI contracts', () => {
           weavingMode?: 'auto' | 'on_demand' | 'paused';
           activeKind: 'map' | 'digest' | 'curate' | 'module' | 'turn_headers' | 'review' | 'restage' | null;
           activeLabel: string | null;
+          activeHost?: string | null;
           aheadReviews: number;
           aheadCurates: number;
           aheadRealtimeDigests: number;
@@ -462,6 +468,7 @@ describe('Client React Native compatibility and Models UI contracts', () => {
           pauseReason: string | null;
           lastError: string | null;
           lastMappedAt: string | null;
+          byHost?: Array<{ host: string; mapped: number; due: number; stopped: number; unmapped: number; total: number; lastMappedAt: string | null }>;
         };
       }, now?: Date): {
         badge: { label: string; tone: SettingsTone };
@@ -682,5 +689,47 @@ describe('Client React Native compatibility and Models UI contracts', () => {
     }, now);
     expect(remainingUnmapped.percent).toBe(99);
     expect(remainingUnmapped.statusLine).toBe('1 session has not been woven yet · Click Weave now below.');
+
+    // Multi-host active status line prefixes the device name, and per-device summaries reflect live/queued/stopped/0-session states.
+    const multiHostWeaving = summarizeMapQueue({
+      due: 4,
+      stopped: 1,
+      unmapped: 2,
+      progress: {
+        mapped: 40,
+        total: 46,
+        dueLive: 1,
+        dueBackfill: 3,
+        enabled: true,
+        weavingMode: 'auto',
+        activeKind: 'map',
+        activeLabel: 'Fix auth token',
+        activeHost: 'mbp',
+        aheadReviews: 0,
+        aheadCurates: 0,
+        aheadRealtimeDigests: 0,
+        aheadModules: 0,
+        aheadBackfillDigests: 0,
+        pausedUntil: null,
+        pauseReason: null,
+        lastError: null,
+        lastMappedAt: null,
+        byHost: [
+          { host: 'mac-mini', mapped: 30, due: 0, stopped: 0, unmapped: 0, total: 30, lastMappedAt: '2026-12-03T20:14:00Z' },
+          { host: 'mbp', mapped: 10, due: 4, stopped: 1, unmapped: 2, total: 16, lastMappedAt: null },
+          { host: 'gx10', mapped: 0, due: 0, stopped: 0, unmapped: 0, total: 0, lastMappedAt: null },
+        ],
+      },
+    }, now);
+    expect(multiHostWeaving.statusLine).toBe('Weaving session map (mbp · Fix auth token)…');
+
+    expect(summarizeHostProgress({ host: 'mac-mini', mapped: 30, due: 0, stopped: 0, unmapped: 0, total: 30, lastMappedAt: null }, 'mbp', 'map'))
+      .toMatchObject({ host: 'mac-mini', percent: 100, countsLabel: '30 / 30 · 100%', detail: 'All woven', tone: 'success', isActive: false });
+    expect(summarizeHostProgress({ host: 'mbp', mapped: 10, due: 4, stopped: 1, unmapped: 2, total: 16, lastMappedAt: null }, 'mbp', 'map'))
+      .toMatchObject({ host: 'mbp', percent: 62, countsLabel: '10 / 16 · 62%', detail: 'Weaving map now…', tone: 'accent', isActive: true });
+    expect(summarizeHostProgress({ host: 'mbp', mapped: 10, due: 4, stopped: 1, unmapped: 2, total: 16, lastMappedAt: null }, null, null))
+      .toMatchObject({ detail: '3 queued · 2 unmapped · 1 stopped', tone: 'warning', isActive: false });
+    expect(summarizeHostProgress({ host: 'gx10', mapped: 0, due: 0, stopped: 0, unmapped: 0, total: 0, lastMappedAt: null }, null, null))
+      .toMatchObject({ percent: null, countsLabel: '0 / 0', detail: 'Connected · no sessions with turns yet', tone: 'muted', isActive: false });
   });
 });

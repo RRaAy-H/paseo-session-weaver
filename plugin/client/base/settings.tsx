@@ -8,6 +8,7 @@ import { localTime } from '../../../src/shared/board-time.ts';
 import { baseAreas, baseAreasWrite, baseChanges, baseMapQueue, boardSessionMaps } from '../../shared/base.ts';
 import { queryKeys } from '../center-state.ts';
 import { SettingsAction, SettingsBadge, SettingsButton, SettingsField, SettingsRow, SettingsSection, SettingsSegments, type SettingsTone, useSettingsLook } from '../settings-look.tsx';
+import { hostColor } from './host-model.ts';
 
 // The base's part of the settings screen: Areas and Context Weaving & Session Maps controls.
 // Drawn in the settings screen's own look, beside its other sections.
@@ -68,8 +69,79 @@ export function AreaSettings({ hostId }: { hostId: string }): ReactElement {
 
 export type MapQueueData = Extract<RpcOutput<typeof baseMapQueue>, { value: unknown }>['value'];
 export type MapQueueProgressData = NonNullable<MapQueueData['progress']>;
+export type MapQueueHostProgressData = NonNullable<MapQueueProgressData['byHost']>[number];
 export type WeavingMode = 'auto' | 'on_demand' | 'paused';
 export type MapLanguage = 'auto' | 'zh' | 'en';
+
+export type HostProgressSummary = {
+  host: string;
+  color: string;
+  percent: number | null;
+  countsLabel: string;
+  detail: string;
+  tone: SettingsTone;
+  isActive: boolean;
+};
+
+/** Formats one device's Session Map weaving status for the per-device breakdown in Settings → Projects. */
+export function summarizeHostProgress(
+  row: MapQueueHostProgressData,
+  activeHost: string | null | undefined,
+  activeKind: MapQueueProgressData['activeKind'],
+): HostProgressSummary {
+  const percent = row.total > 0 ? Math.min(100, Math.floor((100 * row.mapped) / row.total)) : null;
+  const isActive = Boolean(activeKind && activeHost && activeHost === row.host);
+  const countsLabel = row.total > 0 ? `${row.mapped} / ${row.total} · ${percent}%` : '0 / 0';
+  const color = hostColor(row.host);
+
+  if (isActive) {
+    return {
+      host: row.host,
+      color,
+      percent,
+      countsLabel,
+      detail: activeKind === 'map' || activeKind === 'turn_headers' ? 'Weaving map now…' : 'Weaving context now…',
+      tone: 'accent',
+      isActive: true,
+    };
+  }
+  if (row.total === 0) {
+    return {
+      host: row.host,
+      color,
+      percent: null,
+      countsLabel,
+      detail: 'Connected · no sessions with turns yet',
+      tone: 'muted',
+      isActive: false,
+    };
+  }
+  const pending: string[] = [];
+  const activeQueued = Math.max(0, row.due - row.stopped);
+  if (activeQueued > 0) pending.push(`${activeQueued} queued`);
+  if (row.unmapped > 0) pending.push(`${row.unmapped} unmapped`);
+  if (row.stopped > 0) pending.push(`${row.stopped} stopped`);
+  if (pending.length === 0) {
+    return {
+      host: row.host,
+      color,
+      percent,
+      countsLabel,
+      detail: 'All woven',
+      tone: 'success',
+      isActive: false,
+    };
+  }
+  return {
+    host: row.host,
+    color,
+    percent,
+    countsLabel,
+    detail: pending.join(' · '),
+    tone: row.stopped > 0 ? 'warning' : 'muted',
+    isActive: false,
+  };
+}
 
 export type MapQueueSummary = {
   badge: { label: string; tone: SettingsTone };
@@ -206,12 +278,16 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
     };
   }
 
+  const activeTarget = p.activeHost && (p.byHost?.length ?? 0) > 1
+    ? [p.activeHost, p.activeLabel].filter(Boolean).join(' · ')
+    : p.activeLabel;
+
   if (p.activeKind === 'map' || p.activeKind === 'turn_headers') {
     return {
       badge: { label: percent !== null ? `Weaving map · ${percent}%` : 'Weaving map', tone: 'accent' },
       percent,
       countsLabel,
-      statusLine: p.activeLabel ? `Weaving session map (${p.activeLabel})…` : 'Weaving session map…',
+      statusLine: activeTarget ? `Weaving session map (${activeTarget})…` : 'Weaving session map…',
       statusTone: 'accent',
       weavingMode: mode,
       isCoolingDown: false,
@@ -225,8 +301,8 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
       badge: { label: percent !== null ? `Weaving context · ${percent}%` : 'Weaving context', tone: 'accent' },
       percent,
       countsLabel,
-      statusLine: p.activeLabel
-        ? `Weaving context & memory (${p.activeLabel}) · Open any chat’s Map to prioritize it.`
+      statusLine: activeTarget
+        ? `Weaving context & memory (${activeTarget}) · Open any chat’s Map to prioritize it.`
         : 'Weaving context & memory · Open any chat’s Map to prioritize it.',
       statusTone: 'accent',
       weavingMode: mode,
@@ -441,6 +517,16 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
   const activeLanguageMeta = MAP_LANGUAGE_OPTIONS.find(l => l.id === activeLanguage) ?? MAP_LANGUAGE_OPTIONS[0];
   const canWeaveNow = counts !== undefined && (counts.unmapped > 0 || (activeMode === 'on_demand' && counts.due > 0));
   const pendingWeaveCount = counts ? Math.max(1, counts.unmapped || counts.due) : 1;
+  const hostBreakdown = (counts?.progress?.byHost ?? []).map((row) =>
+    summarizeHostProgress(row, counts?.progress?.activeHost, counts?.progress?.activeKind ?? null),
+  );
+  const hostToneColor = (tone: SettingsTone) => ({
+    muted: colors.foregroundMuted,
+    accent: colors.accent,
+    success: colors.statusSuccess,
+    warning: colors.statusWarning,
+    danger: colors.statusDanger,
+  }[tone]);
 
   return <SettingsSection title="Context weaving & maps" trailing={trailing}>
     {queue.data && 'reason' in queue.data ? (
@@ -479,6 +565,56 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
         {(errorText || summary?.warning) && (
           <Text style={{ ...font(-1), color: colors.statusWarning }}>{errorText ?? summary?.warning}</Text>
         )}
+      </View>
+    )}
+
+    {hostBreakdown.length > 0 && (
+      <View style={{
+        paddingHorizontal: 16,
+        paddingVertical: compact ? 11 : 14,
+        borderBottomWidth: 1,
+        borderColor: colors.border,
+        gap: 10,
+      }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <Text style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted }}>By device</Text>
+          <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>
+            {plural(hostBreakdown.length, 'device', 'devices')}
+          </Text>
+        </View>
+        <View style={{ gap: 10 }}>
+          {hostBreakdown.map((item) => (
+            <View key={item.host} style={{ gap: 4, minWidth: 0 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
+                  <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: item.color, flexShrink: 0 }} />
+                  <Text numberOfLines={1} style={{ ...font(-1), fontWeight: '500', color: colors.foreground, flexShrink: 1 }}>
+                    {item.host}
+                  </Text>
+                </View>
+                <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'], flexShrink: 0 }}>
+                  {item.countsLabel}
+                </Text>
+              </View>
+              {item.percent !== null && (
+                <View
+                  accessibilityRole="progressbar"
+                  accessibilityLabel={`${item.host} session weaving progress`}
+                  accessibilityValue={{ min: 0, max: 100, now: item.percent }}
+                  style={{ width: '100%', height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: colors.surface2 }}
+                >
+                  <View style={{
+                    width: `${item.percent}%`,
+                    height: 4,
+                    borderRadius: 2,
+                    backgroundColor: item.percent === 100 ? colors.statusSuccess : item.tone === 'warning' ? colors.statusWarning : item.color,
+                  }} />
+                </View>
+              )}
+              <Text style={{ ...font(-2), color: hostToneColor(item.tone) }}>{item.detail}</Text>
+            </View>
+          ))}
+        </View>
       </View>
     )}
 

@@ -191,9 +191,13 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
     if (!options.schedulerActivity) return { due: queue.due, stopped: queue.stopped, unmapped: queue.unmapped };
     const activity = options.schedulerActivity();
     let activeLabel: string | null = null;
+    let activeHost: string | null = null;
     if (activity.activeSessionKey) {
-      const row = db.prepare('SELECT title FROM sessions WHERE key = ?').get(activity.activeSessionKey) as { title: string | null } | undefined;
+      const row = db.prepare('SELECT title, machine FROM sessions WHERE key = ?').get(activity.activeSessionKey) as
+        | { title: string | null; machine: string | null }
+        | undefined;
       activeLabel = row?.title?.trim() || null;
+      activeHost = row?.machine?.trim() || null;
     } else if (activity.activeProjectId) {
       const row = db.prepare('SELECT title FROM projects WHERE id = ?').get(activity.activeProjectId) as { title: string | null } | undefined;
       activeLabel = row?.title?.trim() || null;
@@ -212,6 +216,7 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
         mapLanguage: readMapLanguage(db),
         activeKind: activity.activeKind,
         activeLabel,
+        activeHost,
         aheadReviews: activity.aheadReviews,
         aheadCurates: activity.aheadCurates,
         aheadRealtimeDigests: activity.aheadRealtimeDigests,
@@ -221,6 +226,15 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
         pauseReason: activity.pauseReason,
         lastError: activity.lastError,
         lastMappedAt: queue.last_mapped_at,
+        byHost: queue.by_host.map((item) => ({
+          host: item.host,
+          mapped: item.mapped,
+          due: item.due,
+          stopped: item.stopped,
+          unmapped: item.unmapped,
+          total: item.total,
+          lastMappedAt: item.last_mapped_at,
+        })),
       },
     };
   }));

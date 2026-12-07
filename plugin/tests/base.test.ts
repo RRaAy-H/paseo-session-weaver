@@ -560,6 +560,7 @@ test('base.map-queue enriches coverage and live worker activity when schedulerAc
       mapLanguage: 'auto',
       activeKind: 'module',
       activeLabel: 'Importer',
+      activeHost: null,
       aheadReviews: 0,
       aheadCurates: 0,
       aheadRealtimeDigests: 0,
@@ -569,6 +570,10 @@ test('base.map-queue enriches coverage and live worker activity when schedulerAc
       pauseReason: null,
       lastError: null,
       lastMappedAt: center.now.toISOString(),
+      byHost: [
+        { host: 'unknown', mapped: 0, due: 1, stopped: 0, unmapped: 1, total: 2, lastMappedAt: null },
+        { host: 'gx10-090e', mapped: 1, due: 0, stopped: 0, unmapped: 0, total: 1, lastMappedAt: center.now.toISOString() },
+      ],
     },
   });
 });
@@ -694,4 +699,55 @@ test('base.operate wakes scheduler.requestProjectReview when an applied operatio
   const reverted = await call('operate', { op: 'revert_event', args: { event_id: merged.event_id } });
   expect(reverted).toMatchObject({ status: 'applied', project_review_queued: true });
   expect(requestProjectReview).toHaveBeenCalledTimes(2);
+});
+
+test('base.map-queue breaks Session Map progress down by device and includes activeHost plus connected 0-session hosts.', async () => {
+  const turn = center.db.prepare("INSERT INTO turns(session_key, n, first_key, last_key, tool_calls, tool_failures, has_user) VALUES (?, 1, 'msg:1', 'msg:1', 0, 0, 1)");
+  // Set machine on existing mapped session (`KEY`), add queued/unmapped sessions on a second device (`mbp`),
+  // and register a third connected Client Mode host (`gx10`) that has no turn-bearing sessions yet.
+  center.db.prepare('UPDATE sessions SET machine = ? WHERE key = ?').run('mac-mini', KEY);
+  center.db.prepare("INSERT INTO sessions(key, machine, title, lifecycle) VALUES ('codex:mbp-1', 'mbp', 'Client sync work', 'live')").run();
+  center.db.prepare("INSERT INTO sessions(key, machine, title, lifecycle) VALUES ('codex:mbp-2', 'mbp', 'Queued map', 'ended')").run();
+  turn.run('codex:mbp-1');
+  turn.run('codex:mbp-2');
+  center.db.prepare("INSERT INTO session_maps(session_key, due_since, backfill, failures, updated_at) VALUES ('codex:mbp-1', ?, 0, 0, ?)")
+    .run(center.now.toISOString(), center.now.toISOString());
+  center.db.prepare(
+    "INSERT OR REPLACE INTO ingest_sources(source_id, kind, machine, server_id, collector_version, collector_heartbeat) VALUES ('paseo:gx10', 'paseo', 'gx10', 'srv_gx10', '0.2.7', ?)",
+  ).run(center.now.toISOString());
+
+  const localHandle = vi.fn();
+  registerBase({ handle: localHandle }, {
+    center: async () => ({ db: center.db, feed, sources: { config, startedAt: center.now } }),
+    writer: async () => ({ db: center.db, deps, scheduler }),
+    schedulerActivity: () => ({
+      enabled: true,
+      weavingMode: 'auto',
+      activeKind: 'map',
+      activeSessionKey: 'codex:mbp-1',
+      activeProjectId: null,
+      aheadReviews: 0,
+      aheadCurates: 0,
+      aheadRealtimeDigests: 0,
+      aheadModules: 0,
+      aheadBackfillDigests: 0,
+      pausedUntil: null,
+      pauseReason: null,
+      lastError: null,
+    }),
+    now: () => center.now,
+    whenReady: () => () => {},
+  });
+
+  const [contract, invoke] = localHandle.mock.calls.find(([rpc]) => rpc.name === 'base.map-queue')!;
+  const res = contract.output.parse(await invoke(contract.input.parse({})));
+  expect(res.value.progress?.activeHost).toBe('mbp');
+  expect(res.value.progress?.activeLabel).toBe('Client sync work');
+  expect(res.value.progress?.total).toBe(3);
+  expect(res.value.progress?.mapped).toBe(1);
+  expect(res.value.progress?.byHost).toEqual(expect.arrayContaining([
+    expect.objectContaining({ host: 'mbp', mapped: 0, due: 1, stopped: 0, unmapped: 1, total: 2 }),
+    expect.objectContaining({ host: 'mac-mini', mapped: 1, due: 0, stopped: 0, unmapped: 0, total: 1 }),
+    expect.objectContaining({ host: 'gx10', mapped: 0, due: 0, stopped: 0, unmapped: 0, total: 0 }),
+  ]));
 });
