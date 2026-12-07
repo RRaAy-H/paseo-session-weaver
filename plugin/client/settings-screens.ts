@@ -26,16 +26,73 @@ export type SettingsScreenComponent = ComponentType<PluginSurfaceProps & {
   embedded?: boolean;
 }>;
 
-type TabNode = { scrollIntoView?: (options: { block: string; inline: string }) => void };
-type TabDoc = { querySelector(selector: string): TabNode | null };
+type Rect = { left: number; right: number; width: number };
+type ScrollContainer = {
+  scrollWidth: number;
+  clientWidth: number;
+  scrollLeft: number;
+  parentElement?: ScrollContainer | null;
+  getBoundingClientRect?: () => Rect;
+  scrollTo?: (options: { left: number; behavior?: string }) => void;
+};
+type TabNode = {
+  parentElement?: ScrollContainer | null;
+  getBoundingClientRect?: () => Rect;
+};
+type TabDoc = {
+  querySelector(selector: string): (TabNode & Partial<ScrollContainer>) | null;
+};
 
+export const tabStripSelector = '[data-testid="plugin-settings-tabs"]';
 export const tabSelector = (screenId: string): string =>
-  `[data-testid="plugin-settings-tabs"] [data-testid="plugin-settings-tab-${screenId}"]`;
+  `${tabStripSelector} [data-testid="plugin-settings-tab-${screenId}"]`;
 
+/**
+ * Reveals the selected tab strictly within Paseo's horizontal tab strip when (and only when) the strip itself
+ * overflows horizontally (e.g. narrow/mobile viewports). Avoids `Element.scrollIntoView`, which in Chromium can
+ * also horizontally scroll outer page / `overflow: hidden` containers when selecting the rightmost `System` tab.
+ */
 export function revealTab(doc: TabDoc | undefined, screenId: string): boolean {
   const node = doc?.querySelector(tabSelector(screenId));
-  if (typeof node?.scrollIntoView !== 'function') return false;
-  node.scrollIntoView({ block: 'nearest', inline: 'center' });
+  if (!node || typeof node.getBoundingClientRect !== 'function') return false;
+  const stripRoot = doc?.querySelector(tabStripSelector);
+
+  let strip: ScrollContainer | null = null;
+  let cursor: ScrollContainer | null | undefined = node.parentElement;
+  while (cursor) {
+    if (cursor.scrollWidth > cursor.clientWidth + 1 && typeof cursor.getBoundingClientRect === 'function') {
+      strip = cursor;
+      break;
+    }
+    if (cursor === stripRoot) break;
+    cursor = cursor.parentElement;
+  }
+  if (
+    !strip
+    && stripRoot
+    && typeof stripRoot.scrollWidth === 'number'
+    && typeof stripRoot.clientWidth === 'number'
+    && stripRoot.scrollWidth > stripRoot.clientWidth + 1
+    && typeof stripRoot.getBoundingClientRect === 'function'
+  ) {
+    strip = stripRoot as ScrollContainer;
+  }
+  if (!strip) return false;
+
+  const stripRect = strip.getBoundingClientRect!();
+  const tabRect = node.getBoundingClientRect();
+  if (tabRect.left >= stripRect.left && tabRect.right <= stripRect.right) return false;
+
+  const maxScroll = Math.max(0, strip.scrollWidth - strip.clientWidth);
+  const targetLeft = Math.min(
+    maxScroll,
+    Math.max(0, strip.scrollLeft + (tabRect.left - stripRect.left) - (stripRect.width - tabRect.width) / 2),
+  );
+  if (typeof strip.scrollTo === 'function') {
+    strip.scrollTo({ left: targetLeft, behavior: 'auto' });
+  } else {
+    strip.scrollLeft = targetLeft;
+  }
   return true;
 }
 

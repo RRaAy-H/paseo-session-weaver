@@ -1,7 +1,10 @@
 import type { PluginTheme } from '@getpaseo/plugin';
 import type { SettingsInputHandle } from '@getpaseo/plugin/client/ui';
 import { createContext, useContext, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
-import { Platform, Pressable, Switch, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, Switch, Text, TextInput, View, type TextStyle } from 'react-native';
+
+/** Lets unbroken paths/URLs/tokens wrap cleanly inside flex rows on web without widening the page. */
+const WEB_WRAP_TEXT = Platform.OS === 'web' ? ({ overflowWrap: 'anywhere' } as TextStyle) : undefined;
 
 export type { SettingsInputHandle };
 export type SettingsTone = 'muted' | 'accent' | 'success' | 'warning' | 'danger';
@@ -47,7 +50,7 @@ export function SettingsBadge({ label, tone = 'muted', dot = false }: { label: s
 
 export function SettingsSection({ title, description, trailing, children }: { title: string; description?: string; trailing?: ReactNode; children: ReactNode }) {
   const { colors, compact, font } = useSettingsLook();
-  return <View style={{ gap: 8, minWidth: 0 }}>
+  return <View style={{ width: '100%', maxWidth: '100%', gap: 8, minWidth: 0 }}>
     <View style={{ gap: 2, paddingHorizontal: compact ? 16 : 4 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
         <Text accessibilityRole="header" style={{ ...font(-1), fontWeight: '600', color: colors.foregroundMuted }}>{title}</Text>
@@ -69,9 +72,9 @@ export function SettingsRow({ label, hint, status, error, children }: Row) {
     borderBottomWidth: 1, borderColor: colors.border }}>
     <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: compact ? 140 : 220, minWidth: 0, gap: 2 }}>
       <Text style={{ ...font(), fontWeight: compact ? '400' : '500', color: colors.foreground }}>{label}</Text>
-      {!!hint && <Text style={{ ...font(-1), color: colors.foregroundMuted }}>{hint}</Text>}
-      {!!status?.text && <Text style={{ ...font(-1), color: toneColor(colors, status.tone) }}>{status.text}</Text>}
-      {!!error && <Text style={{ ...font(-1), color: colors.statusWarning }}>{error}</Text>}
+      {!!hint && <Text style={[{ ...font(-1), color: colors.foregroundMuted }, WEB_WRAP_TEXT]}>{hint}</Text>}
+      {!!status?.text && <Text style={[{ ...font(-1), color: toneColor(colors, status.tone) }, WEB_WRAP_TEXT]}>{status.text}</Text>}
+      {!!error && <Text style={[{ ...font(-1), color: colors.statusWarning }, WEB_WRAP_TEXT]}>{error}</Text>}
     </View>
     {children}
   </View>;
@@ -115,7 +118,7 @@ export function SettingsInput({ initialValue, onChangeText, disabled, secureText
   return <SettingsRow {...row}><TextInput ref={input} accessibilityLabel={row.label} value={text} editable={!disabled} secureTextEntry={secureTextEntry}
     autoCapitalize="none" autoCorrect={false} onChangeText={v => { setText(v); onChangeText(v); }}
     style={{ ...font(), borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0,
-      color: colors.foreground, minHeight: 32, minWidth: 100, maxWidth: '100%', paddingHorizontal: 8, flexGrow: 1 }} /></SettingsRow>;
+      color: colors.foreground, minHeight: 32, minWidth: 100, flexBasis: 160, maxWidth: '100%', paddingHorizontal: 8, flexGrow: 1, flexShrink: 1 }} /></SettingsRow>;
 }
 /** A text field with its own Save button, for a value that is saved on its own: a key, a token or an endpoint. */
 export function SettingsField({ label, hint, savedHint, saved, secret, placeholder, onSave, onRemove, saving }: Row & {

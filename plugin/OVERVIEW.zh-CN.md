@@ -13,7 +13,7 @@ Session Weaver 还会在每个工作区内提供 **Project Brief** 面板，展�
 
 需要 Paseo 0.17 及以上版本与 Node.js 26 及以上版本。全新安装后在 Home 会打开交互式 **Setup 配置向导**（之后随时可从 **Settings → General** 或命令面板「Session Weaver: Set up again」重新打开），**Settings** 分为五个原生标签页：
 
-- **General**：启动或继续交互式 **Setup 配置向导**，在 **Host Mode（本地主中心）** 与 **Client Mode（远程中心伴侣）** 之间切换，检查 GitHub 新版本并查看离线更新记录。
+- **General**：启动或继续交互式 **Setup 配置向导**，在 **Host Mode（本地主中心）** 与 **Client Mode（远程中心伴侣）** 之间切换，并查看离线更新记录。
 - **Sources**：选择要采集的本机或已配对 Paseo 主机，按需导入已关闭/已归档会话的历史对话，并查看实时同步状态、摘要覆盖率与手动同步操作。
 - **Projects**：控制 **Context weaving & maps** 编织模式（在 **Auto 自动**、**On-demand 按需** 与 **Paused 暂停** 间切换，在限流冷却时点击 **Resume now** 立即恢复，按需点击 **Weave now** 补齐剩余会话或 **Retry** 重试中止的 Map），并管理 Home 页筛选用的 **Areas**。
 - **Models**：启用分析 provider（**Paseo**——直接继承本机 Paseo 已就绪的 Claude、Codex、OpenCode、Antigravity 等模型、**Anthropic**、**OpenAI**、**Gemini**、**OpenRouter** 或任意 OpenAI 兼容的 **Custom endpoint**），加载可搜索模型列表，为各分析角色与 **Steward** 分别指定模型，并可直接对选定模型发起合成工具调用测试连通性。

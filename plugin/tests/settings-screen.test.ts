@@ -64,7 +64,7 @@ const { SETTINGS_CATEGORIES, deriveSettingsStatus, formatOverviewBody, resolveSe
 const { createSettings, hasNativeSettingsTabs, revealTab, tabSelector } = (await import(/* @vite-ignore */ settingsScreensPath)) as {
   hasNativeSettingsTabs(client: object): boolean;
   tabSelector(screenId: string): string;
-  revealTab(doc: { querySelector(q: string): { scrollIntoView?: (o: { block: string; inline: string }) => void } | null } | undefined, screenId: string): boolean;
+  revealTab(doc: { querySelector(q: string): unknown } | undefined, screenId: string): boolean;
   createSettings(
     client: { addSettingsScreen: (c: { id: string; title: string; icon: unknown; Component: unknown }) => () => void; openSettings: (id: string) => void; subscribe?: () => void; addSidebarView?: () => void },
     Screen: unknown,
@@ -131,11 +131,47 @@ describe('settings screen metadata, native tabs & helpers', () => {
     legacy.open('models');
     expect(legacyOpened).toEqual(['collection']);
 
-    const scrollIntoView = vi.fn();
     expect(tabSelector('models')).toBe('[data-testid="plugin-settings-tabs"] [data-testid="plugin-settings-tab-models"]');
-    expect(revealTab({ querySelector: () => ({ scrollIntoView }) }, 'models')).toBe(true);
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'center' });
     expect(revealTab(undefined, 'models')).toBe(false);
+
+    // Non-overflowing desktop tab strip (including rightmost `system` tab) must not scroll anything.
+    const desktopScrollTo = vi.fn();
+    const outerPageScrollTo = vi.fn();
+    const outerPage = {
+      scrollWidth: 900, clientWidth: 700, scrollLeft: 0, scrollTo: outerPageScrollTo,
+      getBoundingClientRect: () => ({ left: 0, right: 700, width: 700 }),
+    };
+    const desktopStrip = {
+      scrollWidth: 420, clientWidth: 420, scrollLeft: 0, parentElement: outerPage, scrollTo: desktopScrollTo,
+      getBoundingClientRect: () => ({ left: 0, right: 420, width: 420 }),
+    };
+    const desktopSystemTab = {
+      parentElement: desktopStrip,
+      getBoundingClientRect: () => ({ left: 340, right: 420, width: 80 }),
+    };
+    const desktopDoc = {
+      querySelector: (q: string) => (q === '[data-testid="plugin-settings-tabs"]' ? desktopStrip : q === tabSelector('system') ? desktopSystemTab : null),
+    };
+    expect(revealTab(desktopDoc, 'system')).toBe(false);
+    expect(desktopScrollTo).not.toHaveBeenCalled();
+    expect(outerPageScrollTo).not.toHaveBeenCalled();
+
+    // Overflowing narrow/mobile tab strip scrolls ONLY the tab strip container to reveal a clipped tab.
+    const mobileScrollTo = vi.fn();
+    const mobileStrip = {
+      scrollWidth: 500, clientWidth: 320, scrollLeft: 0, parentElement: outerPage, scrollTo: mobileScrollTo,
+      getBoundingClientRect: () => ({ left: 0, right: 320, width: 320 }),
+    };
+    const clippedSystemTab = {
+      parentElement: mobileStrip,
+      getBoundingClientRect: () => ({ left: 420, right: 500, width: 80 }),
+    };
+    const mobileDoc = {
+      querySelector: (q: string) => (q === '[data-testid="plugin-settings-tabs"]' ? mobileStrip : q === tabSelector('system') ? clippedSystemTab : null),
+    };
+    expect(revealTab(mobileDoc, 'system')).toBe(true);
+    expect(mobileScrollTo).toHaveBeenCalledWith({ left: 180, behavior: 'auto' });
+    expect(outerPageScrollTo).not.toHaveBeenCalled();
   });
 
   it('keeps brand icon, release notes scroll bounds, and overview markdown formatting intact', () => {
@@ -242,6 +278,8 @@ describe('Client React Native compatibility and Models UI contracts', () => {
     }
     const releaseNotesSource = readPluginFile('client/release-notes.tsx');
     expect(releaseNotesSource).toContain('<ScrollView nestedScrollEnabled');
+    expect(releaseNotesSource).not.toContain('Version & updates');
+    expect(releaseNotesSource).not.toContain('Check for updates');
   });
 
   it('keeps Models UI provider chevrons clickable inside Pressable, tests on selected models only, and allows manual custom model IDs when /models fails', () => {

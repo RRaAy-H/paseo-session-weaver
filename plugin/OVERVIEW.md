@@ -13,7 +13,7 @@ Session Weaver also adds a **Project Brief** panel inside each workspace showing
 
 Paseo 0.17 or later and Node.js 26 or later are required. Fresh installs open an interactive **Setup guide** on Home (re-runnable anytime from **Settings → General** or **Session Weaver: Set up again** in the Command Center), and **Settings** is organized into five native tabs:
 
-- **General** launches or resumes the interactive **Setup guide**, switches between **Host Mode** (local primary) and **Client Mode** (remote center companion), checks GitHub for newer public releases, and shows offline release notes.
+- **General** launches or resumes the interactive **Setup guide**, switches between **Host Mode** (local primary) and **Client Mode** (remote center companion), and shows offline release notes.
 - **Sources** selects which local or paired Paseo hosts to collect, optionally imports past closed and archived session history, and shows live sync status, digest coverage, and manual sync controls.
 - **Projects** controls **Context weaving & maps** (switch between **Auto**, **On-demand**, and **Paused** modes, skip provider rate-limit cooldowns with **Resume now**, trigger **Weave now** for remaining unmapped sessions, or **Retry** stopped maps) and manages the **Areas** that Home filters between.
 - **Models** enables analysis providers (**Paseo** — inheriting every ready provider configured in Paseo such as Claude, Codex, OpenCode, and Antigravity — **Anthropic**, **OpenAI**, **Gemini**, **OpenRouter**, or any OpenAI-compatible **Custom endpoint**), loads searchable model lists, assigns the model for each analysis role and **Steward**, and tests each selected model with a live synthetic tool call.

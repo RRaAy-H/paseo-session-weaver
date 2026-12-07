@@ -1,4 +1,4 @@
-import { Text, View } from 'react-native';
+import { Platform, Text, View, type TextStyle } from 'react-native';
 import { useEffect, useRef, useState } from 'react';
 import type { PluginTheme, RpcOutput } from '@getpaseo/plugin';
 import { useHosts, usePaseo, useSettings, useRpc, type PluginSurfaceProps } from '@getpaseo/plugin/client';
@@ -15,6 +15,7 @@ import { StorageSettings } from './storage.tsx';
 
 const HISTORY_POLL_MS = 2_000;
 const DATABASE_STATUS_POLL_MS = 3_000;
+const WEB_BREAK_ALL = Platform.OS === 'web' ? ({ overflowWrap: 'anywhere', wordBreak: 'break-all' } as TextStyle) : undefined;
 
 const description = [
   'By default, closed and archived sessions contribute metadata such as their name, status and working directory.',
@@ -146,7 +147,9 @@ export function HostPairingSettings({ hostId }: { hostId?: string } = {}) {
         onPress={() => void toggleRevealPairing()}
       />
       {revealedPairing && <SettingsRow label="Pairing code (select to copy)" hint="Paste into Client Mode on another host and click Connect.">
-        <Text selectable style={{ ...font(-1), color: colors.foreground, maxWidth: '100%' }}>{revealedPairing}</Text>
+        <View style={{ width: '100%', minWidth: 0 }}>
+          <Text selectable style={[{ ...font(-1), color: colors.foreground, maxWidth: '100%' }, WEB_BREAK_ALL]}>{revealedPairing}</Text>
+        </View>
       </SettingsRow>}
       <SettingsAction
         label="Bearer token"
@@ -156,7 +159,9 @@ export function HostPairingSettings({ hostId }: { hostId?: string } = {}) {
         onPress={() => void toggleRevealToken()}
       />
       {revealedToken && <SettingsRow label="Bearer token (select to copy)" hint="Keep private; grants read and RPC access to this center.">
-        <Text selectable style={{ ...font(-1), color: colors.foreground, maxWidth: '100%' }}>{revealedToken}</Text>
+        <View style={{ width: '100%', minWidth: 0 }}>
+          <Text selectable style={[{ ...font(-1), color: colors.foreground, maxWidth: '100%' }, WEB_BREAK_ALL]}>{revealedToken}</Text>
+        </View>
       </SettingsRow>}
     </>}
   </SettingsSection>;

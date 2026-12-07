@@ -426,7 +426,7 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
       {actualMode === 'client' && viewMode === 'host' && (
         <SwitchToHostCard hostId={props.host.id} remoteUrl={remoteUrl} onSwitched={() => setSelectedMode(undefined)} />
       )}
-      <ReleaseNotes colors={colors} collapsible />
+      <ReleaseNotes collapsible />
       <SettingsFooter colors={colors} host={props.host} embedded={embedded} />
     </>
   ) : category === 'sources' ? (
@@ -490,7 +490,7 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
   // Under Paseo's native plugin settings tabs: clean single column lined up directly under the host's tab bar.
   if (nativeCategory) {
     return <SettingsLook.Provider value={look}>
-      <View style={{ gap: 18, paddingTop: 12, paddingBottom: 40, minWidth: 0 }}>
+      <View style={{ width: '100%', maxWidth: '100%', alignSelf: 'stretch', gap: 18, paddingTop: 12, paddingBottom: 40, minWidth: 0 }}>
         {!!leadLine && (
           <View style={{ paddingHorizontal: compact ? 16 : 4, maxWidth: 680 }}>
             <Text style={{ ...look.font(-1), color: colors.foregroundMuted }}>{leadLine}</Text>
