@@ -211,14 +211,16 @@ describe('settings screen metadata, native tabs & helpers', () => {
   });
 
   it('parses CHANGELOG.md entries, gates What’s new per device cleanly, and builds safe GitHub report URLs', () => {
+    const pluginPkg = JSON.parse(readPluginFile('package.json')) as { version: string };
     const changelog = readPluginFile('CHANGELOG.md');
     const entries = parseChangelog(changelog);
     expect(entries.length).toBeGreaterThanOrEqual(7);
-    expect(entries[0]!.version).toBe('0.2.6');
-    expect(entries[0]!.isoDate).toBe('2026-12-06');
-    expect(entries[0]!.title).toContain('Remote Center');
+    expect(entries[0]!.version).toBe(pluginPkg.version);
+    expect(entries[0]!.isoDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(entries[0]!.title).toBeTruthy();
     expect(entries[0]!.items.length).toBeGreaterThan(0);
-    expect(latestReleaseIsoDate(entries)).toBe('2026-12-06');
+    expect(latestReleaseIsoDate(entries)).toBe(entries[0]!.isoDate);
+    expect(entries.find((e) => e.version === '0.2.6')?.isoDate).toBe('2026-12-06');
 
     const legacy = entries.find((e) => e.version === null);
     expect(legacy?.isoDate).toBe('2026-11-26');

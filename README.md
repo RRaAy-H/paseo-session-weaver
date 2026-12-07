@@ -51,7 +51,7 @@ Every project adapts its board to one of six templates—**Build**, **Research**
   - **Host Mode**: `Welcome → Operating Mode → Collection Hosts → Analysis Models → Tour → Done`
   - **Client Mode**: `Welcome → Operating Mode → Pair with Host Center → Tour → Done`
   - Every toggle writes directly through Session Weaver's real settings and RPCs; closing with `X` saves progress on that device and adds a one-line **Finish setup** bar on Home. Re-open anytime from **Settings → General → Setup** or Command Center (`Session Weaver: Set up again`).
-- **Five Paseo-Native Settings Tabs**: Registers native tabs directly under Paseo's plugin settings header—**General** (Setup guide, Host/Client mode switcher, Version & updates, collapsible Release notes & Overview), **Sources**, **Projects**, **Models**, and **System**.
+- **Five Paseo-Native Settings Tabs**: Registers native tabs directly under Paseo's plugin settings header—**General** (Setup guide, Host/Client mode switcher, Release notes & What's new, Help), **Sources**, **Projects**, **Models**, and **System**, with an open Overview and complete Details below every tab.
 
 ### Multi-Provider Models (Zero Extra Keys Needed)
 Configure analysis models and Steward under **Settings → Models** (or during Setup):
@@ -84,7 +84,7 @@ paseo plugin add yiju-zhao/session-weaver
 ### Option 2 — Install from GitHub
 
 ```bash
-paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.6
+paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.7
 ```
 
 ### Option 3 — Local Development Checkout

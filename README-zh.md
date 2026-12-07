@@ -51,7 +51,7 @@
   - **Host Mode**：`Welcome → 运行模式 → 采集主机 → 分析模型 → 入口速览 → 完成`
   - **Client Mode**：`Welcome → 运行模式 → 配对主中心 → 入口速览 → 完成`
   - 向导内每一步开关都实时写入真实设置；点右上角 `X` 仅在本机收起并保留当前步骤，Home 顶部显示一行 **Finish setup / 继续配置** 续配条。随时可从 **Settings → General → Setup** 或 ⌘K **Session Weaver: Set up again** 重新打开。
-- **Paseo 原生 5 标签设置页**：直接注册为 Paseo 插件设置顶部的 5 个原生标签页——**General**（向导入口、Host/Client 模式切换、版本检查与默认折叠的更新日志/概览）、**Sources**、**Projects**、**Models** 和 **System**。
+- **Paseo 原生 5 标签设置页**：直接注册为 Paseo 插件设置顶部的 5 个原生标签页——**General**（向导入口、Host/Client 模式切换、Release notes 与 Help）、**Sources**、**Projects**、**Models** 和 **System**，且每个标签页底部均展示完整的 Overview 与 Details。
 
 ### 多 Provider 模型支持（无需额外 API Key）
 在 **Settings → Models**（或初始化向导中）灵活配置各分析角色与 Steward 使用的模型：
@@ -84,7 +84,7 @@ paseo plugin add yiju-zhao/session-weaver
 ### 方式二：从 GitHub 直接安装
 
 ```bash
-paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.6
+paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.7
 ```
 
 ### 方式三：本地源码开发安装
