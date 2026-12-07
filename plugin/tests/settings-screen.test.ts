@@ -8,7 +8,8 @@ import {
   buildReportIssueUrl, inlineRuns, isPrerelease, latestReleaseIsoDate, parseChangelog, shouldShowWhatsNew,
 } from '../shared/changelog.ts';
 import {
-  readWhatsNewEnabled, readWhatsNewSeen, writeWhatsNewEnabled, writeWhatsNewSeen, type KeyValue,
+  categoriesForMode, CLIENT_SETTINGS_CATEGORIES, readWhatsNewEnabled, readWhatsNewSeen, resolveCategoryForMode,
+  writeWhatsNewEnabled, writeWhatsNewSeen, type KeyValue,
 } from '../shared/settings-nav.ts';
 
 vi.mock('react-native', () => ({
@@ -89,7 +90,7 @@ const { createSettings, hasNativeSettingsTabs, revealTab, tabSelector } = (await
   createSettings(
     client: { addSettingsScreen: (c: { id: string; title: string; icon: unknown; Component: unknown }) => () => void; openSettings: (id: string) => void; subscribe?: () => void; addSidebarView?: () => void },
     Screen: unknown,
-  ): { native: boolean; open(category?: unknown): void; remove(): Promise<void> };
+  ): { native: boolean; mode(): 'local' | 'remote'; setMode(mode: 'local' | 'remote'): Promise<void>; open(category?: unknown): void; remove(): Promise<void> };
 };
 const { SESSION_WEAVER_ICON } = (await import(/* @vite-ignore */ brandPath)) as { SESSION_WEAVER_ICON: { svg: string } };
 const { RELEASE_NOTES_MAX_HEIGHT } = (await import(/* @vite-ignore */ releaseNotesPath)) as { RELEASE_NOTES_MAX_HEIGHT: { desktop: number; compact: number } };
@@ -117,14 +118,14 @@ describe('settings screen metadata, native tabs & helpers', () => {
     expect(resolveSettingsCategory('MODELS')).toBe('models');
     expect(resolveSettingsCategory('unknown-tab')).toBe('general');
 
-    const added: string[] = [];
+    const added: Array<{ id: string; title: string }> = [];
     const opened: string[] = [];
     const removed: string[] = [];
     const nativeClient = {
       subscribe: () => {},
       addSidebarView: () => {},
-      addSettingsScreen: (c: { id: string }) => {
-        added.push(c.id);
+      addSettingsScreen: (c: { id: string; title: string }) => {
+        added.push({ id: c.id, title: c.title });
         return () => { removed.push(c.id); };
       },
       openSettings: (id: string) => { opened.push(id); },
@@ -132,10 +133,42 @@ describe('settings screen metadata, native tabs & helpers', () => {
     expect(hasNativeSettingsTabs(nativeClient)).toBe(true);
     const native = createSettings(nativeClient, () => null);
     expect(native.native).toBe(true);
-    expect(added).toEqual(['collection', 'sources', 'projects', 'models', 'system']);
+    expect(native.mode()).toBe('local');
+    expect(added.map(a => a.id)).toEqual(['collection', 'sources', 'projects', 'models', 'system']);
     native.open('models');
     native.open('collection');
     expect(opened).toEqual(['models', 'collection']);
+
+    // Switching to Client Mode keeps General (`collection`) mounted continuously and swaps secondary tabs to a single `Sync` tab.
+    expect(CLIENT_SETTINGS_CATEGORIES.map(c => ({ id: c.id, title: c.title }))).toEqual([
+      { id: 'general', title: 'General' },
+      { id: 'sources', title: 'Sync' },
+    ]);
+    expect(categoriesForMode('remote').map(c => c.title)).toEqual(['General', 'Sync']);
+    expect(resolveCategoryForMode('projects', 'remote')).toBe('sources');
+    expect(resolveCategoryForMode('sync', 'remote')).toBe('sources');
+    expect(resolveCategoryForMode('models', 'remote')).toBe('general');
+    expect(resolveCategoryForMode('system', 'remote')).toBe('general');
+
+    added.length = 0;
+    removed.length = 0;
+    opened.length = 0;
+    await native.setMode('remote');
+    expect(native.mode()).toBe('remote');
+    expect(removed).toEqual(['system', 'models', 'projects', 'sources']);
+    expect(added).toEqual([{ id: 'sources', title: 'Sync' }]);
+    native.open('projects');
+    native.open('models');
+    expect(opened).toEqual(['sources', 'collection']);
+
+    // Switching back to Host Mode restores the 4 Host secondary tabs while keeping `collection` untouched.
+    added.length = 0;
+    removed.length = 0;
+    await native.setMode('local');
+    expect(removed).toEqual(['sources']);
+    expect(added.map(a => a.id)).toEqual(['sources', 'projects', 'models', 'system']);
+
+    removed.length = 0;
     await native.remove();
     expect(removed).toEqual(['system', 'models', 'projects', 'sources', 'collection']);
 
@@ -412,6 +445,12 @@ describe('Client React Native compatibility and Models UI contracts', () => {
     expect(settingsScreenSource).toContain('<SettingsSection title="Overview">');
     expect(settingsScreenSource).toContain('const footer = <SettingsFooter');
     expect(settingsScreenSource).toContain('{footer}');
+    // Client Mode renders its dedicated Sync tab (`ClientSyncSettings` + read-only `SessionMapSettings`)
+    // and never duplicates `ClientConnectionSettings` outside General.
+    expect(settingsScreenSource).toContain('<ClientSyncSettings');
+    expect(settingsScreenSource).toContain('readOnly');
+    expect(settingsScreenSource.match(/<ClientConnectionSettings\b/g)?.length).toBe(1);
+    expect(settingsScreenSource).not.toContain('ClientModeNotice');
   });
 
   it('keeps Models UI provider chevrons clickable inside Pressable, tests on selected models only, and allows manual custom model IDs when /models fails', () => {
@@ -438,8 +477,9 @@ describe('Client React Native compatibility and Models UI contracts', () => {
 
   it('summarizes context weaving & map queue states including Auto, On-demand, Paused, Cooling down, and per-device progress', async () => {
     const baseSettingsPath = ['..', 'client', 'base', 'settings.tsx'].join('/');
-    const { formatPauseCause, summarizeHostProgress, summarizeMapQueue } = await import(/* @vite-ignore */ baseSettingsPath) as {
+    const { formatPauseCause, isCurrentDeviceHost, summarizeHostProgress, summarizeMapQueue } = await import(/* @vite-ignore */ baseSettingsPath) as {
       formatPauseCause(reason: string | null | undefined): string | null;
+      isCurrentDeviceHost(host: string, currentHostLabel?: string | null, currentHostId?: string | null): boolean;
       summarizeHostProgress(
         row: { host: string; mapped: number; due: number; stopped: number; unmapped: number; total: number; lastMappedAt: string | null },
         activeHost: string | null | undefined,
@@ -731,5 +771,8 @@ describe('Client React Native compatibility and Models UI contracts', () => {
       .toMatchObject({ detail: '3 queued · 2 unmapped · 1 stopped', tone: 'warning', isActive: false });
     expect(summarizeHostProgress({ host: 'gx10', mapped: 0, due: 0, stopped: 0, unmapped: 0, total: 0, lastMappedAt: null }, null, null))
       .toMatchObject({ percent: null, countsLabel: '0 / 0', detail: 'Connected · no sessions with turns yet', tone: 'muted', isActive: false });
+    expect(isCurrentDeviceHost('MBP', 'mbp', 'srv_mbp')).toBe(true);
+    expect(isCurrentDeviceHost('srv_mbp', 'mbp', 'srv_mbp')).toBe(true);
+    expect(isCurrentDeviceHost('mac-mini', 'mbp', 'srv_mbp')).toBe(false);
   });
 });

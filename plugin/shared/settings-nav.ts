@@ -47,6 +47,41 @@ export const SETTINGS_CATEGORIES = [
 ] as const;
 
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number]['id'];
+export type SettingsMode = 'local' | 'remote';
+export type SettingsCategoryItem = {
+  readonly id: SettingsCategory;
+  readonly screenId: string;
+  readonly title: string;
+  readonly icon: string;
+  readonly blurb: string;
+};
+
+/**
+ * Compact 2-tab settings surface for Client Mode companion hosts:
+ * - `General` (`collection`): Setup, Host/Client mode, Host center connection, Companion sidebar, Release notes & Help.
+ * - `Sync` (`sources`): This device's push/history sync, live per-device weaving progress, and Host sync status.
+ */
+export const CLIENT_SETTINGS_CATEGORIES: ReadonlyArray<SettingsCategoryItem> = [
+  {
+    id: 'general',
+    screenId: PRIMARY_SETTINGS_SCREEN,
+    title: 'General',
+    icon: 'Settings2',
+    blurb: 'Setup, Host center connection, release notes & help',
+  },
+  {
+    id: 'sources',
+    screenId: 'sources',
+    title: 'Sync',
+    icon: 'RefreshCw',
+    blurb: 'This device push, history import & weaving progress',
+  },
+];
+
+export function categoriesForMode(mode: SettingsMode): ReadonlyArray<SettingsCategoryItem> {
+  return mode === 'remote' ? CLIENT_SETTINGS_CATEGORIES : SETTINGS_CATEGORIES;
+}
+
 export const DEFAULT_CATEGORY: SettingsCategory = 'general';
 
 export const isSettingsCategory = (value: unknown): value is SettingsCategory =>
@@ -58,18 +93,28 @@ export function resolveSettingsCategory(requested?: string): SettingsCategory {
   if (lowered === 'collection' || lowered === 'general' || lowered === 'version' || lowered === 'connection') {
     return 'general';
   }
+  if (lowered === 'sync') return 'sources';
   const match = SETTINGS_CATEGORIES.find(
     c => c.id === lowered || c.screenId === lowered || c.title.toLowerCase() === lowered,
   );
   return match?.id ?? DEFAULT_CATEGORY;
 }
 
+/** Resolves a requested tab/category against the active operating mode so Client Mode never navigates to a hidden tab. */
+export function resolveCategoryForMode(requested: string | undefined, mode: SettingsMode): SettingsCategory {
+  const resolved = resolveSettingsCategory(requested);
+  if (mode !== 'remote') return resolved;
+  return resolved === 'sources' || resolved === 'projects' ? 'sources' : 'general';
+}
+
 export function categoryScreenId(id: SettingsCategory): string {
   return SETTINGS_CATEGORIES.find(c => c.id === id)?.screenId ?? PRIMARY_SETTINGS_SCREEN;
 }
 
-export function categoryTitle(id: SettingsCategory): string {
-  return SETTINGS_CATEGORIES.find(c => c.id === id)?.title ?? 'General';
+export function categoryTitle(id: SettingsCategory, mode: SettingsMode = 'local'): string {
+  return categoriesForMode(mode).find(c => c.id === id)?.title
+    ?? SETTINGS_CATEGORIES.find(c => c.id === id)?.title
+    ?? 'General';
 }
 
 export type KeyValue = { get(key: string): string | null; set(key: string, value: string): void };

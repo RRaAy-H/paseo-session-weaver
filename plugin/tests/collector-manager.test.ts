@@ -789,4 +789,39 @@ describe('CollectorManager worker lifecycle, rollback, and reconciliation', () =
       errorSpy.mockRestore();
     }
   });
+
+  it('reports local daemon history importProgress in Client Mode remote-push even when selectedHosts is empty', async () => {
+    const dir = makeDir();
+    const center = startCenter();
+    centers.push(center);
+    const { createCollector } = fakeWorkerFactory();
+    const laptopSource: PaseoSource = { sourceId: 'paseo-laptop', serverId: 'srv_laptop', machine: 'Laptop' };
+    const manager = new CollectorManager({
+      daemonUrl: 'ws://127.0.0.1:6767/ws',
+      daemonServerId: 'srv_laptop',
+      configPath: join(dir, 'config.json'),
+      stateRoot: join(dir, 'state'),
+      localClient: STUB_CLIENT,
+      getRemoteTarget: () => ({ url: 'http://mac-mini:7718', token: 'tok-remote-12345678' }),
+      checkRemote: async () => true,
+      getLocalCenter: async () => null,
+      afterBatch: () => {},
+      log: () => {},
+      openSource: async () => ({ sdk: new FakePaseo() }),
+      optionalFileCounter: () => async () => 0,
+      createCollector,
+      enrollRemoteCollector: async () => ({ mode: 'push', ...laptopSource }),
+      createRemoteClient: () => inProcessClient(center.db, laptopSource),
+      listHosts: async () => ({ self: { serverId: 'srv_laptop', label: 'Laptop' }, hosts: [] }),
+    });
+    managers.push(manager);
+
+    manager.applyPreferences(settings.schema.parse({ selectedHosts: [], readClosed: true }));
+    await manager.reconcile();
+    expect(manager.remoteCollectionMode).toBe('push');
+    expect(manager.importProgress(undefined).sources).toEqual([
+      { serverId: 'srv_laptop', total: 0, completed: 0, ready: true },
+    ]);
+    await manager.stop();
+  });
 });

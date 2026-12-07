@@ -406,8 +406,12 @@ export class CollectorManager {
   importProgress(db: DatabaseSync | undefined): RpcOutput<typeof importProgress> {
     const lastSync = (db?.prepare("SELECT server_id, last_snapshot_at FROM ingest_sources WHERE kind='paseo' AND server_id IS NOT NULL").all() ?? [])
       .map((row) => ({ serverId: String(row.server_id), at: row.last_snapshot_at ? String(row.last_snapshot_at) : null }));
-    const sources = [...new Set(this.prefs.selectedHosts)]
-      .filter((id) => this.isSelected(id))
+    const trackedIds = new Set<string>(this.prefs.selectedHosts.filter((id) => this.isSelected(id)));
+    // In Client Mode (`remote-push`), the local daemon pushes its own sessions even when `selectedHosts` is empty.
+    if (this.remoteCollectionMode === 'push' && (this.workers.has(this.deps.daemonServerId) || this.ledgers.has(this.deps.daemonServerId))) {
+      trackedIds.add(this.deps.daemonServerId);
+    }
+    const sources = [...trackedIds]
       .map((serverId) => {
         const counts = this.ledgers.get(serverId)?.counts() ?? this.savedCounts(db, serverId);
         return {

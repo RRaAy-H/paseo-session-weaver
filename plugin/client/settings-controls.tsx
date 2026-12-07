@@ -316,6 +316,83 @@ export function ClientConnectionSettings({ hostId, onConnected }: { hostId?: str
   </View>;
 }
 
+/** Client Mode → Sync: shows this device's push/collection state and local past-conversation import toggle. */
+export function ClientSyncSettings({ host, theme }: Pick<PluginSurfaceProps, 'host' | 'theme'>) {
+  const remote = useRemoteConnection({ hostId: host.id });
+  const prefs = useSettings(settings);
+  const [help, showHelp] = useState(false);
+
+  const { state, busy } = remote;
+  const error = remote.error || remote.loadError || state?.remoteError || '';
+  const collectionMode = state?.remoteCollectionMode ?? 'pending';
+  const connected = state?.remoteConnected === true;
+
+  const badge = !state
+    ? <SettingsBadge dot tone="muted" label="Checking" />
+    : !connected
+      ? <SettingsBadge dot tone="warning" label="Offline" />
+      : collectionMode === 'push'
+        ? <SettingsBadge dot tone="success" label="Auto-pushing" />
+        : collectionMode === 'collected_by_primary'
+          ? <SettingsBadge dot tone="success" label="Collected by host" />
+          : <SettingsBadge dot tone="muted" label="Syncing" />;
+
+  const deviceLabel = host.label || host.id;
+  const syncHint = !state
+    ? 'Checking sync status with your Host Mode center…'
+    : !connected
+      ? `Waiting to reach ${state.remoteUrl || 'Host Mode center'}. Local sessions queue and push automatically once online.`
+      : collectionMode === 'push'
+        ? `Auto-pushing sessions from this device to ${state.remoteUrl} over Bearer-authenticated HTTP.`
+        : collectionMode === 'collected_by_primary'
+          ? `Your Host Mode center (${state.remoteUrl}) already collects this device directly — no duplicate push needed.`
+          : `Negotiating automatic session sync with ${state.remoteUrl}…`;
+
+  const canImportLocally = collectionMode !== 'collected_by_primary';
+
+  return <SettingsSection
+    title="This device"
+    description="Controls how sessions created on this Client Mode machine sync into your Host Mode center."
+    trailing={badge}>
+    <SettingsRow
+      label={deviceLabel}
+      hint={syncHint}
+      error={error || undefined}
+    >
+      {state && !connected && (
+        <SettingsButton
+          label={busy ? 'Checking…' : 'Retry'}
+          disabled={busy}
+          onPress={() => void remote.test()}
+        />
+      )}
+    </SettingsRow>
+    {canImportLocally && prefs.status === 'ready' && <>
+      <SettingsSwitch
+        label="Import past conversations"
+        hint="Push messages from closed and archived sessions on this device to the Host Mode center."
+        disabled={prefs.saving}
+        value={prefs.values.readClosed}
+        onValueChange={value => void prefs.save({ ...prefs.values, readClosed: value }, prefs.revision)}
+      />
+      <SettingsAction
+        label="What gets loaded?"
+        actionLabel={help ? 'Hide details' : 'Details'}
+        onPress={() => showHelp(!help)}
+      />
+      {help && <SettingsRow label="Reading saved sessions" hint={description} />}
+      {prefs.values.readClosed && <HistoryProgress selected={[host.id]} theme={theme} />}
+      {prefs.saveError && <SettingsRow label="Could not save" error={prefs.saveError} />}
+    </>}
+    {!canImportLocally && (
+      <SettingsRow
+        label="Past-conversation import"
+        hint="Managed under Sources on your Host Mode center because it collects this device directly."
+      />
+    )}
+  </SettingsSection>;
+}
+
 /** Confirmation card shown when a Client Mode host selects Host Mode in the top switcher. */
 export function SwitchToHostCard({ hostId, remoteUrl, onSwitched }: { hostId?: string; remoteUrl: string; onSwitched(): void }) {
   const remote = useRemoteConnection({ hostId, enabled: false, onSwitchedToHost: onSwitched });

@@ -4,7 +4,8 @@ import { useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import {
-  readOpen, SETTINGS_CATEGORIES, subscribeView, viewSnapshot, writeOpen, type SettingsCategory,
+  readOpen, SETTINGS_CATEGORIES, subscribeView, viewSnapshot, writeOpen,
+  type SettingsCategory, type SettingsCategoryItem,
 } from '../shared/settings-nav.ts';
 import { useSettingsLook } from './settings-look.tsx';
 
@@ -80,15 +81,17 @@ export function CategoryTabs({
   value,
   onChange,
   alerts,
+  categories = SETTINGS_CATEGORIES,
 }: {
   value: SettingsCategory;
   onChange(id: SettingsCategory): void;
   alerts?: Partial<Record<SettingsCategory, 'warning' | 'danger' | 'accent'>>;
+  categories?: ReadonlyArray<SettingsCategoryItem>;
 }): ReactElement {
   const { colors, font } = useSettingsLook();
   return <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
     <View accessibilityRole="tablist" accessibilityLabel="Session Weaver settings" style={{ flexDirection: 'row', gap: 4 }}>
-      {SETTINGS_CATEGORIES.map(cat => {
+      {categories.map(cat => {
         const active = cat.id === value;
         const alert = alerts?.[cat.id];
         return <Pressable
@@ -131,13 +134,15 @@ export function CategoryTabs({
 export function CategoryList({
   onOpen,
   summaries,
+  categories = SETTINGS_CATEGORIES,
 }: {
   onOpen(id: SettingsCategory): void;
   summaries: Partial<Record<SettingsCategory, string | null>>;
+  categories?: ReadonlyArray<SettingsCategoryItem>;
 }): ReactElement {
   const { colors, font } = useSettingsLook();
   return <View style={{ borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, overflow: 'hidden' }}>
-    {SETTINGS_CATEGORIES.map((cat, index) => (
+    {categories.map((cat, index) => (
       <Pressable
         key={cat.id}
         accessibilityRole="button"

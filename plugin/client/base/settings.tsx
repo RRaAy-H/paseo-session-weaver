@@ -405,8 +405,32 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
   };
 }
 
+export function isCurrentDeviceHost(
+  host: string,
+  currentHostLabel?: string | null,
+  currentHostId?: string | null,
+): boolean {
+  const normalized = host.trim().toLowerCase();
+  if (!normalized) return false;
+  if (currentHostLabel && normalized === currentHostLabel.trim().toLowerCase()) return true;
+  if (currentHostId && normalized === currentHostId.trim().toLowerCase()) return true;
+  return false;
+}
+
 /** Context weaving & Session Map controls: Auto / On-demand / Paused modes, Resume now, Weave now, and Retry. */
-export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement {
+export function SessionMapSettings({
+  hostId,
+  readOnly = false,
+  currentHostLabel,
+  currentHostId,
+  remoteUrl,
+}: {
+  hostId: string;
+  readOnly?: boolean;
+  currentHostLabel?: string | null;
+  currentHostId?: string | null;
+  remoteUrl?: string;
+}): ReactElement {
   const { colors, compact, font } = useSettingsLook();
   const readQueue = useRpc(baseMapQueue);
   const sessionMaps = useRpc(boardSessionMaps);
@@ -583,105 +607,118 @@ export function SessionMapSettings({ hostId }: { hostId: string }): ReactElement
           </Text>
         </View>
         <View style={{ gap: 10 }}>
-          {hostBreakdown.map((item) => (
-            <View key={item.host} style={{ gap: 4, minWidth: 0 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
-                  <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: item.color, flexShrink: 0 }} />
-                  <Text numberOfLines={1} style={{ ...font(-1), fontWeight: '500', color: colors.foreground, flexShrink: 1 }}>
-                    {item.host}
+          {hostBreakdown.map((item) => {
+            const isCurrent = isCurrentDeviceHost(item.host, currentHostLabel, currentHostId);
+            return (
+              <View key={item.host} style={{ gap: 4, minWidth: 0 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
+                    <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: item.color, flexShrink: 0 }} />
+                    <Text numberOfLines={1} style={{ ...font(-1), fontWeight: '500', color: colors.foreground, flexShrink: 1 }}>
+                      {item.host}
+                    </Text>
+                    {isCurrent && <SettingsBadge tone="accent" label="This device" />}
+                  </View>
+                  <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'], flexShrink: 0 }}>
+                    {item.countsLabel}
                   </Text>
                 </View>
-                <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'], flexShrink: 0 }}>
-                  {item.countsLabel}
-                </Text>
+                {item.percent !== null && (
+                  <View
+                    accessibilityRole="progressbar"
+                    accessibilityLabel={`${item.host} session weaving progress`}
+                    accessibilityValue={{ min: 0, max: 100, now: item.percent }}
+                    style={{ width: '100%', height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: colors.surface2 }}
+                  >
+                    <View style={{
+                      width: `${item.percent}%`,
+                      height: 4,
+                      borderRadius: 2,
+                      backgroundColor: item.percent === 100 ? colors.statusSuccess : item.tone === 'warning' ? colors.statusWarning : item.color,
+                    }} />
+                  </View>
+                )}
+                <Text style={{ ...font(-2), color: hostToneColor(item.tone) }}>{item.detail}</Text>
               </View>
-              {item.percent !== null && (
-                <View
-                  accessibilityRole="progressbar"
-                  accessibilityLabel={`${item.host} session weaving progress`}
-                  accessibilityValue={{ min: 0, max: 100, now: item.percent }}
-                  style={{ width: '100%', height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: colors.surface2 }}
-                >
-                  <View style={{
-                    width: `${item.percent}%`,
-                    height: 4,
-                    borderRadius: 2,
-                    backgroundColor: item.percent === 100 ? colors.statusSuccess : item.tone === 'warning' ? colors.statusWarning : item.color,
-                  }} />
-                </View>
-              )}
-              <Text style={{ ...font(-2), color: hostToneColor(item.tone) }}>{item.detail}</Text>
-            </View>
-          ))}
+            );
+          })}
         </View>
       </View>
     )}
 
-    {counts?.progress && (
-      <SettingsSegments
-        label="Weaving mode"
-        hint={activeModeMeta.hint}
-        options={WEAVING_MODE_OPTIONS}
-        value={activeMode}
-        disabled={busy}
-        onChange={(mode) => setMode.mutate(mode)}
-      />
-    )}
-
-    {counts?.progress && (
-      <SettingsSegments
-        label="Map language"
-        hint={activeLanguageMeta.hint}
-        options={MAP_LANGUAGE_OPTIONS}
-        value={activeLanguage}
-        disabled={busy}
-        onChange={(language) => setLanguage.mutate(language)}
-      />
-    )}
-
-    {summary?.isCoolingDown && (
+    {readOnly ? (
       <SettingsRow
-        label="Provider cooldown active"
-        hint="Skip the wait window and attempt weaving immediately."
-      >
-        <SettingsButton
-          label={resume.isPending ? 'Resuming…' : 'Resume now'}
-          variant="accent"
-          disabled={busy}
-          onPress={() => resume.mutate()}
-        />
-      </SettingsRow>
-    )}
-
-    {activeMode === 'paused' && counts?.progress?.enabled && (
-      <SettingsRow
-        label="Weaving is paused"
-        hint="Resume automatic weaving or switch to On-demand above."
-      >
-        <SettingsButton
-          label={resume.isPending ? 'Resuming…' : 'Resume weaving'}
-          variant="accent"
-          disabled={busy}
-          onPress={() => resume.mutate()}
-        />
-      </SettingsRow>
-    )}
-
-    {canWeaveNow && activeMode !== 'paused' && (
-      <SettingsAction
-        label={counts!.unmapped === 1 ? 'Weave remaining session' : counts!.unmapped > 1 ? `Weave ${counts!.unmapped} unmapped sessions` : `Weave ${counts!.due} queued session${counts!.due === 1 ? '' : 's'}`}
-        actionLabel={backfill.isPending ? 'Weaving…' : 'Weave now'}
-        disabled={busy}
-        hint="Weaves pending sessions into Session Maps now without waiting for background backfill."
-        onPress={() => backfill.mutate(Math.min(pendingWeaveCount, MAX_BACKFILL_LIMIT))}
+        label="Managed on Host Mode center"
+        hint={remoteUrl
+          ? `Weaving mode, Map language, Areas, and analysis models are configured on ${remoteUrl}.`
+          : 'Weaving mode, Map language, Areas, and analysis models are configured on your Host Mode center.'}
       />
-    )}
+    ) : <>
+      {counts?.progress && (
+        <SettingsSegments
+          label="Weaving mode"
+          hint={activeModeMeta.hint}
+          options={WEAVING_MODE_OPTIONS}
+          value={activeMode}
+          disabled={busy}
+          onChange={(mode) => setMode.mutate(mode)}
+        />
+      )}
 
-    {counts !== undefined && counts.stopped > 0 && (
-      <SettingsAction label="Retry stopped maps" actionLabel={retry.isPending ? 'Retrying…' : 'Retry'} disabled={busy}
-        hint="Maps that repeatedly fail pause until the session's next digest. Retry gives every stopped map another round now."
-        onPress={() => retry.mutate()} />
-    )}
+      {counts?.progress && (
+        <SettingsSegments
+          label="Map language"
+          hint={activeLanguageMeta.hint}
+          options={MAP_LANGUAGE_OPTIONS}
+          value={activeLanguage}
+          disabled={busy}
+          onChange={(language) => setLanguage.mutate(language)}
+        />
+      )}
+
+      {summary?.isCoolingDown && (
+        <SettingsRow
+          label="Provider cooldown active"
+          hint="Skip the wait window and attempt weaving immediately."
+        >
+          <SettingsButton
+            label={resume.isPending ? 'Resuming…' : 'Resume now'}
+            variant="accent"
+            disabled={busy}
+            onPress={() => resume.mutate()}
+          />
+        </SettingsRow>
+      )}
+
+      {activeMode === 'paused' && counts?.progress?.enabled && (
+        <SettingsRow
+          label="Weaving is paused"
+          hint="Resume automatic weaving or switch to On-demand above."
+        >
+          <SettingsButton
+            label={resume.isPending ? 'Resuming…' : 'Resume weaving'}
+            variant="accent"
+            disabled={busy}
+            onPress={() => resume.mutate()}
+          />
+        </SettingsRow>
+      )}
+
+      {canWeaveNow && activeMode !== 'paused' && (
+        <SettingsAction
+          label={counts!.unmapped === 1 ? 'Weave remaining session' : counts!.unmapped > 1 ? `Weave ${counts!.unmapped} unmapped sessions` : `Weave ${counts!.due} queued session${counts!.due === 1 ? '' : 's'}`}
+          actionLabel={backfill.isPending ? 'Weaving…' : 'Weave now'}
+          disabled={busy}
+          hint="Weaves pending sessions into Session Maps now without waiting for background backfill."
+          onPress={() => backfill.mutate(Math.min(pendingWeaveCount, MAX_BACKFILL_LIMIT))}
+        />
+      )}
+
+      {counts !== undefined && counts.stopped > 0 && (
+        <SettingsAction label="Retry stopped maps" actionLabel={retry.isPending ? 'Retrying…' : 'Retry'} disabled={busy}
+          hint="Maps that repeatedly fail pause until the session's next digest. Retry gives every stopped map another round now."
+          onPress={() => retry.mutate()} />
+      )}
+    </>}
   </SettingsSection>;
 }

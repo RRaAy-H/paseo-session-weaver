@@ -14,8 +14,8 @@ import { GITHUB_REPO_SLUG } from '../shared/changelog.ts';
 import { setupEntryState } from '../shared/onboarding.ts';
 import { catalogOverview, settings } from '../shared/settings.ts';
 import {
-  categoryTitle, hasSavedCategory, readCategory, resolveSettingsCategory, SETTINGS_CATEGORIES, writeCategory,
-  type SettingsCategory,
+  categoriesForMode, categoryTitle, hasSavedCategory, readCategory, resolveCategoryForMode, resolveSettingsCategory,
+  SETTINGS_CATEGORIES, writeCategory, type SettingsCategory, type SettingsMode,
 } from '../shared/settings-nav.ts';
 import { AreaSettings, SessionMapSettings } from './base/settings.tsx';
 import { useCatalogDetails } from './catalog-details.ts';
@@ -25,7 +25,8 @@ import { ModelSettings } from './models.tsx';
 import { SetupGate } from './onboarding.tsx';
 import { HelpSection, LATEST_RELEASE_DATE, ReleaseNotesSection, WhatsNewGate } from './release-notes.tsx';
 import {
-  ClientConnectionSettings, DatabaseSettings, HostPairingSettings, HostSettings, StoragePreferences, SwitchToHostCard,
+  ClientConnectionSettings, ClientSyncSettings, DatabaseSettings, HostPairingSettings, HostSettings,
+  StoragePreferences, SwitchToHostCard,
 } from './settings-controls.tsx';
 import {
   SettingsAction, SettingsBadge, SettingsLook, SettingsRow, SettingsSection, settingsLook, useSettingsLook,
@@ -285,63 +286,33 @@ const SettingsFooter = memo(function SettingsFooter({
   </>;
 });
 
-function ClientModeNotice({
-  title,
-  hint,
-  onOpenGeneral,
-}: {
-  title: string;
-  hint: string;
-  onOpenGeneral(): void;
-}): ReactElement {
-  const t = useGuideT();
-  return <SettingsSection title="Client Mode" trailing={<SettingsBadge dot tone="accent" label="Remote" />}>
-    <SettingsAction
-      label={title}
-      hint={hint}
-      actionLabel={t('clientManagedGoGeneral')}
-      onPress={onOpenGeneral}
-    />
-  </SettingsSection>;
-}
-
 export type SettingsScreenProps = PluginSurfaceProps & {
   params?: Record<string, string>;
   embedded?: boolean;
   /** Supplied when Paseo renders each category as its own native settings tab. */
   category?: SettingsCategory;
   openSettings?(category?: SettingsCategory): void;
+  /** Keeps Paseo's registered native settings tabs synchronized with Host vs Client operating mode. */
+  onModeSync?(mode: SettingsMode): void;
   openHome?(): void;
 };
 
 /**
  * Session Weaver's settings screen, modeled on Follow-up's Paseo-native structure:
- * - When `category` is supplied (Paseo 0.16+/0.17+ native tabs), renders only that category in one clean
- *   single-column measure matching Paseo's own plugin page — no nested tabs, no stacked showcase/checklist chrome.
- * - When `category` is omitted (fallback / standalone preview), renders `CategoryTabs` (desktop) or
- *   `CategoryList` + `BackHeader` (mobile).
+ * - In Host Mode: renders 5 native tabs (`General`, `Sources`, `Projects`, `Models`, `System`).
+ * - In Client Mode: collapses to 2 companion tabs (`General` and `Sync`) with zero duplicate connection cards
+ *   or dead-end Host-only tabs.
+ * - On hosts without native tabs (or standalone preview), renders mode-scoped `CategoryTabs` / `CategoryList`.
  */
 export function SettingsScreen(props: SettingsScreenProps): ReactElement {
-  const { theme: { colors }, category: nativeCategory, embedded = false } = props;
+  const { theme: { colors }, category: nativeCategory, embedded = false, onModeSync } = props;
   const compact = props.layout.compact;
-  const t = useGuideT();
   const look = useMemo(() => settingsLook(props.theme, compact), [props.theme, compact]);
 
   useViewVersion();
-  const requested = props.params?.tab ? resolveSettingsCategory(props.params.tab) : undefined;
-  const category: SettingsCategory = nativeCategory ?? requested ?? readCategory();
-  useEffect(() => {
-    if (nativeCategory && readCategory() !== nativeCategory) writeCategory(nativeCategory);
-  }, [nativeCategory]);
-
   const [chosenMobileDrill, setDrilled] = useState<boolean | null>(null);
   const drilled = chosenMobileDrill ?? hasSavedCategory();
   const [selectedMode, setSelectedMode] = useState<CenterUiMode>();
-
-  const navigateCategory = (next: SettingsCategory) => {
-    writeCategory(next);
-    if (props.openSettings) props.openSettings(next);
-  };
 
   // Share canonical query keys with child panels and BaseSurface so header/lead summaries add zero duplicate requests.
   const prefs = useSettings(settings);
@@ -351,9 +322,30 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
 
   const centerQuery = useCenterStatus(props.host.id);
   const isRemoteMode = centerQuery.data?.mode === 'remote';
+  const settingsMode: SettingsMode = isRemoteMode ? 'remote' : 'local';
   const actualMode: CenterUiMode = isRemoteMode ? 'client' : 'host';
   const viewMode: CenterUiMode = selectedMode ?? actualMode;
   const remoteUrl = centerQuery.data?.remoteUrl ?? '';
+
+  useEffect(() => {
+    const mode = centerQuery.data?.mode;
+    if (mode === 'local' || mode === 'remote') onModeSync?.(mode);
+  }, [centerQuery.data?.mode, onModeSync]);
+
+  const requested = props.params?.tab ? resolveSettingsCategory(props.params.tab) : undefined;
+  const rawCategory: SettingsCategory = nativeCategory ?? requested ?? readCategory();
+  const category: SettingsCategory = isRemoteMode ? resolveCategoryForMode(rawCategory, 'remote') : rawCategory;
+  useEffect(() => {
+    if (nativeCategory && readCategory() !== category) writeCategory(category);
+  }, [nativeCategory, category]);
+
+  const navigateCategory = (next: SettingsCategory) => {
+    const target = resolveCategoryForMode(next, settingsMode);
+    writeCategory(target);
+    if (props.openSettings) props.openSettings(target);
+  };
+
+  const visibleCategories = categoriesForMode(settingsMode);
 
   const overviewQuery = useQuery({
     queryKey: queryKeys.base(props.host.id, 'overview', {}),
@@ -365,14 +357,14 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
   const queueQuery = useQuery({
     queryKey: queryKeys.base(props.host.id, 'map-queue', {}),
     queryFn: () => readQueue({}),
-    enabled: category === 'projects' || !nativeCategory,
+    enabled: category === 'projects' || (isRemoteMode && category === 'sources') || !nativeCategory,
     staleTime: SETTINGS_SUMMARY_STALE_MS,
     retry: false,
   });
   const areasQuery = useQuery({
     queryKey: queryKeys.base(props.host.id, 'areas', {}),
     queryFn: () => readAreas({}),
-    enabled: category === 'projects',
+    enabled: !isRemoteMode && category === 'projects',
     staleTime: Infinity,
     retry: false,
   });
@@ -401,21 +393,20 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
   const summaries: Partial<Record<SettingsCategory, string | null>> = {
     general: `${derived.pill.label} · v${pkg.version}`,
     sources: isRemoteMode
-      ? `Client Mode · ${remoteUrl || 'Connected to primary center'}`
+      ? [
+          remoteUrl ? `Host center ${remoteUrl}` : 'Client Mode sync',
+          queueValue?.progress ? `${queueValue.progress.mapped} / ${queueValue.progress.total} sessions woven` : null,
+        ].filter(Boolean).join(' · ')
       : selectedHostsCount !== undefined
         ? `${selectedHostsCount} ${selectedHostsCount === 1 ? 'host' : 'hosts'} selected${machines && machines.length > 0 ? ` · ${machines.filter(m => m.state === 'ok').length}/${machines.length} online` : ''}`
         : null,
     projects: queueValue?.progress
       ? `${areasList ? `${areasList.length} ${areasList.length === 1 ? 'area' : 'areas'} · ` : ''}${queueValue.progress.mapped} / ${queueValue.progress.total} sessions mapped`
       : areasList ? `${areasList.length} ${areasList.length === 1 ? 'area' : 'areas'}` : null,
-    models: isRemoteMode
-      ? 'Runs on Host Mode primary center'
-      : readyModelNames.length > 0
-        ? `Ready: ${readyModelNames.join(', ')}`
-        : modelsData ? 'No provider enabled yet' : null,
-    system: isRemoteMode
-      ? (centerQuery.data?.remoteConnected ? `Client Mode connected to ${remoteUrl}` : 'Client Mode offline')
-      : centerQuery.data?.running ? 'Local center online · pairing & storage' : null,
+    models: readyModelNames.length > 0
+      ? `Ready: ${readyModelNames.join(', ')}`
+      : modelsData ? 'No provider enabled yet' : null,
+    system: centerQuery.data?.running ? 'Local center online · pairing & storage' : null,
   };
 
   const leadLine = summaries[category];
@@ -443,10 +434,13 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
   ) : category === 'sources' ? (
     isRemoteMode ? (
       <>
-        <ClientModeNotice
-          title={t('clientManagedSourcesTitle')}
-          hint={t('clientManagedSourcesHint', { url: remoteUrl || 'primary center' })}
-          onOpenGeneral={() => navigateCategory('general')}
+        <ClientSyncSettings host={props.host} theme={props.theme} />
+        <SessionMapSettings
+          hostId={props.host.id}
+          readOnly
+          currentHostLabel={props.host.label}
+          currentHostId={props.host.id}
+          remoteUrl={remoteUrl}
         />
         <SourceSettings hostId={props.host.id} />
       </>
@@ -458,32 +452,17 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
     )
   ) : category === 'projects' ? (
     <>
-      <SessionMapSettings hostId={props.host.id} />
+      <SessionMapSettings hostId={props.host.id} currentHostLabel={props.host.label} currentHostId={props.host.id} />
       <AreaSettings hostId={props.host.id} />
     </>
   ) : category === 'models' ? (
-    isRemoteMode ? (
-      <ClientModeNotice
-        title={t('clientManagedModelsTitle')}
-        hint={t('clientManagedModelsHint', { url: remoteUrl || 'primary center' })}
-        onOpenGeneral={() => navigateCategory('general')}
-      />
-    ) : (
-      <ModelSettings hostId={props.host.id} wide={false} />
-    )
+    <ModelSettings hostId={props.host.id} wide={false} />
   ) : (
-    isRemoteMode ? (
-      <>
-        <ClientConnectionSettings hostId={props.host.id} onConnected={() => setSelectedMode(undefined)} />
-        <DatabaseSettings hostId={props.host.id} />
-      </>
-    ) : (
-      <>
-        <HostPairingSettings hostId={props.host.id} />
-        <DatabaseSettings hostId={props.host.id} />
-        <StoragePreferences />
-      </>
-    )
+    <>
+      <HostPairingSettings hostId={props.host.id} />
+      <DatabaseSettings hostId={props.host.id} />
+      <StoragePreferences />
+    </>
   );
 
   const footer = <SettingsFooter colors={colors} host={props.host} embedded={embedded} />;
@@ -524,24 +503,24 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
     </SettingsLook.Provider>;
   }
 
-  // Fallback for hosts without native tabs (or standalone preview): Follow-up's CategoryTabs / mobile CategoryList.
+  // Fallback for hosts without native tabs (or standalone preview): mode-scoped CategoryTabs / mobile CategoryList.
   const fallbackBody = compact ? (
     drilled ? (
       <>
-        <BackHeader title={categoryTitle(category)} onBack={() => setDrilled(false)} colors={colors} />
+        <BackHeader title={categoryTitle(category, settingsMode)} onBack={() => setDrilled(false)} colors={colors} />
         {!!leadLine && <Text style={{ ...look.font(-1), color: colors.foregroundMuted, paddingHorizontal: 4 }}>{leadLine}</Text>}
         {categoryBody}
         {footer}
       </>
     ) : (
       <>
-        <CategoryList summaries={summaries} onOpen={id => { writeCategory(id); setDrilled(true); }} />
+        <CategoryList categories={visibleCategories} summaries={summaries} onOpen={id => { writeCategory(id); setDrilled(true); }} />
         {footer}
       </>
     )
   ) : (
     <>
-      <CategoryTabs value={category} onChange={id => writeCategory(id)} alerts={derived.categoryAlerts} />
+      <CategoryTabs categories={visibleCategories} value={category} onChange={id => writeCategory(id)} alerts={derived.categoryAlerts} />
       {!!leadLine && <Text style={{ ...look.font(-1), color: colors.foregroundMuted, paddingHorizontal: 4, marginTop: -6 }}>{leadLine}</Text>}
       {categoryBody}
       {footer}

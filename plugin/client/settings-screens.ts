@@ -2,8 +2,9 @@ import { createElement, useEffect, type ComponentType } from 'react';
 import type { PluginClientContext, PluginSurfaceProps } from '@getpaseo/plugin/client';
 
 import {
-  categoryScreenId, deviceStorage, isSettingsCategory, PRIMARY_SETTINGS_SCREEN, readCategory,
-  resolveSettingsCategory, SETTINGS_CATEGORIES, writeCategory, type KeyValue, type SettingsCategory,
+  categoriesForMode, categoryScreenId, deviceStorage, PRIMARY_SETTINGS_SCREEN, readCategory,
+  resolveCategoryForMode, SETTINGS_CATEGORIES, writeCategory,
+  type KeyValue, type SettingsCategory, type SettingsCategoryItem, type SettingsMode,
 } from '../shared/settings-nav.ts';
 import { SESSION_WEAVER_ICON } from './brand.ts';
 
@@ -119,36 +120,67 @@ export function createSettings(
   store: KeyValue = deviceStorage,
 ) {
   const native = hasNativeSettingsTabs(client);
-  const removers = native
-    ? SETTINGS_CATEGORIES.map(cat => client.addSettingsScreen({
-        id: cat.screenId,
-        title: cat.title,
-        icon: cat.icon,
-        Component: (props: PluginSurfaceProps) =>
-          createElement(TabReveal, { ...props, category: cat.id, screen: Screen, tab: cat.screenId }),
-      }))
-    : [client.addSettingsScreen({
+  let currentMode: SettingsMode = 'local';
+  let disposed = false;
+
+  const registerCategory = (cat: SettingsCategoryItem) => client.addSettingsScreen({
+    id: cat.screenId,
+    title: cat.title,
+    icon: cat.icon,
+    Component: (props: PluginSurfaceProps) =>
+      createElement(TabReveal, { ...props, category: cat.id, screen: Screen, tab: cat.screenId }),
+  });
+
+  // Keep `General` (`collection`) registered continuously so Host ↔ Client mode switches never unmount the active General screen.
+  const primaryRemover = native
+    ? registerCategory(SETTINGS_CATEGORIES[0])
+    : client.addSettingsScreen({
         id: PRIMARY_SETTINGS_SCREEN,
         title: 'Session Weaver',
         icon: SESSION_WEAVER_ICON,
         Component: (props: PluginSurfaceProps) => createElement(Screen, { ...props, embedded: true }),
-      })];
+      });
+
+  let secondaryRemovers: Array<() => void | Promise<void>> = native
+    ? categoriesForMode('local').slice(1).map(registerCategory)
+    : [];
+
+  let swapQueue: Promise<void> = Promise.resolve();
+
+  const setMode = (nextMode: SettingsMode): Promise<void> => {
+    if (disposed || nextMode === currentMode) return swapQueue;
+    currentMode = nextMode;
+    if (!native) return swapQueue;
+    swapQueue = swapQueue.then(async () => {
+      if (disposed) return;
+      const toRemove = secondaryRemovers;
+      secondaryRemovers = [];
+      for (const remove of toRemove.reverse()) await remove();
+      if (disposed) return;
+      secondaryRemovers = categoriesForMode(currentMode).slice(1).map(registerCategory);
+    });
+    return swapQueue;
+  };
 
   const open = (requested?: unknown) => {
-    const resolved = isSettingsCategory(requested)
-      ? requested
-      : typeof requested === 'string' && requested.trim() !== ''
-        ? resolveSettingsCategory(requested)
-        : undefined;
-    if (resolved) writeCategory(resolved, store);
-    client.openSettings(native ? categoryScreenId(resolved ?? readCategory(store)) : PRIMARY_SETTINGS_SCREEN);
+    const raw = typeof requested === 'string' && requested.trim() !== '' ? requested : undefined;
+    const resolved = raw ? resolveCategoryForMode(raw, currentMode) : resolveCategoryForMode(readCategory(store), currentMode);
+    if (raw) writeCategory(resolved, store);
+    client.openSettings(native ? categoryScreenId(resolved) : PRIMARY_SETTINGS_SCREEN);
   };
 
   return {
     native,
+    mode: () => currentMode,
+    setMode,
     open,
     remove: async () => {
-      for (const remove of removers.reverse()) await remove();
+      disposed = true;
+      await swapQueue;
+      const toRemove = secondaryRemovers;
+      secondaryRemovers = [];
+      for (const remove of toRemove.reverse()) await remove();
+      await primaryRemover();
     },
   };
 }

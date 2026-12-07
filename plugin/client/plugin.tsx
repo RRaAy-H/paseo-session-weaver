@@ -1,5 +1,6 @@
 import type { PluginClientContext } from '@getpaseo/plugin/client';
 import { onboardingAct } from '../shared/onboarding.ts';
+import { centerStatus } from '../shared/settings.ts';
 import { SESSION_WEAVER_ICON } from './brand.ts';
 import { SettingsScreen } from './settings-screen.tsx';
 import { createSettings } from './settings-screens.ts';
@@ -16,9 +17,16 @@ export default function contribute(client: PluginClientContext) {
     <SettingsScreen
       {...props}
       openSettings={(category) => settings.open(category)}
+      onModeSync={(mode) => { void settings.setMode(mode); }}
       openHome={() => client.openScreen({ screenId: SCREENS.home })}
     />
   ));
+  // Align native settings tabs (`General | Sync` for Client Mode vs 5 tabs for Host Mode) immediately on plugin boot.
+  if (typeof client.rpc === 'function') {
+    void client.rpc(centerStatus, {})
+      .then((status) => { if (status.mode === 'remote' || status.mode === 'local') void settings.setMode(status.mode); })
+      .catch(() => undefined);
+  }
   const links = {
     openScreen: client.openScreen,
     openSettings: (id: string) => settings.open(id),
