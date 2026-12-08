@@ -1,9 +1,10 @@
+import { QueryClient } from '@tanstack/react-query';
 import { expect, test } from 'vitest';
 
 import { healthOf } from '../../src/domain/modules/read.ts';
 import { TEMPLATE_IDS } from '../../src/domain/modules/templates.ts';
 import { boardAddressRoute, projectRoute, recordRoute, sessionMapRoute } from '../client/base/address.ts';
-import { baseReadName, isStale } from '../client/base/data.ts';
+import { applyBaseChange, baseReadName, isStale } from '../client/base/data.ts';
 import { ago, layoutFor } from '../client/base/layout.ts';
 import { checkFixtures, createFakeBase } from '../preview/fake-base.ts';
 import { baseHome, baseModule, baseOperate, baseProject } from '../shared/base.ts';
@@ -55,12 +56,41 @@ test('a search follows the home page, since it reads across every project', () =
   expect(isStale(change({ projects: ['p_1'] }), key('search', { query: 'relay' }))).toBe(false);
 });
 
-test('a map read by its agent and the map queue follow a change of any session, having no address in their key', () => {
+test('a map read by its agent narrows to its resolved session once loaded, and in-flight session-map loads are never cancelled by base.changes', async () => {
   const byAgent = key('session-map', { agentId: 'agent-1', serverId: 'host-1' });
   expect(isStale(change({ sessions: ['s:ab12'] }), byAgent)).toBe(true);
   expect(isStale(change({ home: true }), byAgent)).toBe(false);
+  expect(isStale(change({ sessions: ['s:other'] }), byAgent, { value: { session: 's:ab12' } })).toBe(false);
+  expect(isStale(change({ sessions: ['s:ab12'] }), byAgent, { value: { session: 's:ab12' } })).toBe(true);
+  expect(isStale(change({ sessions: ['s:ab12'] }), byAgent, { value: null })).toBe(true);
   expect(isStale(change({ sessions: ['s:ab12'] }), key('map-queue', {}))).toBe(true);
   expect(isStale(change({ home: true }), key('map-queue', {}))).toBe(false);
+
+  const client = new QueryClient();
+  const trailing = new Set<string>();
+  let resolveFirst!: (val: { value: { session: string } }) => void;
+  let calls = 0;
+  const mapKey = ['task-base', 'host-1', 'session-map', { agentId: 'agent-1', serverId: 'host-1' }] as const;
+  const fetchPromise = client.fetchQuery({
+    queryKey: mapKey,
+    queryFn: () => {
+      calls += 1;
+      return new Promise<{ value: { session: string } }>((resolve) => {
+        resolveFirst = resolve;
+      });
+    },
+  });
+
+  // Rapid session broadcasts while the first load is in-flight must NOT cancel it.
+  applyBaseChange(client, 'host-1', change({ sessions: ['s:other1'] }), trailing);
+  applyBaseChange(client, 'host-1', change({ sessions: ['s:other2'] }), trailing);
+  expect(trailing.size).toBe(1);
+  expect(calls).toBe(1);
+
+  resolveFirst({ value: { session: 's:ab12' } });
+  await expect(fetchPromise).resolves.toEqual({ value: { session: 's:ab12' } });
+  expect(client.getQueryData(mapKey)).toEqual({ value: { session: 's:ab12' } });
+  client.clear();
 });
 
 test('every kind of evidence address opens the record viewer with the address as given', () => {

@@ -291,7 +291,12 @@ export class Scheduler {
   tick(): Promise<TickResult> {
     if (this.inFlight !== null) return Promise.resolve('busy');
     this.work = null;
+    let outcome: TickResult = 'idle';
     const run = this.step()
+      .then((res) => {
+        outcome = res;
+        return res;
+      })
       .catch((err: unknown): TickResult => {
         // Everything in here can throw too (logging, an exotic thrown value, the database); the timer must still never
         // see a rejection.
@@ -304,7 +309,10 @@ export class Scheduler {
           const message = `exception: ${describeError(err)}`;
           const work = this.work;
           this.setLastError(`调度出错：${message}`, null);
-          if (work === null) return 'idle';
+          if (work === null) {
+            outcome = 'idle';
+            return 'idle';
+          }
           if (work.kind === 'curate') this.curateFailed(work.now, work.ids, 'other', message);
           else if (work.kind === 'restage') this.restageFailed(work.now, work.ids, 'other', message);
           else if (work.kind === 'review') reviewFailure(this.db,this.deps.now(),work.job,message,true);
@@ -312,6 +320,7 @@ export class Scheduler {
           else if (work.kind === 'turn_headers') this.turnHeadersFailed(work.now, work.key, 'other', message);
           else if (work.kind === 'module') this.moduleFailed(work.now, work.job, 'other', message);
           else this.digestFailed(work.now, work.window, 'other', message);
+          outcome = 'skipped';
           return 'skipped';
         } catch (accountingErr) {
           try {
@@ -319,6 +328,7 @@ export class Scheduler {
           } catch {
             // As above.
           }
+          outcome = 'idle';
           return 'idle';
         }
       })
@@ -327,9 +337,33 @@ export class Scheduler {
         this.work = null;
         this.inFlight = null;
         this.chunkCounts = null;
+        if (this.timer !== null && outcome !== 'paused' && outcome !== 'idle' && outcome !== 'skipped' && this.shouldContinueImmediately()) {
+          queueMicrotask(() => void this.tick());
+        }
       });
     this.inFlight = run;
     return run;
+  }
+
+  /**
+   * True when user-facing Session Map work (an open Map panel, its turn headers, or an explicit `Weave now` / `Retry`
+   * run) is waiting and should start immediately instead of sitting idle until the next 30-second timer tick.
+   */
+  private shouldContinueImmediately(): boolean {
+    const now = this.deps.now().getTime();
+    if (this.weavingMode === 'paused') return false;
+    if (this.pausedUntil !== null && now < this.pausedUntil) return false;
+    try {
+      if (this.pickPriorityMapSession() !== null) return true;
+      if (this.pickPriorityTurnHeaderSession(now) !== null) return true;
+      if (this.manualWeaveRequested) {
+        if (pickSessionMap(this.db, false) !== null || pickSessionMap(this.db, true) !== null) return true;
+        this.manualWeaveRequested = false;
+      }
+      return false;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -556,6 +590,14 @@ export class Scheduler {
       return 'idle';
     }
 
+    // User-viewed Session Maps & their turn headers jump straight to the front so an open Map never waits behind
+    // background reviews, curations, or historical digests.
+    const priorityMap = this.pickPriorityMapSession();
+    if (priorityMap !== null) return this.sessionMap(now, priorityMap, true);
+
+    const priorityTurns = this.pickPriorityTurnHeaderSession(now);
+    if (priorityTurns !== null) return this.turnHeaders(now, priorityTurns, true);
+
     const deferred: number[] = [];
     for (;;) {
       const job = pickProjectReview(this.db,this.deps.now(),deferred);
@@ -589,9 +631,6 @@ export class Scheduler {
       if (question !== null) return this.triage(now, question);
     }
 
-    const priorityMap = this.pickPriorityMapSession();
-    if (priorityMap !== null) return this.sessionMap(now, priorityMap, true);
-
     const realtime = this.pickRealtime(now);
     if (realtime !== null) return this.digest(now, realtime);
 
@@ -599,17 +638,17 @@ export class Scheduler {
     const dueMap = pickSessionMap(this.db, false);
     if (dueMap !== null) return this.sessionMap(now, dueMap, false);
 
-    const priorityTurns = this.pickPriorityTurnHeaderSession(now);
-    if (priorityTurns !== null) return this.turnHeaders(now, priorityTurns, true);
-
     const moduleJob = this.fillModules ? this.pickModuleJob(now) : null;
     if (moduleJob !== null) return this.moduleStep(now, moduleJob);
 
-    const backfill = this.pickBackfill(now);
-    if (backfill !== null) return this.digest(now, backfill);
-
+    // Weave queued backfill Session Maps before starting the next historical digest so progress advances steadily
+    // instead of stalling at 0/N behind hundreds of backfill digest windows.
     const queuedMap = pickSessionMap(this.db, true);
     if (queuedMap !== null) return this.sessionMap(now, queuedMap);
+    this.manualWeaveRequested = false;
+
+    const backfill = this.pickBackfill(now);
+    if (backfill !== null) return this.digest(now, backfill);
 
     if (this.summarizeTurns) {
       const bgTurns = pickTurnHeaderSession(this.db, (key) => this.cooling(`turn_headers:${key}`, now), this.deps.now());
@@ -664,14 +703,12 @@ export class Scheduler {
       if (isPriority) {
         const stillDue = this.db.prepare('SELECT due_since FROM session_maps WHERE session_key=?').get(key) as { due_since: string | null } | undefined;
         if (!stillDue?.due_since) this.priorityMaps.delete(key);
-        if (this.timer !== null && (stillDue?.due_since || this.priorityTurnHeaders.has(key) || (this.weavingMode === 'on_demand' && this.manualWeaveRequested))) {
-          queueMicrotask(() => void this.tick());
-        }
       }
       return 'mapped';
     }
-    this.priorityMaps.delete(key);
+    // Transient pauses (429/529/auth) keep the session in `priorityMaps` so it resumes automatically after cooldown.
     if (isPausing(outcome.kind)) return this.pause(now, outcome.kind);
+    this.priorityMaps.delete(key);
     // The failure is counted on the session's map; after `MAP_MAX_FAILURES` it waits for the session's next digest,
     // which is also the success that makes this error stale.
     const message = `会话概要更新失败（${key}，${outcome.kind}）：${outcome.message}；连续 ${MAP_MAX_FAILURES} 次失败后等它的下一份摘要再试`;
@@ -704,9 +741,8 @@ export class Scheduler {
       this.backoffMs = BACKOFF_START_MS;
       this.sessionFailures.delete(`turn_headers:${key}`);
       this.recovered({ kind: 'turn_headers', key });
-      if (isPriority) {
-        if (outcome.remaining === 0) this.priorityTurnHeaders.delete(key);
-        else if (this.timer !== null) queueMicrotask(() => void this.tick());
+      if (isPriority && outcome.remaining === 0) {
+        this.priorityTurnHeaders.delete(key);
       }
       return 'mapped';
     }

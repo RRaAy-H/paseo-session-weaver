@@ -28,6 +28,8 @@ export const TURN_HEADER_ATTEMPTS = 3;
 export const TURN_HEADER_MAX_CJK_CHARS = 28;
 /** Hard upper bound in raw characters so long identifiers or URLs cannot blow out one sidebar line. */
 export const TURN_HEADER_MAX_CHARS = 96;
+/** Max time one Turn Headers model call may run before aborting so a hung worker cannot block the queue. */
+export const TURN_HEADERS_TIMEOUT_MS = 180_000;
 
 const USER_EXCERPT_CHARS = 450;
 const ASSISTANT_FIRST_EXCERPT_CHARS = 240;
@@ -429,6 +431,7 @@ export async function runTurnHeaders(
       ),
     ],
     maxTurns: TURN_HEADER_ATTEMPTS + 2,
+    timeoutMs: TURN_HEADERS_TIMEOUT_MS,
     keepsSourceLanguage: true,
   };
 

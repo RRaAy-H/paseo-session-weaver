@@ -1,7 +1,7 @@
 import type { PluginRpcContract, RpcOutput, SubscriptionEvent } from '@getpaseo/plugin';
 import { useRpc, useSubscription, type PluginClientContext, type PluginHostProps, type PluginSurfaceProps } from '@getpaseo/plugin/client';
-import { useQuery, useQueryClient, type QueryFilters, type UseQueryResult } from '@tanstack/react-query';
-import { createContext, createElement, useContext, useEffect, useState, type ReactElement, type ReactNode } from 'react';
+import { useQuery, useQueryClient, type QueryClient, type QueryFilters, type UseQueryResult } from '@tanstack/react-query';
+import { createContext, createElement, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import type { z } from 'zod';
 
 import { baseChanges, baseOperate } from '../../shared/base.ts';
@@ -33,13 +33,22 @@ export function BaseNavigationProvider({ openScreen, children }: Pick<Surface, '
   return createElement(BaseContext.Provider, { value: { ...surface, openScreen } }, children);
 }
 
+function resolvedSessionOf(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object' || !('value' in data)) return undefined;
+  const value = (data as { value?: unknown }).value;
+  if (!value || typeof value !== 'object' || !('session' in value)) return undefined;
+  const session = (value as { session?: unknown }).session;
+  return typeof session === 'string' && session !== '' ? session : undefined;
+}
+
 /**
  * Whether a `base.changes` event makes the read cached under `queryKey` (`[BASE_QUERY_PREFIX, host, read, input]`) stale. The
  * sessions of no project have no id to be named by, so any change of the home page covers them, and so does a search,
  * which reads across projects; a record follows the session it quotes, since a chapter still open and a turn in
- * progress grow. A map read by its agent has no address in its key, so any session's change may be its own.
+ * progress grow. An agent-keyed session map narrows to its exact resolved session address once loaded so unrelated
+ * agents streaming on other hosts never trigger unnecessary refetches.
  */
-export function isStale(change: Change, queryKey: readonly unknown[]): boolean {
+export function isStale(change: Change, queryKey: readonly unknown[], cachedData?: unknown): boolean {
   if (change === 'ready') return true;
   const read = String(queryKey[2]);
   const input = queryKey[3] as { id?: string; project?: string; session?: string; address?: string };
@@ -49,20 +58,69 @@ export function isStale(change: Change, queryKey: readonly unknown[]): boolean {
   if (read === 'project') return change.projects.includes(input.id!);
   if (read === 'sessions' && input.project === undefined) return change.home;
   if (read === 'module' || read === 'sessions' || read === 'project-changes') return change.projects.includes(input.project!);
-  if (read === 'session-map') return input.session === undefined ? change.sessions.length > 0 : change.sessions.includes(input.session);
+  if (read === 'session-map') {
+    if (input.session !== undefined) return change.sessions.includes(input.session);
+    const resolved = resolvedSessionOf(cachedData);
+    return resolved !== undefined ? change.sessions.includes(resolved) : change.sessions.length > 0;
+  }
   if (read === 'map-queue') return change.sessions.length > 0;
   if (read === 'record') return change.sessions.some((session) => input.address!.startsWith(session + '#'));
   return false;
+}
+
+/**
+ * Applies a `base.changes` invalidation to `cache` while protecting in-flight `session-map` reads from cancellation
+ * loops: active agents emit `sessions` every ~1s, so cancelling an in-flight Session Map fetch would strand slower or
+ * remote loads on "Loading…" indefinitely. Instead, in-flight `session-map` queries finish normally and run at most
+ * one coalesced trailing refetch once they settle.
+ */
+export function applyBaseChange(
+  cache: QueryClient,
+  hostId: string,
+  change: Change,
+  trailingMapRefetch: Set<string>,
+): void {
+  const otherStale: QueryFilters = {
+    queryKey: [BASE_QUERY_PREFIX, hostId],
+    predicate: (query) => String(query.queryKey[2]) !== 'session-map' && isStale(change, query.queryKey, query.state.data),
+  };
+  // A read in flight may hold a snapshot from before the change; it is dropped, not waited for.
+  void cache.cancelQueries(otherStale).then(() => cache.invalidateQueries(otherStale, { cancelRefetch: false }));
+
+  const mapQueries = cache.getQueryCache().findAll({
+    queryKey: [BASE_QUERY_PREFIX, hostId, 'session-map'],
+    predicate: (query) => isStale(change, query.queryKey, query.state.data),
+  });
+  for (const query of mapQueries) {
+    if (query.state.fetchStatus === 'fetching') {
+      trailingMapRefetch.add(query.queryHash);
+    } else {
+      void cache.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
+    }
+  }
 }
 
 /** Around every base screen: gives it the host's surface and keeps its reads current. */
 export function BaseSurface({ surface, children }: { surface: Surface; children: ReactNode }): ReactElement {
   const cache = useQueryClient();
   const hostId = surface.host.id;
+  const trailingMapRefetch = useRef(new Set<string>());
+  useEffect(() => {
+    const trailing = trailingMapRefetch.current;
+    const unsubscribe = cache.getQueryCache().subscribe((event) => {
+      if (event.type !== 'updated') return;
+      const hash = event.query.queryHash;
+      if (!trailing.has(hash) || event.query.state.fetchStatus === 'fetching') return;
+      trailing.delete(hash);
+      void cache.invalidateQueries({ queryKey: event.query.queryKey, exact: true }, { cancelRefetch: false });
+    });
+    return () => {
+      unsubscribe();
+      trailing.clear();
+    };
+  }, [cache]);
   useSubscription(baseChanges, {}, (change) => {
-    const stale: QueryFilters = { queryKey: [BASE_QUERY_PREFIX, hostId], predicate: (query) => isStale(change, query.queryKey) };
-    // A read in flight may hold a snapshot from before the change; it is dropped, not waited for.
-    void cache.cancelQueries(stale).then(() => cache.invalidateQueries(stale, { cancelRefetch: false }));
+    applyBaseChange(cache, hostId, change, trailingMapRefetch.current);
   });
   useEffect(() => {
     const clocked: QueryFilters = { queryKey: [BASE_QUERY_PREFIX, hostId], predicate: (query) => CLOCKED_READS.includes(String(query.queryKey[2])) };

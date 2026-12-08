@@ -751,3 +751,66 @@ test('base.map-queue breaks Session Map progress down by device and includes act
     expect.objectContaining({ host: 'gx10', mapped: 0, due: 0, stopped: 0, unmapped: 0, total: 0 }),
   ]));
 });
+
+test('base.session-map surfaces live weaving status (weaving, queued, failed, paused, cooling_down, model_disabled, unloaded, ready).', async () => {
+  const baseActivity = {
+    enabled: true,
+    weavingMode: 'auto' as 'auto' | 'on_demand' | 'paused',
+    activeKind: null as 'map' | 'curate' | null,
+    activeSessionKey: null as string | null,
+    activeProjectId: null,
+    aheadReviews: 0,
+    aheadCurates: 0,
+    aheadRealtimeDigests: 0,
+    aheadModules: 0,
+    aheadBackfillDigests: 0,
+    pausedUntil: null as string | null,
+    pauseReason: null as string | null,
+    lastError: null as string | null,
+  };
+  let activity = { ...baseActivity };
+  const localHandle = vi.fn();
+  registerBase({ handle: localHandle }, {
+    center: async () => ({ db: center.db, feed, sources: { config, startedAt: center.now } }),
+    writer: async () => ({ db: center.db, deps, scheduler }),
+    schedulerActivity: () => activity,
+    now: () => center.now,
+    whenReady: () => () => {},
+  });
+  const [contract, invoke] = localHandle.mock.calls.find(([rpc]) => rpc.name === 'base.session-map')!;
+  const readMap = async (session = address) => contract.output.parse(await invoke(contract.input.parse({ session }))).value;
+
+  // Ready when mapped and caught up.
+  expect((await readMap()).weaving).toEqual({ state: 'ready' });
+
+  // Active weaving on this session.
+  activity = { ...baseActivity, activeKind: 'map', activeSessionKey: KEY };
+  expect((await readMap()).weaving).toEqual({ state: 'weaving' });
+
+  // Queued behind another in-flight job.
+  center.db.prepare('UPDATE session_maps SET due_since=?, failures=0 WHERE session_key=?').run(center.now.toISOString(), KEY);
+  activity = { ...baseActivity, activeKind: 'curate', activeSessionKey: null };
+  expect((await readMap()).weaving).toEqual({ state: 'queued', ahead: 1 });
+
+  // Failed after MAP_MAX_FAILURES.
+  center.db.prepare('UPDATE session_maps SET failures=3 WHERE session_key=?').run(KEY);
+  activity = { ...baseActivity, lastError: 'Worker timed out' };
+  expect((await readMap()).weaving).toEqual({ state: 'failed', failures: 3, last_error: 'Worker timed out' });
+
+  // Paused and cooling down while map is due.
+  center.db.prepare('UPDATE session_maps SET failures=0 WHERE session_key=?').run(KEY);
+  activity = { ...baseActivity, weavingMode: 'paused' };
+  expect((await readMap()).weaving).toEqual({ state: 'paused' });
+  activity = { ...baseActivity, pausedUntil: '2026-11-06T12:05:00.000Z', pauseReason: '限流（429）' };
+  expect((await readMap()).weaving).toEqual({ state: 'cooling_down', paused_until: '2026-11-06T12:05:00.000Z', reason: '限流（429）' });
+
+  // Disabled analysis model.
+  activity = { ...baseActivity, enabled: false };
+  expect((await readMap()).weaving).toEqual({ state: 'model_disabled' });
+
+  // Unloaded closed session with 0 turns.
+  center.db.prepare("INSERT INTO sessions(key, title, lifecycle) VALUES ('codex:unloaded1', 'Old chat', 'ended')").run();
+  center.db.prepare("INSERT INTO session_sources(source_id, external_id, session_key, live_status, lifecycle, content_state) VALUES (?, 'agent-old', 'codex:unloaded1', 'unknown', 'ended', 'unloaded')").run(OTHER_SOURCE);
+  activity = { ...baseActivity };
+  expect((await readMap('s:unloaded1')).weaving).toEqual({ state: 'unloaded' });
+});

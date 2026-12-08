@@ -1,5 +1,6 @@
 import type { RpcOutput } from '@getpaseo/plugin';
 
+import { localTime } from '../../../src/shared/board-time.ts';
 import type { baseSessionMap } from '../../shared/base.ts';
 
 // Pure Session Map domain model: contract types, timestamp/turn formatting, topic palette & filtering,
@@ -14,7 +15,8 @@ const MIN_HISTORY_TITLE_OPACITY = 0.38;
 const HISTORY_TITLE_OPACITY_SPAN = 0.5;
 
 export const REWEAVE_POLL_INTERVAL_MS = 3_500;
-export const REWEAVE_TIMEOUT_MS = 120_000;
+export const WEAVING_POLL_INTERVAL_MS = 4_000;
+export const REWEAVE_TIMEOUT_MS = 180_000;
 
 /**
  * Eight rich, high-contrast hues assigned in order of first appearance within a session, engineered for
@@ -370,4 +372,135 @@ export function advanceReweave(
 export function reweaveNoteOf(state: ReweaveState): ReweaveNote {
   if (state.status === 'idle') return null;
   return state.status;
+}
+
+export type SessionMapWeaving = NonNullable<SessionMap['weaving']>;
+export type SessionMapWeavingAction = 'weave' | 'retry' | 'resume' | 'open_models' | 'open_sync' | 'open_projects';
+
+export type SessionMapWeavingNotice = {
+  state: SessionMapWeaving['state'];
+  tone: 'muted' | 'accent' | 'warning';
+  title: string;
+  detail: string;
+  action?: { kind: SessionMapWeavingAction; label: string };
+  shouldPoll: boolean;
+};
+
+function concisePauseCause(reason: string | null | undefined): string | null {
+  if (!reason) return null;
+  const trimmed = reason.trim();
+  if (!trimmed) return null;
+  if (/限流|429|rate_limit/i.test(trimmed)) return 'Rate limited (429)';
+  if (/过载|529|overloaded/i.test(trimmed)) return 'Model overloaded (529)';
+  if (/鉴权|auth|token/i.test(trimmed)) return 'Auth expired';
+  return trimmed.replace(/[，,]\s*\d{4}-\d{2}-\d{2}T[\d:]+Z\s*恢复$/, '').trim() || null;
+}
+
+function compactError(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const oneLine = raw.replace(/\s+/g, ' ').trim();
+  if (!oneLine) return null;
+  return oneLine.length > 160 ? oneLine.slice(0, 159).trimEnd() + '…' : oneLine;
+}
+
+/**
+ * Turns `SessionMap.weaving` into a clear, actionable status notice for the Session Map panel so users
+ * immediately see whether a map is actively weaving, queued, paused, cooling down, failed, or waiting
+ * on history import rather than staring at a static "No map yet".
+ */
+export function summarizeSessionMapWeaving(
+  map: Pick<SessionMap, 'chapters' | 'turns' | 'weaving'>,
+  now: Date = new Date(),
+): SessionMapWeavingNotice | null {
+  const weaving = map.weaving;
+  if (!weaving || weaving.state === 'ready') return null;
+  const hasChapters = map.chapters.length > 0;
+
+  switch (weaving.state) {
+    case 'weaving':
+      return {
+        state: 'weaving',
+        tone: 'accent',
+        title: 'Weaving session map…',
+        detail: hasChapters
+          ? 'Updating chapters with your latest turns…'
+          : 'Building overview and chapters for this session. They appear here automatically.',
+        shouldPoll: true,
+      };
+    case 'queued':
+      return {
+        state: 'queued',
+        tone: 'accent',
+        title: 'Queued for weaving…',
+        detail: (weaving.ahead ?? 0) > 0
+          ? 'Finishing the current analysis call — this session is next.'
+          : 'Starting Session Map weaving shortly…',
+        shouldPoll: true,
+      };
+    case 'model_disabled':
+      return {
+        state: 'model_disabled',
+        tone: 'warning',
+        title: 'Analysis model disabled',
+        detail: 'Enable a model provider in Settings → Models so Session Weaver can build Session Maps.',
+        action: { kind: 'open_models', label: 'Open Models' },
+        shouldPoll: false,
+      };
+    case 'paused':
+      return {
+        state: 'paused',
+        tone: 'warning',
+        title: 'Context weaving is paused',
+        detail: 'Resume context weaving to build or update this Session Map.',
+        action: { kind: 'resume', label: 'Resume' },
+        shouldPoll: false,
+      };
+    case 'cooling_down': {
+      const cause = concisePauseCause(weaving.reason);
+      const until = weaving.paused_until ? localTime(weaving.paused_until, now) : null;
+      return {
+        state: 'cooling_down',
+        tone: 'warning',
+        title: 'Weaving temporarily paused',
+        detail: until
+          ? `Auto-paused until ${until}${cause ? ` (${cause})` : ''} — resumes automatically or click Resume now.`
+          : `Auto-paused${cause ? ` (${cause})` : ''} — resumes automatically or click Resume now.`,
+        action: { kind: 'resume', label: 'Resume now' },
+        shouldPoll: true,
+      };
+    }
+    case 'failed': {
+      const err = compactError(weaving.last_error);
+      return {
+        state: 'failed',
+        tone: 'warning',
+        title: 'Weaving stopped after repeated failures',
+        detail: err
+          ? `Last error: ${err}`
+          : 'The Session digest model failed to produce a valid map 3 times in a row. Check Settings → Models or retry.',
+        action: { kind: hasChapters ? 'retry' : 'weave', label: 'Retry' },
+        shouldPoll: false,
+      };
+    }
+    case 'unloaded':
+      return {
+        state: 'unloaded',
+        tone: 'muted',
+        title: 'Past conversation not imported',
+        detail: 'This closed session has not been imported yet. Turn on Import past conversations in Settings to collect and map older sessions.',
+        action: { kind: 'open_sync', label: 'Open settings' },
+        shouldPoll: false,
+      };
+    case 'waiting_turn':
+      if (hasChapters) return null;
+      return {
+        state: 'waiting_turn',
+        tone: 'muted',
+        title: map.turns === 0 ? 'Waiting for first turn…' : 'Waiting for turn to finish…',
+        detail: map.turns === 0
+          ? 'Turns appear here automatically once the agent exchanges its first messages.'
+          : 'Chapters weave automatically once the agent finishes its current reply.',
+        shouldPoll: true,
+      };
+  }
 }

@@ -25,13 +25,15 @@ import { listSessions, mergeTarget } from '../../src/server/sessions-repo.ts';
 import { assignShortIds } from '../../src/shared/session-key.ts';
 import type { StreamMessage } from '../../src/shared/stream-protocol.ts';
 import {
-  mapQueue, mapQueueProgress, queueMapBackfill, readMapLanguage, retryFailedMaps, reweaveSessionMap, writeMapLanguage,
+  MAP_MAX_FAILURES, mapQueue, mapQueueProgress, queueMapBackfill, readMapLanguage, retryFailedMaps, reweaveSessionMap, writeMapLanguage,
 } from '../../src/understand/chapters.ts';
 import type { SchedulerActivity } from '../../src/understand/scheduler.ts';
 import {
   baseAreas, baseAreasWrite, baseBriefing, baseChanges, baseHome, baseMapQueue, baseModule, baseOperate, baseProject, baseProjectChanges, baseRecord, baseSearch,
   baseSeen, baseSessionMap, baseSessions, baseWorkspace, boardCitationLabels, boardOverview, boardSessionMaps, boardSync,
+  type sessionMapWeaving,
 } from '../shared/base.ts';
+import type { z } from 'zod';
 
 import { readBoardSource } from './board-source.ts';
 import { citationLabels } from './citation-labels.ts';
@@ -99,6 +101,80 @@ function changeOf(db: DatabaseSync, message: StreamMessage, sessionKeys: string[
   const shortIds = assignShortIds(db.prepare('SELECT key FROM sessions').all().map((session) => String(session.key)));
   // A session that is gone has no address left to read.
   return { home: true, projects, sessions: sessionKeys.flatMap((key) => (shortIds.has(key) ? ['s:' + shortIds.get(key)] : [])) };
+}
+
+type SessionMapWeaving = z.output<typeof sessionMapWeaving>;
+
+/** Live Session Map weaving/queue/failure state for one session, surfaced directly inside the Session Map panel. */
+function sessionMapWeavingStatus(
+  db: DatabaseSync,
+  sessionKey: string,
+  map: { chapters: readonly unknown[]; turns: number; turns_behind: number },
+  activity: SchedulerActivity,
+): SessionMapWeaving {
+  const mapRow = db
+    .prepare('SELECT due_since, failures FROM session_maps WHERE session_key=?')
+    .get(sessionKey) as { due_since: string | null; failures: number } | undefined;
+  const failures = mapRow?.failures ?? 0;
+  const isDue = mapRow?.due_since !== null && mapRow?.due_since !== undefined;
+  const needsMap = map.chapters.length === 0 || map.turns_behind > 0 || isDue;
+
+  if (map.turns === 0) {
+    const source = db
+      .prepare(
+        `SELECT EXISTS (SELECT 1 FROM session_sources WHERE session_key=? AND content_state='unloaded') AS has_unloaded,
+                (SELECT lifecycle FROM sessions WHERE key=?) AS lifecycle`,
+      )
+      .get(sessionKey, sessionKey) as { has_unloaded: number; lifecycle: string | null } | undefined;
+    if (source && (source.has_unloaded === 1 || (source.lifecycle !== null && source.lifecycle !== 'live'))) {
+      return { state: 'unloaded' };
+    }
+    return { state: 'waiting_turn' };
+  }
+
+  if (!activity.enabled) {
+    return needsMap ? { state: 'model_disabled' } : { state: 'ready' };
+  }
+
+  if ((activity.activeKind === 'map' || activity.activeKind === 'turn_headers') && activity.activeSessionKey === sessionKey) {
+    return { state: 'weaving' };
+  }
+
+  if (failures >= MAP_MAX_FAILURES) {
+    return {
+      state: 'failed',
+      failures,
+      ...(activity.lastError ? { last_error: activity.lastError } : {}),
+    };
+  }
+
+  if (activity.weavingMode === 'paused' && needsMap) {
+    return { state: 'paused' };
+  }
+
+  if (activity.pausedUntil && needsMap) {
+    return {
+      state: 'cooling_down',
+      paused_until: activity.pausedUntil,
+      ...(activity.pauseReason ? { reason: activity.pauseReason } : {}),
+    };
+  }
+
+  if (isDue) {
+    const busyElsewhere = activity.activeKind !== null && activity.activeSessionKey !== sessionKey;
+    return {
+      state: 'queued',
+      ahead: busyElsewhere ? 1 : 0,
+      ...(failures > 0 ? { failures } : {}),
+      ...(failures > 0 && activity.lastError ? { last_error: activity.lastError } : {}),
+    };
+  }
+
+  if (map.chapters.length === 0 || map.turns_behind > 0) {
+    return { state: 'waiting_turn' };
+  }
+
+  return { state: 'ready' };
 }
 
 export function registerBase(server: Pick<PluginServerContext, 'handle'>, options: BaseOptions): void {
@@ -175,6 +251,9 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
     const map = getSessionMap(db, now, key);
     const { nodes, active_goal, turn_headers } = extractSessionExtras(db, key, map);
     options.onSessionMapViewed?.(key);
+    const weaving = options.schedulerActivity
+      ? sessionMapWeavingStatus(db, key, map, options.schedulerActivity())
+      : undefined;
     return {
       ...map,
       nodes,
@@ -182,6 +261,7 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
       turn_headers,
       projects: sessionLinks(db).get(key) ?? [],
       agent: (db.prepare(agentObservation).get(key) as { agentId: string; serverId: string } | undefined) ?? null,
+      ...(weaving ? { weaving } : {}),
     };
   }));
   server.handle(baseProjectChanges, ({ project }) => read(({ db }, now) => projectChanges(db, now, project)));

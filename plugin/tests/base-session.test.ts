@@ -6,7 +6,7 @@ import {
   advanceReweave, CHAPTER_TAG_PALETTE, chaptersSignature, chapterTopicOf, collectChapterTopics,
   filterChaptersByTopic, groupByTurn, IDLE_REWEAVE_STATE, liveRoadmapChildren, normalizeTopicKey, railDotOpacity,
   railTitleOpacity, REWEAVE_TIMEOUT_MS, reweaveNoteOf, roadmapChildren, shortTurnSpan, stamp, startReweave,
-  timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
+  summarizeSessionMapWeaving, timeSpan, turnOf, turnSpan, type MapChapter, type SessionNode,
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
 import { baseMapQueue, baseSessionMap } from '../shared/base.ts';
@@ -292,4 +292,55 @@ test('pure reweave state machine tracks paused, empty-wipe completion, signature
   // Path C: stalled or identical rebuild without empty wipe times out cleanly instead of polling forever.
   expect(advanceReweave(weaving, initialChapters, 1000 + REWEAVE_TIMEOUT_MS - 1)).toBe(weaving);
   expect(advanceReweave(weaving, initialChapters, 1000 + REWEAVE_TIMEOUT_MS)).toBe(IDLE_REWEAVE_STATE);
+});
+
+test('summarizeSessionMapWeaving maps every server weaving state to an actionable status notice', () => {
+  const emptyChapters = [] as never[];
+  const oneChapter = [{}] as never[];
+
+  expect(summarizeSessionMapWeaving({ chapters: oneChapter, turns: 4, weaving: { state: 'ready' } }, CLOCK)).toBeNull();
+  expect(summarizeSessionMapWeaving({ chapters: oneChapter, turns: 4 }, CLOCK)).toBeNull();
+
+  const weaving = summarizeSessionMapWeaving({ chapters: emptyChapters, turns: 4, weaving: { state: 'weaving' } }, CLOCK);
+  expect(weaving).toMatchObject({ state: 'weaving', tone: 'accent', shouldPoll: true });
+
+  const queuedAhead = summarizeSessionMapWeaving({ chapters: emptyChapters, turns: 4, weaving: { state: 'queued', ahead: 1 } }, CLOCK);
+  expect(queuedAhead).toMatchObject({ state: 'queued', tone: 'accent', shouldPoll: true });
+  expect(queuedAhead?.detail).toContain('Finishing the current analysis call');
+
+  const disabled = summarizeSessionMapWeaving({ chapters: emptyChapters, turns: 4, weaving: { state: 'model_disabled' } }, CLOCK);
+  expect(disabled).toMatchObject({ state: 'model_disabled', tone: 'warning', shouldPoll: false, action: { kind: 'open_models' } });
+
+  const paused = summarizeSessionMapWeaving({ chapters: emptyChapters, turns: 4, weaving: { state: 'paused' } }, CLOCK);
+  expect(paused).toMatchObject({ state: 'paused', tone: 'warning', shouldPoll: false, action: { kind: 'resume' } });
+
+  const cooling = summarizeSessionMapWeaving({
+    chapters: emptyChapters,
+    turns: 4,
+    weaving: { state: 'cooling_down', paused_until: '2026-12-01T09:35:00Z', reason: '限流（429），2026-12-01T09:35:00Z 恢复' },
+  }, CLOCK);
+  expect(cooling).toMatchObject({ state: 'cooling_down', tone: 'warning', shouldPoll: true, action: { kind: 'resume' } });
+  expect(cooling?.detail).toContain('Rate limited (429)');
+
+  const failedEmpty = summarizeSessionMapWeaving({
+    chapters: emptyChapters,
+    turns: 4,
+    weaving: { state: 'failed', failures: 3, last_error: 'Worker timed out' },
+  }, CLOCK);
+  expect(failedEmpty).toMatchObject({ state: 'failed', tone: 'warning', shouldPoll: false, action: { kind: 'weave', label: 'Retry' } });
+  expect(failedEmpty?.detail).toContain('Worker timed out');
+
+  const failedWithChapters = summarizeSessionMapWeaving({
+    chapters: oneChapter,
+    turns: 6,
+    weaving: { state: 'failed', failures: 3 },
+  }, CLOCK);
+  expect(failedWithChapters?.action).toEqual({ kind: 'retry', label: 'Retry' });
+
+  const unloaded = summarizeSessionMapWeaving({ chapters: emptyChapters, turns: 0, weaving: { state: 'unloaded' } }, CLOCK);
+  expect(unloaded).toMatchObject({ state: 'unloaded', tone: 'muted', shouldPoll: false, action: { kind: 'open_sync' } });
+
+  const waiting = summarizeSessionMapWeaving({ chapters: emptyChapters, turns: 1, weaving: { state: 'waiting_turn' } }, CLOCK);
+  expect(waiting).toMatchObject({ state: 'waiting_turn', tone: 'muted', shouldPoll: true });
+  expect(summarizeSessionMapWeaving({ chapters: oneChapter, turns: 2, weaving: { state: 'waiting_turn' } }, CLOCK)).toBeNull();
 });

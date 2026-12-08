@@ -123,6 +123,25 @@ const roadmapNode = z.object({
   match_texts: texts,
 });
 const turnHeader = z.object({ turn: z.int(), title: text });
+export const sessionMapWeavingState = z.enum([
+  'ready',
+  'weaving',
+  'queued',
+  'waiting_turn',
+  'unloaded',
+  'model_disabled',
+  'paused',
+  'cooling_down',
+  'failed',
+]);
+export const sessionMapWeaving = z.object({
+  state: sessionMapWeavingState,
+  failures: count.optional(),
+  ahead: count.optional(),
+  paused_until: optionalText.optional(),
+  reason: optionalText.optional(),
+  last_error: optionalText.optional(),
+});
 /**
  * A session's map, by its address (`s:<short>`) or by the Paseo agent that runs it: the header and the chapters, each
  * statement with the turns it rests on; item-level roadmap nodes for jumping directly into Paseo's chat window; the
@@ -136,6 +155,7 @@ export const baseSessionMap = read('session-map', z.union([z.strictObject({ sess
   active_goal: optionalText.default(null),
   turn_headers: turnHeader.array().default([]),
   projects: z.object({ id, title: text }).array(), agent: agent.nullable(),
+  weaving: sessionMapWeaving.optional(),
 }).nullable());
 
 /**

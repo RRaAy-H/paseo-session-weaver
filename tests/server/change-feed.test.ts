@@ -167,12 +167,18 @@ test('a finished agent the user has now opened emits sessions though its status 
   expect(diffFeed(db, toReview, read())).toEqual([{ type: 'sessions' }]);
 });
 
-test('a rewritten session map emits sessions', () => {
+test('a rewritten session map or updated map queue/failure count emits sessions', () => {
   snapshot('idle');
   db.prepare("INSERT INTO session_maps (session_key, as_of_turn, updated_at) VALUES (?, 1, ?)").run(CLAUDE_KEY, T0);
   const s0 = read();
   db.prepare('UPDATE session_maps SET as_of_turn = 2, updated_at = ? WHERE session_key = ?').run(after(5).toISOString(), CLAUDE_KEY);
-  expect(diffFeed(db, s0, read())).toEqual([{ type: 'sessions' }]);
+  const s1 = read();
+  expect(diffFeed(db, s0, s1)).toEqual([{ type: 'sessions' }]);
+  db.prepare('UPDATE session_maps SET due_since = ? WHERE session_key = ?').run(after(10).toISOString(), CLAUDE_KEY);
+  const s2 = read();
+  expect(diffFeed(db, s1, s2)).toEqual([{ type: 'sessions' }]);
+  db.prepare('UPDATE session_maps SET failures = 3 WHERE session_key = ?').run(CLAUDE_KEY);
+  expect(diffFeed(db, s2, read())).toEqual([{ type: 'sessions' }]);
 });
 
 test('a listener that asks is told which sessions changed; a plain one gets the message alone', () => {

@@ -383,7 +383,7 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
 
   const aheadTotal = p.dueLive > 0
     ? p.aheadReviews + p.aheadCurates + p.aheadRealtimeDigests
-    : p.aheadReviews + p.aheadCurates + p.aheadRealtimeDigests + p.aheadModules + p.aheadBackfillDigests;
+    : p.aheadReviews + p.aheadCurates + p.aheadRealtimeDigests + p.aheadModules;
   const badge: MapQueueSummary['badge'] = counts.stopped > 0
     ? { label: `${counts.stopped} stopped`, tone: 'warning' }
     : { label: percent !== null ? `Weaving · ${percent}%` : `${counts.due} queued`, tone: 'accent' };

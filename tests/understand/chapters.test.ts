@@ -8,6 +8,7 @@ import {
   KEY_MOMENTS_MAX,
   MAP_ATTEMPTS,
   MAP_MAX_FAILURES,
+  MAP_TIMEOUT_MS,
   mapSlice,
   mapViolations,
   normalizeChapterTag,
@@ -24,7 +25,7 @@ import {
   titleLength,
   writeMapLanguage,
 } from '../../src/understand/chapters.ts';
-import { buildTurnHeadersPrompt } from '../../src/understand/turn-headers.ts';
+import { buildTurnHeadersPrompt, TURN_HEADERS_TIMEOUT_MS } from '../../src/understand/turn-headers.ts';
 import type { MapDraft, MapSlice } from '../../src/understand/chapters.ts';
 import { MIN_DIGEST_CHARS, nextWindow, runDigest } from '../../src/understand/digest.ts';
 import type { LlmCall, LlmResult, LlmRunner } from '../../src/understand/llm.ts';
@@ -603,6 +604,114 @@ describe('on-demand Session Map prioritization', () => {
     await turnsThrough(3);
     center.db.prepare('UPDATE session_maps SET due_since=?, failures=? WHERE session_key=?').run(center.now.toISOString(), MAP_MAX_FAILURES, key);
     expect(requestSessionMapNow(center.db, center.now, key)).toBe(false);
+  });
+
+  test('priorityMap preempts curation, preserves priority across 429 cooldowns, chains immediately after in-flight work, and weaves queued backfill maps before backfill digests', async () => {
+    await turnsThrough(2, ' with enough content'.repeat(MIN_DIGEST_CHARS / 10));
+    expect(MAP_TIMEOUT_MS).toBe(180_000);
+    expect(TURN_HEADERS_TIMEOUT_MS).toBe(180_000);
+
+    // Queue an uncurated batch that would normally run first in Auto mode.
+    const createdAt = new Date(center.now.getTime() - 10 * 60_000).toISOString();
+    for (let i = 0; i < 8; i++) {
+      center.db.prepare(
+        `INSERT INTO digests (session_key, chunk_ids, json, model, ts_start, ts_end, backfill, trivial, skipped, curated, created_at)
+         VALUES (?, '[]', '{"topics":[],"decisions":[],"session_state":{"goal":"g","state":"s","waiting_on":null,"next":null,"note":null},"progress":[],"todos_added":[],"todos_done":[],"blockers":[],"open_questions":[],"trivial":false}', ?, ?, ?, 0, 0, 0, 0, ?)`,
+      ).run(key, MODEL, createdAt, createdAt, createdAt);
+    }
+
+    const calls: LlmCall[] = [];
+    let rateLimitFirstMap = true;
+    const runner: LlmRunner = async (call) => {
+      calls.push(call);
+      if (call.tools?.[0]?.name === 'write_session_map') {
+        expect(call.timeoutMs).toBe(MAP_TIMEOUT_MS);
+        if (rateLimitFirstMap) {
+          rateLimitFirstMap = false;
+          return { ok: false, kind: 'rate_limit', message: '429 rate limit', durationMs: 1 };
+        }
+        await call.tools[0].handler(draftOf([chapter(1, 2)]));
+        return SUCCESS;
+      }
+      return SUCCESS;
+    };
+
+    const s = new Scheduler(center.db, deps, runner, { digest: MODEL, curate: MODEL });
+    s.setWeavingMode('on_demand');
+    s.prioritizeSessionMap(key);
+
+    // First attempt hits 429; key MUST stay in priorityMaps so it resumes once cooldown ends.
+    expect(await s.tick()).toBe('paused');
+    center.advance(120_000);
+    expect(await s.tick()).toBe('mapped');
+    expect(calls.filter((c) => c.tools?.[0]?.name === 'write_session_map')).toHaveLength(2);
+
+    // In Auto mode, a newly prioritized map preempts pending curation.
+    await turnsThrough(3);
+    s.setWeavingMode('auto');
+    s.prioritizeSessionMap(key);
+    const autoCalls: string[] = [];
+    const sAuto = new Scheduler(center.db, deps, async (call) => {
+      autoCalls.push(call.tools?.[0]?.name === 'write_session_map' ? 'map' : call.role);
+      if (call.tools?.[0]?.name === 'write_session_map') await call.tools[0].handler(draftOf([chapter(1, 3)]));
+      return SUCCESS;
+    }, { digest: MODEL, curate: MODEL });
+    sAuto.prioritizeSessionMap(key);
+    expect(await sAuto.tick()).toBe('mapped');
+    expect(autoCalls).toEqual(['map']);
+
+    // Queued backfill map runs before historical backfill digest chunks (once realtime chunks are cleared).
+    center.db.prepare('UPDATE digests SET curated=1').run();
+    center.db.prepare('UPDATE chunks SET digested=1 WHERE backfill=0').run();
+    center.db.prepare("INSERT INTO sessions(key, lifecycle) VALUES ('codex:bf0001', 'ended')").run();
+    center.db.prepare("INSERT INTO turns(session_key, n, first_key, last_key, tool_calls, tool_failures, has_user) VALUES ('codex:bf0001', 1, 'm:1', 'm:1', 0, 0, 1)").run();
+    center.db.prepare(
+      `INSERT INTO chunks (session_key, kind, offset_start, offset_end, ts_start, ts_end, text, backfill, digested, received_at)
+       VALUES ('codex:bf0001', 'transcript', 0, 1000, ?, ?, ?, 1, 0, ?)`,
+    ).run(createdAt, createdAt, 'x'.repeat(MIN_DIGEST_CHARS + 50), createdAt);
+    center.db.prepare("INSERT INTO session_maps (session_key, due_since, backfill, updated_at) VALUES ('codex:bf0001', ?, 1, ?)").run(createdAt, createdAt);
+
+    const bfOrder: string[] = [];
+    const sBf = new Scheduler(center.db, deps, async (call) => {
+      bfOrder.push(call.tools?.[0]?.name === 'write_session_map' ? 'map' : call.role);
+      if (call.tools?.[0]?.name === 'write_session_map') await call.tools[0].handler(draftOf([chapter(1, 1)]));
+      return { ...SUCCESS, structured: { topics: [], decisions: [], progress: [], todos_added: [], todos_done: [], blockers: [], open_questions: [], trivial: true, session_state: { goal: 'g', state: 's', waiting_on: null, next: null, note: null } } };
+    }, { digest: MODEL, curate: MODEL });
+    expect(await sBf.tick()).toBe('mapped');
+    expect(bfOrder).toEqual(['map']);
+
+    // Immediate chaining: when an in-flight curate finishes while a priority map is waiting, scheduler chains without waiting TICK_MS.
+    await turnsThrough(4);
+    center.db.prepare(
+      `INSERT INTO digests (session_key, chunk_ids, json, model, ts_start, ts_end, backfill, trivial, skipped, curated, created_at)
+       VALUES (?, '[]', '{"topics":[],"decisions":[],"session_state":{"goal":"g","state":"s","waiting_on":null,"next":null,"note":null},"progress":[],"todos_added":[],"todos_done":[],"blockers":[],"open_questions":[],"trivial":false}', ?, ?, ?, 0, 0, 0, 0, ?)`,
+    ).run(key, MODEL, createdAt, createdAt, createdAt);
+
+    let releaseCurate!: () => void;
+    const chained: string[] = [];
+    const sChain = new Scheduler(center.db, deps, async (call) => {
+      const kind = call.tools?.[0]?.name === 'write_session_map' ? 'map' : call.role;
+      chained.push(kind);
+      if (kind === 'curate') {
+        await new Promise<void>((resolve) => { releaseCurate = resolve; });
+        return SUCCESS;
+      }
+      if (call.tools?.[0]?.name === 'write_session_map') await call.tools[0].handler(draftOf([chapter(1, 4)]));
+      return SUCCESS;
+    }, { digest: MODEL, curate: MODEL });
+    sChain.start();
+    try {
+      const curateTick = sChain.tick();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      sChain.prioritizeSessionMap(key);
+      releaseCurate();
+      await curateTick;
+      // Allow chained microtask + async map call to complete without advancing any 30s timer.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(chained).toEqual(['curate', 'map']);
+    } finally {
+      await sChain.stop();
+    }
   });
 });
 

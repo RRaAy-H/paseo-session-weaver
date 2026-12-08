@@ -37,6 +37,8 @@ export const SENTENCE_MAX_CHARS = 200;
 export const MAP_ATTEMPTS = 3;
 /** Rejected updates after which a session waits for its next digest. */
 export const MAP_MAX_FAILURES = 3;
+/** Max time one Session Map model call may run before aborting so a hung worker cannot block the queue for 10 minutes. */
+export const MAP_TIMEOUT_MS = 180_000;
 
 /** Output language preference for Session Maps and Level-2 turn headers, persisted in SQLite `settings`. */
 export const MAP_LANGUAGES = ['auto', 'zh', 'en'] as const;
@@ -384,6 +386,7 @@ export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: 
     ],
     // One turn per submission, one to finish, one spare for a model that speaks before it submits.
     maxTurns: MAP_ATTEMPTS + 2,
+    timeoutMs: MAP_TIMEOUT_MS,
     keepsSourceLanguage: true,
   };
   const result = await runner(call);
