@@ -106,7 +106,7 @@ function providerState(settings: Settings, provider: ModelProvider): RpcOutput<t
 
 function status(center: RunningCenter) {
   const selections = center.settings.selections();
-  const usage = center.settings.callsLastWeek();
+  const usage = center.settings.callsLastWeek(selections);
   const { enabled, pause_reason, paused_until } = center.status();
   return {
     enabled, pause_reason, paused_until,

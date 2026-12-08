@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { z } from 'zod';
 import type { PaseoAgentCreateOptions, PaseoClient } from '@getpaseo/client';
 import type { AgentToolContext, PluginSessionOpenRequest } from '@getpaseo/plugin/server';
-import { analysisAgents, extractStructuredOutput } from '../server/analysis-agent.ts';
+import { analysisAgents, extractStructuredOutput, submitToolName } from '../server/analysis-agent.ts';
 import { isAnalysisWorker } from '../../src/shared/model-settings.ts';
 
 const dirs: string[] = [];
@@ -209,9 +209,10 @@ test.each([
 ])('runs background analysis on non-Claude Paseo provider $expectedProvider', async ({ model, expectedProvider, expectedSpec, checkConfig }) => {
   const root = makeRoot();
   const archive = vi.fn(async () => ({}));
+  const expectedSubmit = submitToolName(expectedProvider, call.outputSchema);
   const create = vi.fn(async (options: PaseoAgentCreateOptions) => {
     expect(options.config.provider).toBe(expectedSpec);
-    expect(options.config.systemPrompt).toContain('call the submit_analysis tool');
+    expect(options.config.systemPrompt).toContain(`call the ${expectedSubmit} tool`);
     expect(options.config.systemPrompt).not.toContain('mcp__paseo__submit_analysis');
     checkConfig(options.config);
     // A request claiming the wrong provider must still be rejected.
@@ -225,7 +226,7 @@ test.each([
     } as unknown as PluginSessionOpenRequest;
     const opened = worker.open(request)!;
     expect(opened.env).toEqual({ EXISTING: '1' });
-    expect(opened.tools.map(t => t.name)).toEqual(['submit_analysis']);
+    expect(opened.tools.map(t => t.name)).toEqual([expectedSubmit]);
     const ctx = { agent: { id: options.agentId! } } as AgentToolContext;
     return {
       archive,
@@ -401,4 +402,22 @@ test('sweepOrphanWorkspaces archives only idle background analysis workspaces in
   finishInFlight();
   await running;
   expect(archiveWorkspace).toHaveBeenCalledWith('wks_active_inflight');
+});
+
+test('scopes OpenCode submit_analysis tool names by outputSchema so concurrent digest and Test runs do not collide on Paseo tool bridge', () => {
+  const digestSchema = { type: 'object', properties: { progress: { type: 'array' }, trivial: { type: 'boolean' } }, required: ['trivial'] };
+  const digestSchemaReordered = { required: ['trivial'], properties: { trivial: { type: 'boolean' }, progress: { type: 'array' } }, type: 'object' };
+  const probeSchema = { type: 'object', properties: { token: { type: 'string' } }, required: ['token'], additionalProperties: false };
+
+  const opencodeDigest = submitToolName('opencode', digestSchema);
+  const opencodeDigestReordered = submitToolName('opencode', digestSchemaReordered);
+  const opencodeProbe = submitToolName('opencode', probeSchema);
+
+  expect(opencodeDigest).toMatch(/^submit_analysis_[0-9a-f]{8}$/);
+  expect(opencodeDigestReordered).toBe(opencodeDigest);
+  expect(opencodeProbe).toMatch(/^submit_analysis_[0-9a-f]{8}$/);
+  expect(opencodeProbe).not.toBe(opencodeDigest);
+  // Non-OpenCode providers keep the unhashed submit_analysis tool name.
+  expect(submitToolName('claude', digestSchema)).toBe('submit_analysis');
+  expect(submitToolName('codex', probeSchema)).toBe('submit_analysis');
 });

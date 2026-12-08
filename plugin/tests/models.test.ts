@@ -101,12 +101,16 @@ test('Each provider says what it needs before it can run.', async () => {
   expect(view().anthropic).toMatchObject({ ready: true, account: 'oauth_token' });
 });
 
-test('Reading settings reports each role’s provider and model, seven-day call and failure counts, and the analysis status.', async () => {
+test('Reading settings reports each role’s provider and model, seven-day call and failure counts scoped to the active model, and the analysis status.', async () => {
   const center = await open();
-  const add = center.db.prepare('INSERT INTO llm_runs(role,ok,ts) VALUES(?,?,?)');
-  add.run('digest', 1, new Date().toISOString());
-  add.run('digest', 0, new Date().toISOString());
-  add.run('restage', 0, new Date(Date.now() - 8 * 86400_000).toISOString());
+  const add = center.db.prepare('INSERT INTO llm_runs(role,model,ok,ts) VALUES(?,?,?,?)');
+  const nowIso = new Date().toISOString();
+  add.run('digest', null, 1, nowIso);
+  add.run('digest', 'anthropic/claude-haiku-5-5', 0, nowIso);
+  // Historical failures from a retired/different model should not pollute counts after switching models.
+  add.run('digest', 'paseo/opencode/deepseek-flash', 1, nowIso);
+  add.run('digest', 'paseo/opencode/deepseek-flash', 1, nowIso);
+  add.run('restage', 'anthropic/claude-sonnet-5-5', 0, new Date(Date.now() - 8 * 86400_000).toISOString());
   const state = modelSettings.output.parse(manageModels(center, {}));
   expect(state.roles).toMatchObject([
     { role: 'digest', provider: 'anthropic', model: 'claude-haiku-5-5', calls: 2, failures: 1 },
@@ -114,6 +118,18 @@ test('Reading settings reports each role’s provider and model, seven-day call 
     { role: 'restage', provider: 'anthropic', model: 'claude-sonnet-5-5', calls: 0, failures: 0 },
   ]);
   expect(state).toMatchObject({ paused_until: null, steward: { provider: 'claude', model: 'claude-opus-5-5' } });
+
+  manageModels(center, { change: { kind: 'provider', provider: 'paseo', enabled: true } });
+  const switched = modelSettings.output.parse(
+    manageModels(center, { change: { kind: 'model', role: 'digest', provider: 'paseo', model: 'opencode/deepseek-flash' } }),
+  );
+  // Switched digest role reflects only its own runs (+ legacy null-model rows), not Anthropic Haiku's failure.
+  expect(switched.roles.find((r) => r.role === 'digest')).toMatchObject({
+    provider: 'paseo',
+    model: 'opencode/deepseek-flash',
+    calls: 3,
+    failures: 0,
+  });
 });
 
 test('The catalog lists the models of every provider that is on, always those of Paseo, and says off for the rest.', async () => {

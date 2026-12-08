@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -10,9 +10,32 @@ import { DEFAULT_LLM_TIMEOUT_MS } from '../../src/understand/agent-sdk.ts';
 import type { LlmCall, LlmErrorKind, LlmRunner } from '../../src/understand/llm.ts';
 import { ANALYSIS_ROLE_LABEL, formatPaseoModel, parsePaseoModel } from '../../src/shared/model-settings.ts';
 
-type Job = { call: LlmCall; provider: string; workspaceId: string | null; submitted: boolean; value?: unknown };
+type Job = { call: LlmCall; provider: string; submitName: string; workspaceId: string | null; created: boolean; submitted: boolean; value?: unknown };
 const submit = 'submit_analysis';
 const MIN_NUDGE_REMAINING_MS = 500;
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return '{' + entries.map(([k, v]) => JSON.stringify(k) + ':' + canonicalJson(v)).join(',') + '}';
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * OpenCode's Paseo tool bridge scopes dynamic tool definitions by working directory and rejects concurrent
+ * sessions in the same `cwd` that register the same tool name with different input schemas (e.g. a live
+ * `digest` run alongside a Settings `Test` probe). Scoping `submit_analysis` by schema hash on OpenCode
+ * keeps identical-schema calls sharing one definition while eliminating cross-schema bridge conflicts.
+ */
+export function submitToolName(provider: string, outputSchema: Record<string, unknown> | undefined): string {
+  if (!outputSchema || provider !== 'opencode') return submit;
+  const hash = createHash('sha256').update(canonicalJson(outputSchema)).digest('hex').slice(0, 8);
+  return `${submit}_${hash}`;
+}
 
 /** Extracts and schema-validates a JSON value from prose or fenced ```json blocks when a worker skips `submit_analysis`. */
 export function extractStructuredOutput(
@@ -105,13 +128,14 @@ async function buildWorkerConfig(
   call: LlmCall,
   toolNames: string[],
   expectsStructured: boolean,
+  submitName: string,
 ): Promise<PaseoAgentConfig> {
   const providerSpec = formatPaseoModel(target.provider, target.model);
   if (target.provider === 'claude') {
     const names = toolNames.map(n => 'mcp__paseo__' + n);
     const profile = 'task-manager-analysis';
     const systemPrompt = expectsStructured
-      ? call.system + '\nAfter finishing the requested work, call mcp__paseo__submit_analysis with the result, then end your turn.'
+      ? call.system + `\nAfter finishing the requested work, call mcp__paseo__${submitName} with the result, then end your turn.`
       : call.system;
     return {
       provider: providerSpec,
@@ -130,7 +154,7 @@ async function buildWorkerConfig(
 
   const scopeHint = '\nYou are a background analysis worker. Do not run shell commands, inspect or modify files, or use unrelated tools; only use the provided analysis tools.';
   const submitHint = expectsStructured
-    ? '\nAfter finishing the requested work, call the submit_analysis tool with the result, then end your turn.'
+    ? `\nAfter finishing the requested work, call the ${submitName} tool with the result, then end your turn.`
     : '';
   const systemPrompt = call.system + scopeHint + submitHint;
 
@@ -217,7 +241,7 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
     }));
     if (expectsStructured) {
       tools.push(defineAgentTool({
-        name: submit,
+        name: job.submitName,
         description: 'Submit the completed analysis exactly once, then finish the turn.',
         input: z.fromJSONSchema(job.call.outputSchema!),
         execute: (value, ctx) => {
@@ -229,7 +253,7 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
       }));
     }
     const env = request.provider === 'claude' ? { ...request.env, ENABLE_TOOL_SEARCH: 'false' } : request.env;
-    const submitTool = request.provider === 'claude' ? 'mcp__paseo__' + submit : submit;
+    const submitTool = request.provider === 'claude' ? 'mcp__paseo__' + job.submitName : job.submitName;
     const appendSystemPrompt = expectsStructured
       ? [
           ...(request.appendSystemPrompt ?? []),
@@ -242,18 +266,19 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
     const started = Date.now();
     const id = randomUUID();
     const target = parsePaseoModel(call.model);
-    const job: Job = { call, provider: target.provider, workspaceId: null, submitted: false };
+    const submitName = submitToolName(target.provider, call.outputSchema);
+    const job: Job = { call, provider: target.provider, submitName, workspaceId: null, created: false, submitted: false };
     const expectsStructured = call.outputSchema !== undefined;
     const outputValidator = expectsStructured ? z.fromJSONSchema(call.outputSchema!) : undefined;
-    const submitTool = target.provider === 'claude' ? 'mcp__paseo__' + submit : submit;
+    const submitTool = target.provider === 'claude' ? 'mcp__paseo__' + submitName : submitName;
     const timeout = call.timeoutMs ?? DEFAULT_LLM_TIMEOUT_MS;
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeout)]);
-    const toolNames = [...(call.tools ?? []).map(t => t.name), ...(expectsStructured ? [submit] : [])];
+    const toolNames = [...(call.tools ?? []).map(t => t.name), ...(expectsStructured ? [submitName] : [])];
     const createAndRun = async () => {
       await mkdir(cwd, { recursive: true, mode: 0o700 });
       await client.connect();
       signal.throwIfAborted();
-      const workerConfig = await buildWorkerConfig(client, target, call, toolNames, expectsStructured);
+      const workerConfig = await buildWorkerConfig(client, target, call, toolNames, expectsStructured, submitName);
       const handle = await client.agents.create({
         agentId: id,
         cwd,
@@ -262,6 +287,7 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
         labels: { [ANALYSIS_ROLE_LABEL]: 'analysis' },
         config: workerConfig,
       });
+      job.created = true;
       if (handle.workspaceId) job.workspaceId = handle.workspaceId;
       if (signal.aborted) {
         await handle.archive();
@@ -344,15 +370,17 @@ export function analysisAgents(client: AnalysisClient, stateRoot: string) {
     } finally {
       jobs.delete(id);
       signal.removeEventListener('abort', abort);
-      const ref = client.agents.ref(id);
-      if (!job.workspaceId && typeof ref.refresh === 'function') {
-        try {
-          const snapshot = await ref.refresh();
-          if (snapshot?.agent?.workspaceId) job.workspaceId = snapshot.agent.workspaceId;
-        } catch { /* ignore lookup failure during cleanup */ }
+      if (job.created) {
+        const ref = client.agents.ref(id);
+        if (!job.workspaceId && typeof ref.refresh === 'function') {
+          try {
+            const snapshot = await ref.refresh();
+            if (snapshot?.agent?.workspaceId) job.workspaceId = snapshot.agent.workspaceId;
+          } catch { /* ignore lookup failure during cleanup */ }
+        }
+        try { await ref.archive(); }
+        catch (error) { console.warn('Could not archive analysis worker', id, String(error)); }
       }
-      try { await ref.archive(); }
-      catch (error) { console.warn('Could not archive analysis worker', id, String(error)); }
       if (job.workspaceId && client.workspaces) {
         try { await client.workspaces.archive(job.workspaceId); }
         catch (error) { console.warn('Could not archive analysis workspace', job.workspaceId, String(error)); }

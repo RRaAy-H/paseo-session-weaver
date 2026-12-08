@@ -304,12 +304,34 @@ export class Settings {
     return this.claudeAccountView();
   }
 
-  callsLastWeek(): Array<{ role: LlmRole; calls: number; failures: number }> {
+  callsLastWeek(
+    selections?: Partial<Record<LlmRole, { provider: ModelProvider; model: string }>>,
+  ): Array<{ role: LlmRole; calls: number; failures: number }> {
     const now = this.clock();
     const since = new Date(now.getTime() - 7 * 86400_000);
-    return this.db.prepare(`SELECT role, count(*) AS calls, sum(ok = 0) AS failures
-      FROM llm_runs WHERE ts BETWEEN ? AND ? GROUP BY role`).all(since.toISOString(), now.toISOString()) as
-      Array<{ role: LlmRole; calls: number; failures: number }>;
+    if (!selections) {
+      return this.db.prepare(`SELECT role, count(*) AS calls, sum(ok = 0) AS failures
+        FROM llm_runs WHERE ts BETWEEN ? AND ? GROUP BY role`).all(since.toISOString(), now.toISOString()) as
+        Array<{ role: LlmRole; calls: number; failures: number }>;
+    }
+    const stmt = this.db.prepare(
+      `SELECT count(*) AS calls, coalesce(sum(ok = 0), 0) AS failures
+       FROM llm_runs
+       WHERE role = ? AND ts BETWEEN ? AND ?
+         AND (model IS NULL OR model = ? OR model = ?)`,
+    );
+    const out: Array<{ role: LlmRole; calls: number; failures: number }> = [];
+    for (const role of LLM_ROLES) {
+      const sel = selections[role];
+      if (!sel) continue;
+      const row = stmt.get(role, since.toISOString(), now.toISOString(), modelRef(sel), sel.model) as
+        | { calls: number; failures: number }
+        | undefined;
+      if (row && Number(row.calls) > 0) {
+        out.push({ role, calls: Number(row.calls), failures: Number(row.failures) });
+      }
+    }
+    return out;
   }
 
   view(): SettingsView {
