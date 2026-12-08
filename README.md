@@ -84,7 +84,7 @@ paseo plugin add yiju-zhao/session-weaver
 ### Option 2 — Install from GitHub
 
 ```bash
-paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.7
+paseo plugin install github:yiju-zhao/paseo-session-weaver:plugin --ref v0.2.8
 ```
 
 ### Option 3 — Local Development Checkout
