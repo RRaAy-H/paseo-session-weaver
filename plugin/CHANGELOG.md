@@ -1,3 +1,11 @@
+**December 8, 2026 · v0.2.9 — Per-Device Weaving Controls, Offline Cleanup, Collapsible Providers & OpenCode Bridge Fix**
+
+- **Connected vs Offline & Legacy Devices (`By device`)**: Separated currently connected Paseo devices from historical offline/legacy sources in **Settings → Projects** (and Client Mode **Sync**). Main **By device** rows now show only active online devices (for example `3 connected · 2 offline`), while historical disconnected devices collapse into an **Offline & legacy** drawer instead of labeling zero-turn legacy sources as `Connected`.
+- **Offline / Legacy Device Data Cleanup**: Added an inline-confirmed **Remove** action on offline/legacy devices (`purge_offline_host`) to atomically delete their locally collected sessions, turns, chunks, digests, Session Maps, and ingest sources from SQLite while refusing to remove any online device and keeping projects, module items, and audit `events` intact.
+- **Per-Device Session Weaving Pause & Resume**: Added persistent per-device **Pause / Resume** controls (`set_host_paused`) for every connected Host or Client in **Settings → Projects** (and for `This device` in Client Mode **Settings → Sync**). Paused devices are skipped across Session Maps, Turn Headers, Digests, Backfill, on-demand opens, and Re-weave, and the Session Map sidebar displays a direct **Weaving paused for `<device>`** notice with one-click **Resume device**.
+- **Collapsible Inactive Model Providers**: In **Settings → Models**, once at least one provider is enabled, inactive providers fold neatly into a **More providers (N)** drawer so **Analysis models** stays visible without scrolling, while first-time setups with zero enabled providers still show every provider expanded.
+- **OpenCode Tool Bridge Fix & Per-Model 7-Day Stats**: Scoped `submit_analysis` tool names by output schema hash on OpenCode so concurrent background digests and Settings **Test** probes no longer collide with `Conflicting Paseo tool definition` (`Transport`) errors on Paseo's OpenCode v2 tool bridge, skipped redundant archive calls when worker creation fails, and scoped each role's 7-day call/failure counts to its currently selected model.
+
 **December 7, 2026 · v0.2.8 — Session Map Stall Fixes, Per-Device Progress, Streamlined Client Settings & Model Test Fixes**
 
 - **Eliminated Session Map Loading & Weaving Stalls**:
