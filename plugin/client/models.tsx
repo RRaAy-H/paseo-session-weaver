@@ -15,7 +15,7 @@ import {
   type ModelCatalogEntry, type ModelChange, type ModelProviderState,
 } from './center-state.ts';
 import {
-  SettingsAction, SettingsButton, SettingsField, SettingsRow, SettingsSection, SettingsToggle, useSettingsLook,
+  SettingsAction, SettingsBadge, SettingsButton, SettingsField, SettingsRow, SettingsSection, SettingsToggle, useSettingsLook,
   type SettingsTone,
 } from './settings-look.tsx';
 
@@ -282,11 +282,27 @@ function ModelPicker({ hostId, label, hint, value, sources, probeVersion, probeM
   </>;
 }
 
+/** Splits configured providers into active (enabled) vs inactive (disabled) so disabled providers can stay folded. */
+export function partitionProviders<T extends Pick<ProviderState, 'enabled'>>(providers: readonly T[]): {
+  enabled: T[];
+  disabled: T[];
+} {
+  const enabled: T[] = [];
+  const disabled: T[] = [];
+  for (const provider of providers) {
+    if (provider.enabled) enabled.push(provider);
+    else disabled.push(provider);
+  }
+  return { enabled, disabled };
+}
+
 export function ModelSettings({ wide, hostId }: { wide: boolean; hostId?: string }) {
+  const { colors, compact, font } = useSettingsLook();
   const {
     state, readFailed, saving, save: persist, catalog, catalogFor, reloadCatalog, reloadFailed,
   } = useModelProviders({ hostId, pollMs: MODELS_POLL_MS });
   const [error, setError] = useState<{ where: 'providers' | 'models'; text: string }>();
+  const [showInactiveProviders, setShowInactiveProviders] = useState(false);
 
   const save: Save = async change => {
     setError(undefined);
@@ -301,15 +317,52 @@ export function ModelSettings({ wide, hostId }: { wide: boolean; hostId?: string
 
   // The roles pick from every provider that is on. Steward is a Paseo agent, so it always picks from Paseo's models.
   const sources = (ids: ModelProvider[]): Source[] => ids.flatMap(id => { const item = catalogFor(id); return item ? [{ provider: id, catalog: item }] : []; });
-  const roleSources = sources(state?.providers.filter(p => p.enabled).map(p => p.provider) ?? []);
+  const { enabled: enabledProviders, disabled: disabledProviders } = partitionProviders(state?.providers ?? []);
+  const roleSources = sources(enabledProviders.map(p => p.provider));
   const stewardSources = sources(['paseo']);
   const loaded = (catalog.data?.providers ?? []).flatMap(item => item.status === 'ready' && state?.providers.find(provider => provider.provider === item.provider)?.enabled ? [item] : []);
 
   const paseoProvider = state?.providers.find(item => item.provider === 'paseo');
+  // Keep every provider visible on first setup when none is enabled yet; once at least one is on, fold inactive rows.
+  const foldInactive = enabledProviders.length > 0 && disabledProviders.length > 0;
+  const readyEnabledCount = enabledProviders.filter(p => p.ready).length;
+  const providersTrailing = state ? (
+    <SettingsBadge
+      dot={enabledProviders.length > 0}
+      tone={enabledProviders.length === 0 ? 'muted' : readyEnabledCount === enabledProviders.length ? 'success' : 'warning'}
+      label={`${enabledProviders.length} enabled`}
+    />
+  ) : undefined;
 
   return <View style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 24 : 18 }}>
-    {state && <View style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Providers">
-      {state.providers.map(provider => (
+    {state && <View style={{ flex: wide ? 1 : undefined, minWidth: 0 }}><SettingsSection title="Providers" trailing={providersTrailing}>
+      {(foldInactive ? enabledProviders : state.providers).map(provider => (
+        <Provider key={provider.provider} provider={provider} catalog={catalogFor(provider.provider)} saving={saving} save={save} />
+      ))}
+      {foldInactive && (
+        <View style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          paddingHorizontal: 16,
+          paddingVertical: compact ? 9 : 11,
+          borderBottomWidth: 1,
+          borderColor: colors.border,
+        }}>
+          <Text style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted }}>
+            {`More providers (${disabledProviders.length})`}
+          </Text>
+          <SettingsButton
+            size="compact"
+            label={showInactiveProviders ? 'Hide' : 'Show'}
+            accessibilityLabel={showInactiveProviders ? 'Hide inactive providers' : 'Show inactive providers'}
+            expanded={showInactiveProviders}
+            onPress={() => setShowInactiveProviders(prev => !prev)}
+          />
+        </View>
+      )}
+      {foldInactive && showInactiveProviders && disabledProviders.map(provider => (
         <Provider key={provider.provider} provider={provider} catalog={catalogFor(provider.provider)} saving={saving} save={save} />
       ))}
       {error?.where === 'providers' && <SettingsRow label={error.text} />}

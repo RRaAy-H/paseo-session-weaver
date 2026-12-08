@@ -453,7 +453,7 @@ describe('Client React Native compatibility and Models UI contracts', () => {
     expect(settingsScreenSource).not.toContain('ClientModeNotice');
   });
 
-  it('keeps Models UI provider chevrons clickable inside Pressable, tests on selected models only, and allows manual custom model IDs when /models fails', () => {
+  it('keeps Models UI provider chevrons clickable inside Pressable, folds inactive providers once one is enabled, tests on selected models only, and allows manual custom model IDs when /models fails', async () => {
     const modelsSource = readPluginFile('client/models.tsx');
     // Provider row chevron must sit inside the <Pressable> button so clicking the arrow expands the row.
     const providerSection = modelsSource.slice(modelsSource.indexOf('function Provider('), modelsSource.indexOf('function ModelPicker('));
@@ -465,6 +465,21 @@ describe('Client React Native compatibility and Models UI contracts', () => {
     expect(chevronIndex).toBeLessThan(pressableEnd);
     // Provider rows stay focused on toggles/credentials without redundant provider-level Test controls.
     expect(providerSection).not.toContain('useProviderProbe');
+
+    // Inactive providers fold behind a collapsible `More providers (N)` drawer once at least one provider is enabled.
+    const modelsPath = ['..', 'client', 'models.tsx'].join('/');
+    const { partitionProviders } = await import(/* @vite-ignore */ modelsPath) as {
+      partitionProviders<T extends { enabled: boolean }>(providers: readonly T[]): { enabled: T[]; disabled: T[] };
+    };
+    const grouped = partitionProviders([
+      { provider: 'paseo', enabled: true },
+      { provider: 'anthropic', enabled: false },
+      { provider: 'openai', enabled: false },
+      { provider: 'custom', enabled: true },
+    ]);
+    expect(grouped.enabled.map((p) => p.provider)).toEqual(['paseo', 'custom']);
+    expect(grouped.disabled.map((p) => p.provider)).toEqual(['anthropic', 'openai']);
+    expect(modelsSource).toContain('More providers (${disabledProviders.length})');
 
     // ModelPicker carries direct per-role live testing, hides the inactive legacy `restage` role,
     // runs Steward tests in tool-only `steward` mode, and allows manual custom model ID entry when `/models` fails.
