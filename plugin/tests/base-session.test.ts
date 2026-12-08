@@ -314,6 +314,16 @@ test('summarizeSessionMapWeaving maps every server weaving state to an actionabl
   const paused = summarizeSessionMapWeaving({ chapters: emptyChapters, turns: 4, weaving: { state: 'paused' } }, CLOCK);
   expect(paused).toMatchObject({ state: 'paused', tone: 'warning', shouldPoll: false, action: { kind: 'resume' } });
 
+  const hostPaused = summarizeSessionMapWeaving({ chapters: emptyChapters, turns: 4, weaving: { state: 'paused', reason: 'host:gx10-090e' } }, CLOCK);
+  expect(hostPaused).toMatchObject({
+    state: 'paused',
+    tone: 'warning',
+    title: 'Weaving paused for gx10-090e',
+    pausedHost: 'gx10-090e',
+    shouldPoll: false,
+    action: { kind: 'resume_host', label: 'Resume device' },
+  });
+
   const cooling = summarizeSessionMapWeaving({
     chapters: emptyChapters,
     turns: 4,

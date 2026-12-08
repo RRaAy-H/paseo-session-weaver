@@ -571,8 +571,8 @@ test('base.map-queue enriches coverage and live worker activity when schedulerAc
       lastError: null,
       lastMappedAt: center.now.toISOString(),
       byHost: [
-        { host: 'unknown', mapped: 0, due: 1, stopped: 0, unmapped: 1, total: 2, lastMappedAt: null },
-        { host: 'gx10-090e', mapped: 1, due: 0, stopped: 0, unmapped: 0, total: 1, lastMappedAt: center.now.toISOString() },
+        { host: 'gx10-090e', mapped: 1, due: 0, stopped: 0, unmapped: 0, total: 1, lastMappedAt: center.now.toISOString(), online: true, paused: false },
+        { host: 'unknown', mapped: 0, due: 1, stopped: 0, unmapped: 1, total: 2, lastMappedAt: null, online: false, paused: false },
       ],
     },
   });
@@ -713,8 +713,11 @@ test('base.map-queue breaks Session Map progress down by device and includes act
   center.db.prepare("INSERT INTO session_maps(session_key, due_since, backfill, failures, updated_at) VALUES ('codex:mbp-1', ?, 0, 0, ?)")
     .run(center.now.toISOString(), center.now.toISOString());
   center.db.prepare(
-    "INSERT OR REPLACE INTO ingest_sources(source_id, kind, machine, server_id, collector_version, collector_heartbeat) VALUES ('paseo:gx10', 'paseo', 'gx10', 'srv_gx10', '0.2.7', ?)",
+    "INSERT OR REPLACE INTO ingest_sources(source_id, kind, machine, server_id, collector_version, collector_heartbeat, daemon_status) VALUES ('paseo:gx10', 'paseo', 'gx10', 'srv_gx10', '0.2.7', ?, 'connected')",
   ).run(center.now.toISOString());
+  center.db.prepare(
+    "INSERT OR REPLACE INTO ingest_sources(source_id, kind, machine, collector_heartbeat) VALUES ('herdr:old-laptop', 'herdr', 'old-laptop', '2026-10-01T00:00:00.000Z')",
+  ).run();
 
   const localHandle = vi.fn();
   registerBase({ handle: localHandle }, {
@@ -746,10 +749,79 @@ test('base.map-queue breaks Session Map progress down by device and includes act
   expect(res.value.progress?.total).toBe(3);
   expect(res.value.progress?.mapped).toBe(1);
   expect(res.value.progress?.byHost).toEqual(expect.arrayContaining([
-    expect.objectContaining({ host: 'mbp', mapped: 0, due: 1, stopped: 0, unmapped: 1, total: 2 }),
-    expect.objectContaining({ host: 'mac-mini', mapped: 1, due: 0, stopped: 0, unmapped: 0, total: 1 }),
-    expect.objectContaining({ host: 'gx10', mapped: 0, due: 0, stopped: 0, unmapped: 0, total: 0 }),
+    expect.objectContaining({ host: 'gx10', mapped: 0, due: 0, stopped: 0, unmapped: 0, total: 0, online: true, paused: false }),
+    expect.objectContaining({ host: 'mbp', mapped: 0, due: 1, stopped: 0, unmapped: 1, total: 2, online: false, paused: false }),
+    expect.objectContaining({ host: 'mac-mini', mapped: 1, due: 0, stopped: 0, unmapped: 0, total: 1, online: false, paused: false }),
+    expect.objectContaining({ host: 'old-laptop', mapped: 0, due: 0, stopped: 0, unmapped: 0, total: 0, online: false, paused: false }),
   ]));
+});
+
+test('board.session-maps pauses/resumes individual hosts and purges offline/legacy hosts while refusing online ones.', async () => {
+  const wake = vi.fn();
+  const prioritizeSessionMap = vi.fn();
+  const prioritizeTurnHeaders = vi.fn();
+  const requestManualWeave = vi.fn();
+  scheduler = {
+    getWeavingMode: () => 'auto',
+    wake,
+    prioritizeSessionMap,
+    prioritizeTurnHeaders,
+    requestManualWeave,
+  } as unknown as Scheduler;
+
+  // Pause the connected host `gx10-090e` (`KEY` belongs to it).
+  const pausedRes = await call('board.session-maps', { action: 'set_host_paused', host: 'gx10-090e', paused: true });
+  expect(pausedRes).toMatchObject({ changed: 1, pausedHosts: ['gx10-090e'] });
+  // Idempotent pause reports changed=0.
+  expect(await call('board.session-maps', { action: 'set_host_paused', host: 'gx10-090e', paused: true }))
+    .toMatchObject({ changed: 0, pausedHosts: ['gx10-090e'] });
+  // Re-weave refuses to wipe chapters while its host is paused.
+  expect(await call('board.session-maps', { action: 'reweave', session: address })).toMatchObject({ changed: 0 });
+  expect(prioritizeSessionMap).not.toHaveBeenCalled();
+
+  // Base session-map surfaces per-host pause reason when a map is due.
+  center.db.prepare('UPDATE session_maps SET due_since=? WHERE session_key=?').run(center.now.toISOString(), KEY);
+  const localHandle = vi.fn();
+  registerBase({ handle: localHandle }, {
+    center: async () => ({ db: center.db, feed, sources: { config, startedAt: center.now } }),
+    writer: async () => ({ db: center.db, deps, scheduler }),
+    schedulerActivity: () => ({
+      enabled: true,
+      weavingMode: 'auto',
+      activeKind: null,
+      activeSessionKey: null,
+      activeProjectId: null,
+      aheadReviews: 0,
+      aheadCurates: 0,
+      aheadRealtimeDigests: 0,
+      aheadModules: 0,
+      aheadBackfillDigests: 0,
+      pausedUntil: null,
+      pauseReason: null,
+      lastError: null,
+    }),
+    now: () => center.now,
+    whenReady: () => () => {},
+  });
+  const [mapContract, invokeMap] = localHandle.mock.calls.find(([rpc]) => rpc.name === 'base.session-map')!;
+  const mapView = mapContract.output.parse(await invokeMap(mapContract.input.parse({ session: address }))).value;
+  expect(mapView.weaving).toEqual({ state: 'paused', reason: 'host:gx10-090e' });
+
+  // Resume the host: clears pause and wakes the scheduler.
+  const resumedRes = await call('board.session-maps', { action: 'set_host_paused', host: 'gx10-090e', paused: false });
+  expect(resumedRes).toMatchObject({ changed: 1, pausedHosts: [] });
+  expect(wake).toHaveBeenCalledTimes(1);
+
+  // Refuses to purge an online host (`gx10-090e`).
+  await expect(call('board.session-maps', { action: 'purge_offline_host', host: 'gx10-090e' })).rejects.toThrow(/online device/i);
+
+  // Purges an offline legacy host and its sessions/sources cleanly.
+  center.db.prepare("INSERT INTO ingest_sources(source_id, kind, machine, collector_heartbeat) VALUES ('herdr:legacy', 'herdr', 'legacy', '2026-10-01T00:00:00.000Z')").run();
+  center.db.prepare("INSERT INTO sessions(key, machine, title, lifecycle) VALUES ('claude:legacy-a', 'legacy', 'Old session', 'ended')").run();
+  const purged = await call('board.session-maps', { action: 'purge_offline_host', host: 'legacy' });
+  expect(purged.changed).toBe(2);
+  expect(center.db.prepare("SELECT count(*) AS n FROM ingest_sources WHERE machine='legacy'").get()).toEqual({ n: 0 });
+  expect(center.db.prepare("SELECT count(*) AS n FROM sessions WHERE machine='legacy'").get()).toEqual({ n: 0 });
 });
 
 test('base.session-map surfaces live weaving status (weaving, queued, failed, paused, cooling_down, model_disabled, unloaded, ready).', async () => {

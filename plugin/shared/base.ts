@@ -196,6 +196,8 @@ export const mapQueueHostProgress = z.object({
   unmapped: count,
   total: count,
   lastMappedAt: optionalText,
+  online: z.boolean().optional(),
+  paused: z.boolean().optional(),
 });
 export const mapQueueProgress = z.object({
   mapped: count,
@@ -334,7 +336,8 @@ export const boardCitationLabels = readContract('board.citation.labels', z.objec
 /** Requests an immediate collection/analysis sync. Keeps its `board.sync` wire name for v0.2.x compatibility. */
 export const boardSync = defineRpc({ name: 'board.sync', input: empty, output: z.union([z.object({ accepted: z.literal(true) }), refusal]) });
 /**
- * Maintenance and controls for session maps (backfill, retry, weaving mode, map language, resume, reweave).
+ * Maintenance and controls for session maps (backfill, retry, weaving mode, map language, resume, reweave,
+ * per-device weaving pause/resume, and offline/legacy device data purge).
  * Keeps its `board.session-maps` wire name for v0.2.x Client Mode compatibility.
  */
 export const boardSessionMaps = defineRpc({
@@ -346,6 +349,8 @@ export const boardSessionMaps = defineRpc({
     z.strictObject({ action: z.literal('set_language'), language: mapLanguage }),
     z.strictObject({ action: z.literal('resume') }),
     z.strictObject({ action: z.literal('reweave'), session: id }),
+    z.strictObject({ action: z.literal('set_host_paused'), host: text.trim().min(1), paused: z.boolean() }),
+    z.strictObject({ action: z.literal('purge_offline_host'), host: text.trim().min(1) }),
   ]),
   output: z.object({
     changed: z.int(),
@@ -354,6 +359,7 @@ export const boardSessionMaps = defineRpc({
     unmapped: z.int(),
     weavingMode: weavingMode.optional(),
     mapLanguage: mapLanguage.optional(),
+    pausedHosts: texts.optional(),
   }),
 });
 

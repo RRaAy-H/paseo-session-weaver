@@ -10,7 +10,7 @@ import type { DomainDeps } from '../domain/types.ts';
 import { defineTool } from '../mcp/define-tool.ts';
 import { transaction } from '../server/db.ts';
 import { sessionEffectiveStatus } from '../server/sources-repo.ts';
-import { readMapLanguage, type MapLanguage } from './chapters.ts';
+import { normalizeHostKey, readMapLanguage, readPausedWeavingHosts, type MapLanguage } from './chapters.ts';
 import { neutralizeTags } from './digest.ts';
 import { recordRun } from './llm.ts';
 import type { LlmCall, LlmErrorKind, LlmRunner } from './llm.ts';
@@ -204,9 +204,10 @@ export function pickTurnHeaderSession(
   skip?: (sessionKey: string) => boolean,
   now?: Date,
 ): string | null {
+  const paused = new Set(readPausedWeavingHosts(db));
   const candidates = db
     .prepare(
-      `SELECT s.key FROM sessions s
+      `SELECT s.key, s.machine FROM sessions s
        WHERE coalesce(s.ignored, 0) = 0 AND s.merged_into IS NULL
          AND (s.lifecycle = 'live' OR EXISTS (SELECT 1 FROM session_maps m WHERE m.session_key = s.key))
          AND EXISTS (
@@ -217,9 +218,10 @@ export function pickTurnHeaderSession(
        ORDER BY s.last_seen DESC, s.key
        LIMIT 20`,
     )
-    .all() as Array<{ key: string }>;
+    .all() as Array<{ key: string; machine: string | null }>;
 
-  for (const { key } of candidates) {
+  for (const { key, machine } of candidates) {
+    if (paused.size > 0 && paused.has(normalizeHostKey(machine))) continue;
     if (skip?.(key)) continue;
     if (hasPendingTurnHeaders(db, key, now)) return key;
   }

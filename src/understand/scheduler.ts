@@ -3,7 +3,10 @@ import type { ModuleId } from '../domain/modules/definition.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import type { SessionRow } from '../server/sessions-repo.ts';
 import { sessionEffectiveStatus } from '../server/sources-repo.ts';
-import { closeEndedChapters, MAP_MAX_FAILURES, pickSessionMap, requestSessionMapNow, runSessionMap } from './chapters.ts';
+import {
+  closeEndedChapters, isHostWeavingPaused, MAP_MAX_FAILURES, normalizeHostKey, pickSessionMap,
+  readPausedWeavingHosts, requestSessionMapNow, runSessionMap,
+} from './chapters.ts';
 import { pickCurateBatch, runCurate } from './curate.ts';
 import { MIN_DIGEST_CHARS, nextWindow, runDigest, skipWindow } from './digest.ts';
 import type { DigestWindow } from './digest.ts';
@@ -270,6 +273,13 @@ export class Scheduler {
     }
     if (this.timer !== null) queueMicrotask(() => void this.tick());
     return this.weavingMode;
+  }
+
+  /** Wakes the scheduler promptly (e.g. after unpausing a device) without altering the global weaving mode. */
+  wake(): void {
+    if (this.timer !== null && this.weavingMode !== 'paused') {
+      queueMicrotask(() => void this.tick());
+    }
   }
 
   /** Marks an explicit user-requested map weave (`Weave now` / `Retry`) so `on_demand` mode runs queued maps too. */
@@ -681,9 +691,9 @@ export class Scheduler {
   private pickPriorityMapSession(): string | null {
     for (const key of [...this.priorityMaps]) {
       const row = this.db
-        .prepare('SELECT due_since, failures FROM session_maps WHERE session_key=?')
-        .get(key) as { due_since: string | null; failures: number } | undefined;
-      if (!row || row.due_since === null || row.failures >= MAP_MAX_FAILURES) {
+        .prepare('SELECT m.due_since, m.failures, s.machine FROM session_maps m LEFT JOIN sessions s ON s.key=m.session_key WHERE m.session_key=?')
+        .get(key) as { due_since: string | null; failures: number; machine: string | null } | undefined;
+      if (!row || row.due_since === null || row.failures >= MAP_MAX_FAILURES || isHostWeavingPaused(this.db, row.machine)) {
         this.priorityMaps.delete(key);
         continue;
       }
@@ -720,7 +730,8 @@ export class Scheduler {
   private pickPriorityTurnHeaderSession(now: number): string | null {
     const nowDate = this.deps.now();
     for (const key of [...this.priorityTurnHeaders]) {
-      if (this.cooling(`turn_headers:${key}`, now)) {
+      const session = this.db.prepare('SELECT machine FROM sessions WHERE key=?').get(key) as { machine: string | null } | undefined;
+      if (this.cooling(`turn_headers:${key}`, now) || (session && isHostWeavingPaused(this.db, session.machine))) {
         this.priorityTurnHeaders.delete(key);
         continue;
       }
@@ -1057,18 +1068,21 @@ export class Scheduler {
     return false;
   }
 
-  /** Keys with unprocessed chunks of one mode, minus ignored and cooling sessions, oldest waiting first. */
+  /** Keys with unprocessed chunks of one mode, minus ignored, cooling, and host-paused sessions, oldest waiting first. */
   private candidates(backfill: boolean, now: number): Candidate[] {
+    const paused = new Set(readPausedWeavingHosts(this.db));
     const rows = this.db
       .prepare(
-        `SELECT c.session_key AS key, min(c.received_at) AS oldest
+        `SELECT c.session_key AS key, min(c.received_at) AS oldest, s.machine AS machine
          FROM chunks c LEFT JOIN sessions s ON s.key = c.session_key
          WHERE c.digested = 0 AND c.backfill = ? AND coalesce(s.ignored, 0) = 0
          AND c.digest_block_id IS NULL
          GROUP BY c.session_key ORDER BY oldest, key`,
       )
-      .all(backfill ? 1 : 0) as Candidate[];
-    return rows.filter((r) => !this.cooling(r.key, now));
+      .all(backfill ? 1 : 0) as Array<Candidate & { machine: string | null }>;
+    return rows
+      .filter((r) => !this.cooling(r.key, now) && (paused.size === 0 || r.machine === null || !paused.has(normalizeHostKey(r.machine))))
+      .map(({ key, oldest }) => ({ key, oldest }));
   }
 
   /** The first ready realtime window. Sessions that failed recently go behind healthy ones. */

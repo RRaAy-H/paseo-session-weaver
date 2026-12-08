@@ -6,7 +6,7 @@ import { Text, TextInput, View } from 'react-native';
 
 import { localTime } from '../../../src/shared/board-time.ts';
 import { baseAreas, baseAreasWrite, baseChanges, baseMapQueue, boardSessionMaps } from '../../shared/base.ts';
-import { queryKeys } from '../center-state.ts';
+import { BASE_QUERY_PREFIX, queryKeys } from '../center-state.ts';
 import { SettingsAction, SettingsBadge, SettingsButton, SettingsField, SettingsRow, SettingsSection, SettingsSegments, type SettingsTone, useSettingsLook } from '../settings-look.tsx';
 import { hostColor } from './host-model.ts';
 
@@ -81,7 +81,23 @@ export type HostProgressSummary = {
   detail: string;
   tone: SettingsTone;
   isActive: boolean;
+  online: boolean;
+  paused: boolean;
 };
+
+/** Splits per-device weaving rows into currently connected devices vs historical offline/legacy devices. */
+export function partitionHostProgress(items: readonly HostProgressSummary[]): {
+  online: HostProgressSummary[];
+  offline: HostProgressSummary[];
+} {
+  const online: HostProgressSummary[] = [];
+  const offline: HostProgressSummary[] = [];
+  for (const item of items) {
+    if (item.online) online.push(item);
+    else offline.push(item);
+  }
+  return { online, offline };
+}
 
 /** Formats one device's Session Map weaving status for the per-device breakdown in Settings → Projects. */
 export function summarizeHostProgress(
@@ -89,10 +105,18 @@ export function summarizeHostProgress(
   activeHost: string | null | undefined,
   activeKind: MapQueueProgressData['activeKind'],
 ): HostProgressSummary {
+  const online = row.online !== false;
+  const paused = Boolean(row.paused);
   const percent = row.total > 0 ? Math.min(100, Math.floor((100 * row.mapped) / row.total)) : null;
-  const isActive = Boolean(activeKind && activeHost && activeHost === row.host);
+  const isActive = !paused && Boolean(activeKind && activeHost && activeHost === row.host);
   const countsLabel = row.total > 0 ? `${row.mapped} / ${row.total} · ${percent}%` : '0 / 0';
   const color = hostColor(row.host);
+
+  const pending: string[] = [];
+  const activeQueued = Math.max(0, row.due - row.stopped);
+  if (activeQueued > 0) pending.push(`${activeQueued} queued`);
+  if (row.unmapped > 0) pending.push(`${row.unmapped} unmapped`);
+  if (row.stopped > 0) pending.push(`${row.stopped} stopped`);
 
   if (isActive) {
     return {
@@ -103,6 +127,54 @@ export function summarizeHostProgress(
       detail: activeKind === 'map' || activeKind === 'turn_headers' ? 'Weaving map now…' : 'Weaving context now…',
       tone: 'accent',
       isActive: true,
+      online,
+      paused,
+    };
+  }
+  if (paused) {
+    const detail = online
+      ? (pending.length > 0 ? `Weaving paused · ${pending.join(' · ')}` : 'Weaving paused for this device')
+      : (row.total === 0
+        ? 'Offline · legacy source (0 sessions)'
+        : pending.length > 0
+          ? `Offline · weaving paused · ${pending.join(' · ')}`
+          : 'Offline · weaving paused');
+    return {
+      host: row.host,
+      color,
+      percent,
+      countsLabel,
+      detail,
+      tone: 'muted',
+      isActive: false,
+      online,
+      paused: true,
+    };
+  }
+  if (!online) {
+    if (row.total === 0) {
+      return {
+        host: row.host,
+        color,
+        percent: null,
+        countsLabel,
+        detail: 'Offline · legacy source (0 sessions)',
+        tone: 'muted',
+        isActive: false,
+        online: false,
+        paused: false,
+      };
+    }
+    return {
+      host: row.host,
+      color,
+      percent,
+      countsLabel,
+      detail: pending.length === 0 ? 'Offline · all woven' : `Offline · ${pending.join(' · ')}`,
+      tone: row.stopped > 0 ? 'warning' : 'muted',
+      isActive: false,
+      online: false,
+      paused: false,
     };
   }
   if (row.total === 0) {
@@ -114,13 +186,10 @@ export function summarizeHostProgress(
       detail: 'Connected · no sessions with turns yet',
       tone: 'muted',
       isActive: false,
+      online: true,
+      paused: false,
     };
   }
-  const pending: string[] = [];
-  const activeQueued = Math.max(0, row.due - row.stopped);
-  if (activeQueued > 0) pending.push(`${activeQueued} queued`);
-  if (row.unmapped > 0) pending.push(`${row.unmapped} unmapped`);
-  if (row.stopped > 0) pending.push(`${row.stopped} stopped`);
   if (pending.length === 0) {
     return {
       host: row.host,
@@ -130,6 +199,8 @@ export function summarizeHostProgress(
       detail: 'All woven',
       tone: 'success',
       isActive: false,
+      online: true,
+      paused: false,
     };
   }
   return {
@@ -140,6 +211,8 @@ export function summarizeHostProgress(
     detail: pending.join(' · '),
     tone: row.stopped > 0 ? 'warning' : 'muted',
     isActive: false,
+    online: true,
+    paused: false,
   };
 }
 
@@ -353,6 +426,11 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
     };
   }
 
+  const pausedHosts = (p.byHost ?? []).filter((h) => h.paused);
+  const unpausedUnmapped = p.byHost
+    ? p.byHost.reduce((sum, h) => sum + (h.paused ? 0 : h.unmapped), 0)
+    : counts.unmapped;
+
   if (runnableDue === 0 && counts.stopped > 0) {
     return {
       badge: { label: `${counts.stopped} stopped`, tone: 'warning' },
@@ -367,12 +445,26 @@ export function summarizeMapQueue(counts: MapQueueData, now = new Date()): MapQu
     };
   }
 
-  if (counts.due === 0 && counts.unmapped > 0) {
+  if (runnableDue === 0 && unpausedUnmapped === 0 && pausedHosts.length > 0) {
     return {
-      badge: { label: percent !== null ? `${percent}% woven` : `${counts.unmapped} unmapped`, tone: 'muted' },
+      badge: { label: percent !== null ? `${percent}% woven` : 'Device paused', tone: 'muted' },
       percent,
       countsLabel,
-      statusLine: `${plural(counts.unmapped, 'session has', 'sessions have')} not been woven yet · Click Weave now below.`,
+      statusLine: `Remaining sessions belong to ${plural(pausedHosts.length, 'paused device', 'paused devices')} · Resume a device below to weave them.`,
+      statusTone: 'muted',
+      weavingMode: mode,
+      isCoolingDown: false,
+      warning,
+      shouldPoll: false,
+    };
+  }
+
+  if (runnableDue === 0 && unpausedUnmapped > 0) {
+    return {
+      badge: { label: percent !== null ? `${percent}% woven` : `${unpausedUnmapped} unmapped`, tone: 'muted' },
+      percent,
+      countsLabel,
+      statusLine: `${plural(unpausedUnmapped, 'session has', 'sessions have')} not been woven yet · Click Weave now below.`,
       statusTone: 'muted',
       weavingMode: mode,
       isCoolingDown: false,
@@ -448,9 +540,11 @@ export function SessionMapSettings({
     },
   });
   useSubscription(baseChanges, {}, (change) => {
-    if (change === 'ready' || change.sessions.length > 0) void queue.refetch();
+    if (change === 'ready' || change.home || change.sessions.length > 0) void queue.refetch();
   });
   const [done, setDone] = useState('');
+  const [showOfflineHosts, setShowOfflineHosts] = useState(false);
+  const [confirmPurgeHost, setConfirmPurgeHost] = useState<string | null>(null);
   const syncCounts = ({ due, stopped, unmapped, weavingMode, mapLanguage }: { due: number; stopped: number; unmapped: number; weavingMode?: WeavingMode; mapLanguage?: MapLanguage }) => {
     cache.setQueryData(key, (prev: RpcOutput<typeof baseMapQueue> | undefined) => {
       const prevProgress = prev && 'value' in prev ? prev.value.progress : undefined;
@@ -507,10 +601,26 @@ export function SessionMapSettings({
       setDone('Resumed context weaving.');
     },
   });
+  const setHostPaused = useMutation({
+    mutationFn: ({ host, paused }: { host: string; paused: boolean }) =>
+      sessionMaps({ action: 'set_host_paused', host, paused }),
+    onSuccess({ changed: _changed, ...rest }, variables) {
+      syncCounts(rest);
+      setDone(variables.paused ? `Paused weaving for ${variables.host}.` : `Resumed weaving for ${variables.host}.`);
+    },
+  });
+  const purgeOfflineHost = useMutation({
+    mutationFn: (host: string) => sessionMaps({ action: 'purge_offline_host', host }),
+    onSuccess({ changed: _changed, ...rest }, host) {
+      setConfirmPurgeHost(null);
+      syncCounts(rest);
+      void cache.invalidateQueries({ queryKey: [BASE_QUERY_PREFIX, hostId] });
+      setDone(`Removed local data for ${host}.`);
+    },
+  });
 
   const counts = queue.data && 'value' in queue.data ? queue.data.value : undefined;
   const summary = counts ? summarizeMapQueue(counts) : undefined;
-  const allCaughtUp = counts !== undefined && counts.due === 0 && counts.stopped === 0 && counts.unmapped === 0;
   const dotColor = summary
     ? {
         muted: colors.foregroundMuted,
@@ -521,7 +631,7 @@ export function SessionMapSettings({
       }[summary.statusTone]
     : colors.foregroundMuted;
   const trailing = summary ? <SettingsBadge dot tone={summary.badge.tone} label={summary.badge.label} /> : undefined;
-  const busy = backfill.isPending || retry.isPending || setMode.isPending || setLanguage.isPending || resume.isPending;
+  const busy = backfill.isPending || retry.isPending || setMode.isPending || setLanguage.isPending || resume.isPending || setHostPaused.isPending || purgeOfflineHost.isPending;
   const errorText = queue.isError
     ? queue.error.message
     : backfill.isError
@@ -534,16 +644,28 @@ export function SessionMapSettings({
             ? setLanguage.error.message
             : resume.isError
               ? resume.error.message
-              : undefined;
+              : setHostPaused.isError
+                ? setHostPaused.error.message
+                : purgeOfflineHost.isError
+                  ? purgeOfflineHost.error.message
+                  : undefined;
   const activeMode = summary?.weavingMode ?? 'auto';
   const activeModeMeta = WEAVING_MODE_OPTIONS.find(m => m.id === activeMode) ?? WEAVING_MODE_OPTIONS[0];
   const activeLanguage: MapLanguage = counts?.progress?.mapLanguage ?? 'auto';
   const activeLanguageMeta = MAP_LANGUAGE_OPTIONS.find(l => l.id === activeLanguage) ?? MAP_LANGUAGE_OPTIONS[0];
-  const canWeaveNow = counts !== undefined && (counts.unmapped > 0 || (activeMode === 'on_demand' && counts.due > 0));
-  const pendingWeaveCount = counts ? Math.max(1, counts.unmapped || counts.due) : 1;
-  const hostBreakdown = (counts?.progress?.byHost ?? []).map((row) =>
+  const rawByHost = counts?.progress?.byHost;
+  const unpausedUnmapped = rawByHost
+    ? rawByHost.reduce((sum, h) => sum + (h.paused ? 0 : h.unmapped), 0)
+    : (counts?.unmapped ?? 0);
+  const unpausedDue = rawByHost
+    ? rawByHost.reduce((sum, h) => sum + (h.paused ? 0 : Math.max(0, h.due - h.stopped)), 0)
+    : (counts?.due ?? 0);
+  const canWeaveNow = counts !== undefined && (unpausedUnmapped > 0 || (activeMode === 'on_demand' && unpausedDue > 0));
+  const pendingWeaveCount = Math.max(1, unpausedUnmapped || unpausedDue);
+  const hostBreakdown = (rawByHost ?? []).map((row) =>
     summarizeHostProgress(row, counts?.progress?.activeHost, counts?.progress?.activeKind ?? null),
   );
+  const { online: onlineHosts, offline: offlineHosts } = partitionHostProgress(hostBreakdown);
   const hostToneColor = (tone: SettingsTone) => ({
     muted: colors.foregroundMuted,
     accent: colors.accent,
@@ -551,6 +673,10 @@ export function SessionMapSettings({
     warning: colors.statusWarning,
     danger: colors.statusDanger,
   }[tone]);
+
+  const deviceCountSummary = offlineHosts.length > 0
+    ? `${onlineHosts.length} connected · ${offlineHosts.length} offline`
+    : `${onlineHosts.length} connected`;
 
   return <SettingsSection title="Context weaving & maps" trailing={trailing}>
     {queue.data && 'reason' in queue.data ? (
@@ -584,7 +710,7 @@ export function SessionMapSettings({
         )}
         {summary && <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 7 }}>
           <View style={{ width: 6, height: 6, borderRadius: 3, marginTop: 6, flexShrink: 0, backgroundColor: dotColor }} />
-          <Text style={{ flexShrink: 1, ...font(-1), color: colors.foregroundMuted }}>{done !== '' && !allCaughtUp ? done : summary.statusLine}</Text>
+          <Text style={{ flexShrink: 1, ...font(-1), color: colors.foregroundMuted }}>{done !== '' ? done : summary.statusLine}</Text>
         </View>}
         {(errorText || summary?.warning) && (
           <Text style={{ ...font(-1), color: colors.statusWarning }}>{errorText ?? summary?.warning}</Text>
@@ -603,46 +729,182 @@ export function SessionMapSettings({
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <Text style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted }}>By device</Text>
           <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>
-            {plural(hostBreakdown.length, 'device', 'devices')}
+            {deviceCountSummary}
           </Text>
         </View>
-        <View style={{ gap: 10 }}>
-          {hostBreakdown.map((item) => {
-            const isCurrent = isCurrentDeviceHost(item.host, currentHostLabel, currentHostId);
-            return (
-              <View key={item.host} style={{ gap: 4, minWidth: 0 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
-                    <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: item.color, flexShrink: 0 }} />
-                    <Text numberOfLines={1} style={{ ...font(-1), fontWeight: '500', color: colors.foreground, flexShrink: 1 }}>
-                      {item.host}
-                    </Text>
-                    {isCurrent && <SettingsBadge tone="accent" label="This device" />}
+
+        {onlineHosts.length === 0 ? (
+          <Text style={{ ...font(-2), color: colors.foregroundMuted }}>No devices currently connected.</Text>
+        ) : (
+          <View style={{ gap: 10 }}>
+            {onlineHosts.map((item) => {
+              const isCurrent = isCurrentDeviceHost(item.host, currentHostLabel, currentHostId);
+              const canToggleHost = !readOnly || isCurrent;
+              const togglingThis = setHostPaused.isPending && setHostPaused.variables?.host === item.host;
+              return (
+                <View key={item.host} style={{ gap: 4, minWidth: 0 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
+                      <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: item.paused ? colors.foregroundMuted : item.color, flexShrink: 0 }} />
+                      <Text numberOfLines={1} style={{ ...font(-1), fontWeight: '500', color: colors.foreground, flexShrink: 1 }}>
+                        {item.host}
+                      </Text>
+                      {isCurrent && <SettingsBadge tone="accent" label="This device" />}
+                      {item.paused && <SettingsBadge tone="muted" label="Paused" />}
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                      <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>
+                        {item.countsLabel}
+                      </Text>
+                      {canToggleHost && (
+                        <SettingsButton
+                          size="compact"
+                          variant={item.paused ? 'accent' : 'default'}
+                          label={togglingThis ? (item.paused ? 'Resuming…' : 'Pausing…') : item.paused ? 'Resume' : 'Pause'}
+                          accessibilityLabel={`${item.paused ? 'Resume' : 'Pause'} weaving for ${item.host}`}
+                          disabled={busy}
+                          onPress={() => setHostPaused.mutate({ host: item.host, paused: !item.paused })}
+                        />
+                      )}
+                    </View>
                   </View>
-                  <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'], flexShrink: 0 }}>
-                    {item.countsLabel}
-                  </Text>
+                  {item.percent !== null && (
+                    <View
+                      accessibilityRole="progressbar"
+                      accessibilityLabel={`${item.host} session weaving progress`}
+                      accessibilityValue={{ min: 0, max: 100, now: item.percent }}
+                      style={{ width: '100%', height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: colors.surface2 }}
+                    >
+                      <View style={{
+                        width: `${item.percent}%`,
+                        height: 4,
+                        borderRadius: 2,
+                        backgroundColor: item.paused
+                          ? colors.foregroundMuted
+                          : item.percent === 100
+                            ? colors.statusSuccess
+                            : item.tone === 'warning'
+                              ? colors.statusWarning
+                              : item.color,
+                      }} />
+                    </View>
+                  )}
+                  <Text style={{ ...font(-2), color: hostToneColor(item.tone) }}>{item.detail}</Text>
                 </View>
-                {item.percent !== null && (
-                  <View
-                    accessibilityRole="progressbar"
-                    accessibilityLabel={`${item.host} session weaving progress`}
-                    accessibilityValue={{ min: 0, max: 100, now: item.percent }}
-                    style={{ width: '100%', height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: colors.surface2 }}
-                  >
-                    <View style={{
-                      width: `${item.percent}%`,
-                      height: 4,
-                      borderRadius: 2,
-                      backgroundColor: item.percent === 100 ? colors.statusSuccess : item.tone === 'warning' ? colors.statusWarning : item.color,
-                    }} />
-                  </View>
-                )}
-                <Text style={{ ...font(-2), color: hostToneColor(item.tone) }}>{item.detail}</Text>
+              );
+            })}
+          </View>
+        )}
+
+        {offlineHosts.length > 0 && (
+          <View style={{ borderTopWidth: 1, borderColor: colors.border, paddingTop: 10, gap: 10 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <Text style={{ ...font(-2), fontWeight: '500', color: colors.foregroundMuted }}>
+                {`Offline & legacy (${offlineHosts.length})`}
+              </Text>
+              <SettingsButton
+                size="compact"
+                label={showOfflineHosts ? 'Hide' : 'Show'}
+                accessibilityLabel={showOfflineHosts ? 'Hide offline and legacy devices' : 'Show offline and legacy devices'}
+                expanded={showOfflineHosts}
+                onPress={() => {
+                  setShowOfflineHosts((prev) => !prev);
+                  setConfirmPurgeHost(null);
+                }}
+              />
+            </View>
+
+            {showOfflineHosts && (
+              <View style={{ gap: 10 }}>
+                <Text style={{ ...font(-2), color: colors.foregroundMuted }}>
+                  {readOnly
+                    ? 'Disconnected historical devices stored on the Host Mode center.'
+                    : 'Disconnected historical devices. Removing one clears its local sessions, turns, digests, and maps while keeping projects intact.'}
+                </Text>
+                {offlineHosts.map((item) => {
+                  const confirming = !readOnly && confirmPurgeHost === item.host;
+                  const purgingThis = purgeOfflineHost.isPending && purgeOfflineHost.variables === item.host;
+                  return (
+                    <View key={item.host} style={{ gap: 5, minWidth: 0 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1, minWidth: 0 }}>
+                          <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: colors.foregroundMuted, opacity: 0.65, flexShrink: 0 }} />
+                          <Text numberOfLines={1} style={{ ...font(-1), fontWeight: '500', color: colors.foregroundMuted, flexShrink: 1 }}>
+                            {item.host}
+                          </Text>
+                          <SettingsBadge tone="muted" label="Offline" />
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                          <Text style={{ ...font(-2), color: colors.foregroundMuted, fontVariant: ['tabular-nums'] }}>
+                            {item.countsLabel}
+                          </Text>
+                          {!readOnly && !confirming && (
+                            <SettingsButton
+                              size="compact"
+                              variant="danger"
+                              label="Remove"
+                              accessibilityLabel={`Remove offline data for ${item.host}`}
+                              disabled={busy}
+                              onPress={() => setConfirmPurgeHost(item.host)}
+                            />
+                          )}
+                        </View>
+                      </View>
+                      {item.percent !== null && (
+                        <View
+                          accessibilityRole="progressbar"
+                          accessibilityLabel={`${item.host} session weaving progress`}
+                          accessibilityValue={{ min: 0, max: 100, now: item.percent }}
+                          style={{ width: '100%', height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: colors.surface2 }}
+                        >
+                          <View style={{
+                            width: `${item.percent}%`,
+                            height: 4,
+                            borderRadius: 2,
+                            backgroundColor: colors.foregroundMuted,
+                            opacity: 0.5,
+                          }} />
+                        </View>
+                      )}
+                      <Text style={{ ...font(-2), color: hostToneColor(item.tone) }}>{item.detail}</Text>
+                      {confirming && (
+                        <View style={{
+                          marginTop: 2,
+                          padding: 10,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: colors.statusDanger,
+                          backgroundColor: colors.surface0,
+                          gap: 8,
+                        }}>
+                          <Text style={{ ...font(-2), color: colors.foreground }}>
+                            {`Delete all local sessions, turns, digests, and maps for "${item.host}"? Projects stay intact.`}
+                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                            <SettingsButton
+                              size="compact"
+                              variant="danger"
+                              label={purgingThis ? 'Removing…' : 'Delete data'}
+                              accessibilityLabel={`Confirm deleting local data for ${item.host}`}
+                              disabled={busy}
+                              onPress={() => purgeOfflineHost.mutate(item.host)}
+                            />
+                            <SettingsButton
+                              size="compact"
+                              label="Cancel"
+                              disabled={busy}
+                              onPress={() => setConfirmPurgeHost(null)}
+                            />
+                          </View>
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
               </View>
-            );
-          })}
-        </View>
+            )}
+          </View>
+        )}
       </View>
     )}
 
@@ -650,8 +912,8 @@ export function SessionMapSettings({
       <SettingsRow
         label="Managed on Host Mode center"
         hint={remoteUrl
-          ? `Weaving mode, Map language, Areas, and analysis models are configured on ${remoteUrl}.`
-          : 'Weaving mode, Map language, Areas, and analysis models are configured on your Host Mode center.'}
+          ? `Global weaving mode, Map language, Areas, offline cleanup, and analysis models are configured on ${remoteUrl}. You can still pause or resume this device above.`
+          : 'Global weaving mode, Map language, Areas, offline cleanup, and analysis models are configured on your Host Mode center. You can still pause or resume this device above.'}
       />
     ) : <>
       {counts?.progress && (
@@ -706,10 +968,10 @@ export function SessionMapSettings({
 
       {canWeaveNow && activeMode !== 'paused' && (
         <SettingsAction
-          label={counts!.unmapped === 1 ? 'Weave remaining session' : counts!.unmapped > 1 ? `Weave ${counts!.unmapped} unmapped sessions` : `Weave ${counts!.due} queued session${counts!.due === 1 ? '' : 's'}`}
+          label={unpausedUnmapped === 1 ? 'Weave remaining session' : unpausedUnmapped > 1 ? `Weave ${unpausedUnmapped} unmapped sessions` : `Weave ${unpausedDue} queued session${unpausedDue === 1 ? '' : 's'}`}
           actionLabel={backfill.isPending ? 'Weaving…' : 'Weave now'}
           disabled={busy}
-          hint="Weaves pending sessions into Session Maps now without waiting for background backfill."
+          hint="Weaves pending sessions from unpaused devices into Session Maps now without waiting for background backfill."
           onPress={() => backfill.mutate(Math.min(pendingWeaveCount, MAX_BACKFILL_LIMIT))}
         />
       )}

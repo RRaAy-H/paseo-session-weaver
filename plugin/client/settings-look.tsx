@@ -79,17 +79,19 @@ export function SettingsRow({ label, hint, status, error, children }: Row) {
     {children}
   </View>;
 }
-function Button({ label, onPress, disabled, accessibilityLabel, expanded, variant = 'default' }: {
-  label: string; onPress(): void; disabled?: boolean; accessibilityLabel?: string; expanded?: boolean; variant?: 'default' | 'accent';
+function Button({ label, onPress, disabled, accessibilityLabel, expanded, variant = 'default', size = 'default' }: {
+  label: string; onPress(): void; disabled?: boolean; accessibilityLabel?: string; expanded?: boolean; variant?: 'default' | 'accent' | 'danger'; size?: 'default' | 'compact';
 }) {
   const { colors, compact, font } = useSettingsLook();
   const isAccent = variant === 'accent';
+  const isDanger = variant === 'danger';
+  const isSmall = size === 'compact';
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ disabled, expanded }} onPress={onPress} disabled={disabled}
-    hitSlop={compact ? 4 : 0}
-    style={({ pressed }) => ({ alignSelf: 'center', justifyContent: 'center', maxWidth: '100%', minHeight: 32, paddingHorizontal: 12,
-      borderWidth: 1, borderRadius: 6, borderColor: isAccent ? colors.accent : colors.border,
+    hitSlop={compact || isSmall ? 4 : 0}
+    style={({ pressed }) => ({ alignSelf: 'center', justifyContent: 'center', maxWidth: '100%', minHeight: isSmall ? 26 : 32, paddingHorizontal: isSmall ? 9 : 12,
+      borderWidth: 1, borderRadius: 6, borderColor: isAccent ? colors.accent : isDanger ? colors.statusDanger : colors.border,
       backgroundColor: isAccent ? colors.accent : colors.surface0, opacity: disabled ? 0.45 : pressed ? 0.72 : 1 })}>
-    <Text style={{ ...font(-1), color: isAccent ? colors.accentForeground : colors.foreground, fontWeight: '500' }}>{label}</Text>
+    <Text style={{ ...font(isSmall ? -2 : -1), color: isAccent ? colors.accentForeground : isDanger ? colors.statusDanger : colors.foreground, fontWeight: '500' }}>{label}</Text>
   </Pressable>;
 }
 export { Button as SettingsButton };

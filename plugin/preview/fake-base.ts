@@ -430,7 +430,7 @@ export function createFakeBase(clock: Date): FakeBase {
     }),
     [baseSearch.name]: ({ query, area }: { query: string; area?: string }) => value(search(query, area)),
     [baseMapQueue.name]: () => value({ ...mapQueue }),
-    [boardSessionMaps.name]: (request: { action: 'backfill'; limit: number } | { action: 'retry' } | { action: 'set_mode'; mode: 'auto' | 'on_demand' | 'paused' } | { action: 'set_language'; language: 'auto' | 'zh' | 'en' } | { action: 'resume' } | { action: 'reweave'; session: string }) => {
+    [boardSessionMaps.name]: (request: { action: 'backfill'; limit: number } | { action: 'retry' } | { action: 'set_mode'; mode: 'auto' | 'on_demand' | 'paused' } | { action: 'set_language'; language: 'auto' | 'zh' | 'en' } | { action: 'resume' } | { action: 'reweave'; session: string } | { action: 'set_host_paused'; host: string; paused: boolean } | { action: 'purge_offline_host'; host: string }) => {
       if (request.action === 'backfill') {
         const changed = Math.min(request.limit, mapQueue.unmapped);
         Object.assign(mapQueue, { unmapped: mapQueue.unmapped - changed, due: mapQueue.due + changed });
@@ -447,6 +447,12 @@ export function createFakeBase(clock: Date): FakeBase {
       }
       if (request.action === 'set_language') {
         return { changed: 0, ...mapQueue, mapLanguage: request.language };
+      }
+      if (request.action === 'set_host_paused') {
+        return { changed: 1, ...mapQueue, pausedHosts: request.paused ? [request.host] : [] };
+      }
+      if (request.action === 'purge_offline_host') {
+        return { changed: 0, ...mapQueue };
       }
       return { changed: 0, ...mapQueue, weavingMode: request.action === 'set_mode' ? request.mode : 'auto' };
     },

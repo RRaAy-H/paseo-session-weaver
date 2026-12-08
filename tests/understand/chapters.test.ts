@@ -5,27 +5,33 @@ import { sessionTools } from '../../src/mcp/context-tools.ts';
 import {
   buildMapPrompt,
   closeEndedChapters,
+  isHostWeavingPaused,
   KEY_MOMENTS_MAX,
   MAP_ATTEMPTS,
   MAP_MAX_FAILURES,
   MAP_TIMEOUT_MS,
+  mapQueueProgress,
   mapSlice,
   mapViolations,
   normalizeChapterTag,
+  onlineHosts,
   pickSessionMap,
+  purgeOfflineHostData,
   queueMapBackfill,
   readMapLanguage,
+  readPausedWeavingHosts,
   requestSessionMapNow,
   retryFailedMaps,
   reweaveSessionMap,
   runSessionMap,
   SENTENCE_MAX_CHARS,
+  setHostWeavingPaused,
   SLICE_TURNS,
   TAG_MAX_CJK_CHARS,
   titleLength,
   writeMapLanguage,
 } from '../../src/understand/chapters.ts';
-import { buildTurnHeadersPrompt, TURN_HEADERS_TIMEOUT_MS } from '../../src/understand/turn-headers.ts';
+import { buildTurnHeadersPrompt, pickTurnHeaderSession, TURN_HEADERS_TIMEOUT_MS } from '../../src/understand/turn-headers.ts';
 import type { MapDraft, MapSlice } from '../../src/understand/chapters.ts';
 import { MIN_DIGEST_CHARS, nextWindow, runDigest } from '../../src/understand/digest.ts';
 import type { LlmCall, LlmResult, LlmRunner } from '../../src/understand/llm.ts';
@@ -788,5 +794,130 @@ describe('session-scoped chapter topic tags and reweaveSessionMap', () => {
     expect(readMapLanguage(center.db)).toBe('en');
     expect(buildMapPrompt(center.db, key, slice).system).toContain('统一使用简洁自然的英文撰写');
     expect(buildTurnHeadersPrompt(center.db, key, pending).system).toContain('统一使用简洁自然的英文撰写');
+  });
+
+  test('per-host weaving pause skips paused hosts across maps, turn headers, backfill, on-demand views, and scheduler digests', async () => {
+    await turnsThrough(2, 'x'.repeat(200));
+    const hostRow = center.db.prepare('SELECT machine FROM sessions WHERE key=?').get(key) as { machine: string };
+    const activeHost = hostRow.machine;
+    expect(onlineHosts(center.db, center.now).has(activeHost)).toBe(true);
+
+    // Add a second session on another host.
+    center.db
+      .prepare("INSERT INTO sessions(key, machine, title, lifecycle, last_seen) VALUES ('codex:second', 'mbp', 'Second host work', 'ended', ?)")
+      .run(center.now.toISOString());
+    center.db
+      .prepare("INSERT INTO turns(session_key, n, first_key, last_key, tool_calls, tool_failures, has_user) VALUES ('codex:second', 1, 'm1', 'm1', 0, 0, 1)")
+      .run();
+
+    expect(pickTurnHeaderSession(center.db, undefined, center.now)).toBe(key);
+
+    // Pause the primary host (`activeHost`): its maps, turn headers, backfill, on-demand view, and reweave are all skipped.
+    expect(setHostWeavingPaused(center.db, activeHost, true, center.now)).toEqual([activeHost]);
+    expect(readPausedWeavingHosts(center.db)).toEqual([activeHost]);
+    expect(isHostWeavingPaused(center.db, activeHost)).toBe(true);
+    expect(isHostWeavingPaused(center.db, 'mbp')).toBe(false);
+
+    expect(requestSessionMapNow(center.db, center.now, key)).toBe(false);
+    expect(reweaveSessionMap(center.db, center.now, key)).toBe(false);
+    expect(pickTurnHeaderSession(center.db, undefined, center.now)).toBeNull();
+
+    // Backfill queues only the unpaused host (`mbp`).
+    expect(queueMapBackfill(center.db, center.now, 10)).toBe(1);
+    expect(pickSessionMap(center.db, true)).toBe('codex:second');
+
+    // Even if a due row already exists on the paused host, pickSessionMap and mapQueueProgress runnable counts skip it.
+    center.db
+      .prepare('INSERT INTO session_maps(session_key, due_since, backfill, updated_at) VALUES (?, ?, 0, ?)')
+      .run(key, center.now.toISOString(), center.now.toISOString());
+    expect(pickSessionMap(center.db, false)).toBeNull();
+
+    const progress = mapQueueProgress(center.db, center.now);
+    expect(progress.due_live).toBe(0);
+    expect(progress.due_backfill).toBe(1);
+    expect(progress.by_host.find((h) => h.host === activeHost)).toMatchObject({ online: true, paused: true, due: 1 });
+    expect(progress.by_host.find((h) => h.host === 'mbp')).toMatchObject({ online: false, paused: false, due: 1 });
+
+    // Scheduler skips prioritized maps AND undigested chunks on the paused host.
+    center.db.prepare("UPDATE session_maps SET due_since=NULL WHERE session_key='codex:second'").run();
+    const calls: string[] = [];
+    const scheduler = new Scheduler(
+      center.db,
+      deps,
+      async (call) => {
+        calls.push(call.role);
+        return SUCCESS;
+      },
+      { digest: MODEL, curate: MODEL },
+    );
+    scheduler.prioritizeSessionMap(key);
+    expect(await scheduler.tick()).toBe('idle');
+    expect(calls).toEqual([]);
+
+    // Resuming the host immediately makes its due map and turn headers runnable again.
+    expect(setHostWeavingPaused(center.db, activeHost, false, center.now)).toEqual([]);
+    expect(pickSessionMap(center.db, false)).toBe(key);
+    expect(pickTurnHeaderSession(center.db, undefined, center.now)).toBe(key);
+    expect(mapQueueProgress(center.db, center.now).due_live).toBe(1);
+  });
+
+  test('purgeOfflineHostData deletes offline/legacy device records cleanly, updates triggers, preserves projects, and refuses online devices', async () => {
+    await turnsThrough(2);
+    const activeHost = (center.db.prepare('SELECT machine FROM sessions WHERE key=?').get(key) as { machine: string }).machine;
+
+    // Online devices cannot be purged.
+    expect(() => purgeOfflineHostData(center.db, activeHost, center.now)).toThrow(/online device/i);
+
+    // Seed an offline legacy device (`legacy-box`) with sessions, turns, source_events (tool bytes + searchable user text),
+    // chunks, digests, maps, chapters, turn headers, contributions, ingest_sources, machines, and a project.
+    const oldTs = '2026-10-01T00:00:00.000Z';
+    center.db.prepare("INSERT INTO machines(label, last_heartbeat, collector_version) VALUES ('legacy-box', ?, '0.1.0')").run(oldTs);
+    center.db.prepare("INSERT INTO ingest_sources(source_id, kind, machine, collector_heartbeat) VALUES ('herdr:legacy-box', 'herdr', 'legacy-box', ?)").run(oldTs);
+    center.db.prepare("INSERT INTO sessions(key, machine, title, lifecycle, last_seen) VALUES ('claude:legacy-1', 'legacy-box', 'Old work', 'ended', ?)").run(oldTs);
+    center.db.prepare("INSERT INTO sessions(key, machine, title, lifecycle, merged_into) VALUES ('pending:legacy-alias', 'legacy-box', 'Alias', 'ended', 'claude:legacy-1')").run();
+    center.db.prepare("INSERT INTO session_sources(source_id, external_id, session_key, lifecycle) VALUES ('herdr:legacy-box', 'ext-1', 'claude:legacy-1', 'ended')").run();
+    center.db.prepare("INSERT INTO source_offsets(source_id, session_key, offset_end) VALUES ('herdr:legacy-box', 'claude:legacy-1', 100)").run();
+    const userEvId = center.db.prepare(
+      "INSERT INTO source_events(source_id, stream_id, event_key, content_hash, revision, session_key, kind, ts, text, disposition) VALUES ('herdr:legacy-box', 's1', 'u1', 'h1', 1, 'claude:legacy-1', 'user', ?, 'uniqueLegacyNeedleToken', 'stored')",
+    ).run(oldTs).lastInsertRowid;
+    center.db.prepare(
+      "INSERT INTO source_events(source_id, stream_id, event_key, content_hash, revision, session_key, kind, ts, text, meta, disposition) VALUES ('herdr:legacy-box', 's1', 't1', 'h2', 1, 'claude:legacy-1', 'tool', ?, '', ?, 'stored')",
+    ).run(oldTs, JSON.stringify({ tool: { name: 'bash', input: 'echo legacy', output: '0123456789'.repeat(20) } }));
+    center.db.prepare("INSERT INTO turns(session_key, n, first_key, last_key, tool_calls, tool_failures, has_user) VALUES ('claude:legacy-1', 1, 'u1', 't1', 1, 0, 1)").run();
+    center.db.prepare("INSERT INTO turn_items(session_key, event_key, n, first_event, latest_event) VALUES ('claude:legacy-1', 'u1', 1, ?, ?)").run(userEvId, userEvId);
+    const chunkId = center.db.prepare("INSERT INTO chunks(session_key, source_id, kind, offset_start, offset_end, text, backfill) VALUES ('claude:legacy-1', 'herdr:legacy-box', 'transcript', 0, 10, 'legacy', 0)").run().lastInsertRowid;
+    center.db.prepare('INSERT INTO chunk_sources(chunk_id, source_event_id) VALUES (?, ?)').run(chunkId, userEvId);
+    center.db.prepare("INSERT INTO digests(session_key, json, skipped, created_at) VALUES ('claude:legacy-1', ?, 0, ?)").run(JSON.stringify({ progress: ['uniqueLegacyDigestNeedle'] }), oldTs);
+    center.db.prepare("INSERT INTO session_maps(session_key, header, as_of_turn, updated_at) VALUES ('claude:legacy-1', NULL, 1, ?)").run(oldTs);
+    center.db.prepare("INSERT INTO session_chapters(session_key, position, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at) VALUES ('claude:legacy-1', 1, 'Old', '{}', '{}', '[]', 1, 1, 1, ?)").run(oldTs);
+    center.db.prepare("INSERT INTO session_turn_headers(session_key, n, title, last_key, updated_at) VALUES ('claude:legacy-1', 1, 'Old turn', 't1', ?)").run(oldTs);
+    center.db.prepare("INSERT INTO projects(id, title, stage, created_by, created_at) VALUES ('p_keep', 'Keep Project', 'active', 'user', ?)").run(oldTs);
+    center.db.prepare("INSERT INTO contributions(id, session_key, project_id, actor, created_at) VALUES ('c_old', 'claude:legacy-1', 'p_keep', 'user', ?)").run(oldTs);
+    setHostWeavingPaused(center.db, 'legacy-box', true, center.now);
+
+    const beforeToolUsage = Number((center.db.prepare('SELECT used FROM tool_detail_usage WHERE id=1').get() as { used: number }).used);
+    expect(beforeToolUsage).toBeGreaterThan(200);
+    expect(center.db.prepare("SELECT count(*) AS n FROM search_index WHERE search_index MATCH 'uniqueLegacyNeedleToken'").get()).toEqual({ n: 1 });
+    expect(center.db.prepare("SELECT count(*) AS n FROM search_index WHERE search_index MATCH 'uniqueLegacyDigestNeedle'").get()).toEqual({ n: 1 });
+
+    // Offline legacy device shows up with online: false before purge.
+    expect(mapQueueProgress(center.db, center.now).by_host.find((h) => h.host === 'legacy-box')).toMatchObject({ online: false, total: 1 });
+
+    const result = purgeOfflineHostData(center.db, 'legacy-box', center.now);
+    expect(result).toEqual({ host: 'legacy-box', sessionsDeleted: 2, sourcesDeleted: 1 });
+
+    // Legacy device records, search entries, tool detail bytes, and stale pause entry are gone.
+    expect(center.db.prepare("SELECT count(*) AS n FROM sessions WHERE machine='legacy-box'").get()).toEqual({ n: 0 });
+    expect(center.db.prepare("SELECT count(*) AS n FROM ingest_sources WHERE machine='legacy-box'").get()).toEqual({ n: 0 });
+    expect(center.db.prepare("SELECT count(*) AS n FROM machines WHERE label='legacy-box'").get()).toEqual({ n: 0 });
+    expect(center.db.prepare("SELECT count(*) AS n FROM search_index WHERE search_index MATCH 'uniqueLegacyNeedleToken'").get()).toEqual({ n: 0 });
+    expect(center.db.prepare("SELECT count(*) AS n FROM search_index WHERE search_index MATCH 'uniqueLegacyDigestNeedle'").get()).toEqual({ n: 0 });
+    expect(Number((center.db.prepare('SELECT used FROM tool_detail_usage WHERE id=1').get() as { used: number }).used)).toBeLessThan(beforeToolUsage);
+    expect(readPausedWeavingHosts(center.db)).toEqual([]);
+    expect(mapQueueProgress(center.db, center.now).by_host.some((h) => h.host === 'legacy-box')).toBe(false);
+
+    // Projects and online host sessions remain untouched.
+    expect(center.db.prepare("SELECT count(*) AS n FROM projects WHERE id='p_keep'").get()).toEqual({ n: 1 });
+    expect(center.db.prepare('SELECT count(*) AS n FROM sessions WHERE key=?').get(key)).toEqual({ n: 1 });
   });
 });

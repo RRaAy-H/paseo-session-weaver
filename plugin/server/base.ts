@@ -25,7 +25,8 @@ import { listSessions, mergeTarget } from '../../src/server/sessions-repo.ts';
 import { assignShortIds } from '../../src/shared/session-key.ts';
 import type { StreamMessage } from '../../src/shared/stream-protocol.ts';
 import {
-  MAP_MAX_FAILURES, mapQueue, mapQueueProgress, queueMapBackfill, readMapLanguage, retryFailedMaps, reweaveSessionMap, writeMapLanguage,
+  isHostWeavingPaused, MAP_MAX_FAILURES, mapQueue, mapQueueProgress, normalizeHostKey, purgeOfflineHostData,
+  queueMapBackfill, readMapLanguage, retryFailedMaps, reweaveSessionMap, setHostWeavingPaused, writeMapLanguage,
 } from '../../src/understand/chapters.ts';
 import type { SchedulerActivity } from '../../src/understand/scheduler.ts';
 import {
@@ -112,11 +113,16 @@ function sessionMapWeavingStatus(
   map: { chapters: readonly unknown[]; turns: number; turns_behind: number },
   activity: SchedulerActivity,
 ): SessionMapWeaving {
-  const mapRow = db
-    .prepare('SELECT due_since, failures FROM session_maps WHERE session_key=?')
-    .get(sessionKey) as { due_since: string | null; failures: number } | undefined;
-  const failures = mapRow?.failures ?? 0;
-  const isDue = mapRow?.due_since !== null && mapRow?.due_since !== undefined;
+  const row = db
+    .prepare(
+      `SELECT s.machine, m.due_since, m.failures
+       FROM sessions s
+       LEFT JOIN session_maps m ON m.session_key = s.key
+       WHERE s.key=?`,
+    )
+    .get(sessionKey) as { machine: string | null; due_since: string | null; failures: number | null } | undefined;
+  const failures = row?.failures ?? 0;
+  const isDue = row?.due_since !== null && row?.due_since !== undefined;
   const needsMap = map.chapters.length === 0 || map.turns_behind > 0 || isDue;
 
   if (map.turns === 0) {
@@ -150,6 +156,10 @@ function sessionMapWeavingStatus(
 
   if (activity.weavingMode === 'paused' && needsMap) {
     return { state: 'paused' };
+  }
+
+  if (needsMap && isHostWeavingPaused(db, row?.machine)) {
+    return { state: 'paused', reason: `host:${normalizeHostKey(row?.machine)}` };
   }
 
   if (activity.pausedUntil && needsMap) {
@@ -266,8 +276,8 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
   }));
   server.handle(baseProjectChanges, ({ project }) => read(({ db }, now) => projectChanges(db, now, project)));
   server.handle(baseSearch, ({ query, area }) => read(({ db }) => searchBase(db, query, area)));
-  server.handle(baseMapQueue, () => read(({ db }) => {
-    const queue = mapQueueProgress(db);
+  server.handle(baseMapQueue, () => read(({ db }, now) => {
+    const queue = mapQueueProgress(db, now);
     if (!options.schedulerActivity) return { due: queue.due, stopped: queue.stopped, unmapped: queue.unmapped };
     const activity = options.schedulerActivity();
     let activeLabel: string | null = null;
@@ -314,6 +324,8 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
           unmapped: item.unmapped,
           total: item.total,
           lastMappedAt: item.last_mapped_at,
+          online: item.online,
+          paused: item.paused,
         })),
       },
     };
@@ -461,6 +473,7 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
   server.handle(boardSessionMaps, async (request) => {
     const { db, deps, scheduler } = await options.writer();
     let changed = 0;
+    let pausedHosts: string[] | undefined;
     if (request.action === 'backfill') {
       changed = queueMapBackfill(db, deps.now(), request.limit);
       scheduler?.requestManualWeave?.();
@@ -484,6 +497,16 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
         scheduler?.prioritizeTurnHeaders?.(key);
         scheduler?.requestManualWeave?.();
       }
+    } else if (request.action === 'set_host_paused') {
+      const wasPaused = isHostWeavingPaused(db, request.host);
+      pausedHosts = setHostWeavingPaused(db, request.host, request.paused, deps.now());
+      changed = wasPaused === request.paused ? 0 : 1;
+      if (!request.paused) scheduler?.wake?.();
+      homeChanged();
+    } else if (request.action === 'purge_offline_host') {
+      const purged = purgeOfflineHostData(db, request.host, deps.now());
+      changed = purged.sessionsDeleted + purged.sourcesDeleted;
+      homeChanged();
     }
     const weavingMode = scheduler?.getWeavingMode?.();
     return {
@@ -491,6 +514,7 @@ export function registerBase(server: Pick<PluginServerContext, 'handle'>, option
       ...mapQueue(db),
       ...(weavingMode ? { weavingMode } : {}),
       ...(request.action === 'set_language' ? { mapLanguage: readMapLanguage(db) } : {}),
+      ...(pausedHosts ? { pausedHosts } : {}),
     };
   });
 

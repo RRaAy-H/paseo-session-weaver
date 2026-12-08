@@ -9,7 +9,7 @@ import { sessionProjectName } from '../domain/project-names.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import { defineTool } from '../mcp/define-tool.ts';
 import { transaction } from '../server/db.ts';
-import { sessionEffectiveStatus } from '../server/sources-repo.ts';
+import { sessionEffectiveStatus, sourceHealth, type SourceRow } from '../server/sources-repo.ts';
 import { neutralizeTags } from './digest.ts';
 import type { Digest } from './digest.ts';
 import { isPausing, recordRun } from './llm.ts';
@@ -44,6 +44,76 @@ export const MAP_TIMEOUT_MS = 180_000;
 export const MAP_LANGUAGES = ['auto', 'zh', 'en'] as const;
 export type MapLanguage = (typeof MAP_LANGUAGES)[number];
 const MAP_LANGUAGE_KEY = 'map_language';
+const PAUSED_WEAVING_HOSTS_KEY = 'paused_weaving_hosts';
+
+/** Canonical host bucket key matching `HOST_KEY_EXPR` (`trim(machine)` or `'unknown'`). */
+export function normalizeHostKey(raw: string | null | undefined): string {
+  const trimmed = (raw ?? '').trim();
+  return trimmed === '' ? 'unknown' : trimmed;
+}
+
+/** Reads the persisted list of devices whose automatic/on-demand context weaving is paused. */
+export function readPausedWeavingHosts(db: DatabaseSync): string[] {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key=?').get(PAUSED_WEAVING_HOSTS_KEY) as { value?: unknown } | undefined;
+    if (!row || typeof row.value !== 'string') return [];
+    const parsed: unknown = JSON.parse(row.value);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    for (const entry of parsed) {
+      if (typeof entry !== 'string') continue;
+      const trimmed = entry.trim();
+      if (trimmed !== '') seen.add(trimmed);
+    }
+    return [...seen].sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
+/** Persists the list of devices whose context weaving is paused. */
+export function writePausedWeavingHosts(db: DatabaseSync, hosts: readonly string[], now: Date = new Date()): string[] {
+  const unique = [...new Set(hosts.map((h) => h.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  db.prepare(
+    'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at',
+  ).run(PAUSED_WEAVING_HOSTS_KEY, JSON.stringify(unique), now.toISOString());
+  return unique;
+}
+
+/** Pauses or resumes context weaving for one specific host/client device without changing global weaving mode. */
+export function setHostWeavingPaused(db: DatabaseSync, host: string, paused: boolean, now: Date = new Date()): string[] {
+  const target = normalizeHostKey(host);
+  const current = new Set(readPausedWeavingHosts(db));
+  if (paused) current.add(target);
+  else current.delete(target);
+  return writePausedWeavingHosts(db, [...current], now);
+}
+
+/** True when context weaving is currently paused for `host`. */
+export function isHostWeavingPaused(db: DatabaseSync, host: string | null | undefined): boolean {
+  const paused = readPausedWeavingHosts(db);
+  if (paused.length === 0) return false;
+  return paused.includes(normalizeHostKey(host));
+}
+
+/** Hosts (`sessions.machine`) that have at least one active, non-retired Paseo source reporting healthy right now. */
+export function onlineHosts(db: DatabaseSync, now: Date = new Date()): Set<string> {
+  const online = new Set<string>();
+  const rows = db
+    .prepare(
+      `SELECT kind, machine, collector_heartbeat, daemon_status
+       FROM ingest_sources
+       WHERE kind = 'paseo' AND retired_at IS NULL AND trim(coalesce(machine, '')) <> ''`,
+    )
+    .all() as Array<Pick<SourceRow, 'kind' | 'machine' | 'collector_heartbeat' | 'daemon_status'>>;
+  for (const row of rows) {
+    const health = sourceHealth(row, now);
+    if (health.collectorAlive && health.daemonOk) {
+      online.add(row.machine.trim());
+    }
+  }
+  return online;
+}
 
 /** Reads the persisted Session Map language preference (`'auto'` when unset). */
 export function readMapLanguage(db: DatabaseSync): MapLanguage {
@@ -464,13 +534,15 @@ const UNMAPPED = `coalesce(s.ignored,0)=0 AND s.merged_into IS NULL
  * that used up their failures are never picked.
  */
 export function pickSessionMap(db: DatabaseSync, backfill: boolean): string | null {
-  const row = db
-    .prepare(
-      `SELECT m.session_key FROM session_maps m JOIN sessions s ON s.key=m.session_key
-       WHERE m.due_since IS NOT NULL AND m.failures<? AND m.backfill=? AND coalesce(s.ignored,0)=0
-       ORDER BY ${backfill ? `${ON_FOCUS_PROJECT} DESC, s.last_seen DESC` : 'm.due_since'}, m.session_key LIMIT 1`,
-    )
-    .get(MAP_MAX_FAILURES, backfill ? 1 : 0) as { session_key: string } | undefined;
+  const paused = readPausedWeavingHosts(db);
+  const pausedClause = paused.length > 0 ? `AND ${HOST_KEY_EXPR} NOT IN (SELECT value FROM json_each(?3))` : '';
+  const sql = `SELECT m.session_key FROM session_maps m JOIN sessions s ON s.key=m.session_key
+       WHERE m.due_since IS NOT NULL AND m.failures<?1 AND m.backfill=?2 AND coalesce(s.ignored,0)=0
+         ${pausedClause}
+       ORDER BY ${backfill ? `${ON_FOCUS_PROJECT} DESC, s.last_seen DESC` : 'm.due_since'}, m.session_key LIMIT 1`;
+  const row = (paused.length > 0
+    ? db.prepare(sql).get(MAP_MAX_FAILURES, backfill ? 1 : 0, JSON.stringify(paused))
+    : db.prepare(sql).get(MAP_MAX_FAILURES, backfill ? 1 : 0)) as { session_key: string } | undefined;
   return row?.session_key ?? null;
 }
 
@@ -501,6 +573,8 @@ export type MapQueueHostProgress = {
   unmapped: number;
   total: number;
   last_mapped_at: string | null;
+  online: boolean;
+  paused: boolean;
 };
 
 export type MapQueueProgress = {
@@ -519,29 +593,50 @@ const HOST_KEY_EXPR = "coalesce(nullif(trim(s.machine), ''), 'unknown')";
 
 /**
  * Detailed snapshot of Session Map coverage and queue split (live updates vs historical backfill),
- * both globally and broken down per device (`sessions.machine`, plus any registered `ingest_sources` hosts).
+ * both globally and broken down per device (`sessions.machine`, plus any non-retired `ingest_sources` hosts).
+ * `online` distinguishes actively connected Paseo devices from historical/offline or legacy sources so the UI
+ * keeps connected devices cleanly separated and lets users pause per device or purge legacy offline data.
  * `mapped + due + unmapped` equals `total` both globally and per host.
  */
-export function mapQueueProgress(db: DatabaseSync): MapQueueProgress {
+export function mapQueueProgress(db: DatabaseSync, now: Date = new Date()): MapQueueProgress {
+  const online = onlineHosts(db, now);
+  const pausedList = readPausedWeavingHosts(db);
+  const pausedSet = new Set(pausedList);
+  const pausedJson = JSON.stringify(pausedList);
+  const runnableHostExpr = pausedList.length > 0
+    ? `${HOST_KEY_EXPR} NOT IN (SELECT value FROM json_each(?2))`
+    : '1';
+
   const row = db
     .prepare(
       `SELECT
-         coalesce(sum(due_since IS NULL), 0) AS mapped,
-         coalesce(sum(due_since IS NOT NULL), 0) AS due,
-         coalesce(sum(due_since IS NOT NULL AND backfill = 0 AND failures < ?1), 0) AS due_live,
-         coalesce(sum(due_since IS NOT NULL AND backfill = 1 AND failures < ?1), 0) AS due_backfill,
-         coalesce(sum(due_since IS NOT NULL AND failures >= ?1), 0) AS stopped,
-         max(CASE WHEN due_since IS NULL AND header IS NOT NULL THEN updated_at END) AS last_mapped_at
-       FROM session_maps`,
+         coalesce(sum(m.due_since IS NULL), 0) AS mapped,
+         coalesce(sum(m.due_since IS NOT NULL), 0) AS due,
+         coalesce(sum(m.due_since IS NOT NULL AND m.backfill = 0 AND m.failures < ?1 AND ${runnableHostExpr}), 0) AS due_live,
+         coalesce(sum(m.due_since IS NOT NULL AND m.backfill = 1 AND m.failures < ?1 AND ${runnableHostExpr}), 0) AS due_backfill,
+         coalesce(sum(m.due_since IS NOT NULL AND m.failures >= ?1), 0) AS stopped,
+         max(CASE WHEN m.due_since IS NULL AND m.header IS NOT NULL THEN m.updated_at END) AS last_mapped_at
+       FROM session_maps m
+       LEFT JOIN sessions s ON s.key = m.session_key`,
     )
-    .get(MAP_MAX_FAILURES)!;
+    .get(...(pausedList.length > 0 ? [MAP_MAX_FAILURES, pausedJson] : [MAP_MAX_FAILURES]))!;
   const { unmapped } = db.prepare(`SELECT count(*) AS unmapped FROM sessions s WHERE ${UNMAPPED}`).get()!;
 
   const hostBuckets = new Map<string, MapQueueHostProgress>();
   const ensureHost = (host: string): MapQueueHostProgress => {
     let bucket = hostBuckets.get(host);
     if (!bucket) {
-      bucket = { host, mapped: 0, due: 0, stopped: 0, unmapped: 0, total: 0, last_mapped_at: null };
+      bucket = {
+        host,
+        mapped: 0,
+        due: 0,
+        stopped: 0,
+        unmapped: 0,
+        total: 0,
+        last_mapped_at: null,
+        online: online.has(host),
+        paused: pausedSet.has(host),
+      };
       hostBuckets.set(host, bucket);
     }
     return bucket;
@@ -587,9 +682,10 @@ export function mapQueueProgress(db: DatabaseSync): MapQueueProgress {
     bucket.unmapped = Number(item.unmapped);
   }
 
-  // Also include known connected/registered ingest hosts even before they push their first turn-bearing session.
+  // Include active online Paseo hosts (even at 0/0) AND any legacy/offline non-retired sources so users can
+  // inspect and purge offline legacy sources from the collapsed Offline & legacy drawer.
   const sourceRows = db
-    .prepare("SELECT DISTINCT trim(machine) AS host FROM ingest_sources WHERE trim(coalesce(machine, '')) <> ''")
+    .prepare("SELECT DISTINCT trim(machine) AS host FROM ingest_sources WHERE retired_at IS NULL AND trim(coalesce(machine, '')) <> ''")
     .all() as Array<{ host: string }>;
   for (const item of sourceRows) {
     ensureHost(String(item.host));
@@ -601,6 +697,7 @@ export function mapQueueProgress(db: DatabaseSync): MapQueueProgress {
     byHost.push(bucket);
   }
   byHost.sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
     if ((a.total > 0) !== (b.total > 0)) return a.total > 0 ? -1 : 1;
     if (b.total !== a.total) return b.total - a.total;
     return a.host.localeCompare(b.host);
@@ -622,6 +719,143 @@ export function mapQueueProgress(db: DatabaseSync): MapQueueProgress {
   };
 }
 
+export type PurgeOfflineHostResult = {
+  host: string;
+  sessionsDeleted: number;
+  sourcesDeleted: number;
+};
+
+/**
+ * Permanently removes all locally collected sessions, turns, chunks, digests, maps, and ingest sources belonging to
+ * an offline/legacy device (`host`). Refuses to delete any device that currently has an online Paseo source.
+ * Leaves projects, module items, and the immutable audit `events` ledger intact.
+ */
+export function purgeOfflineHostData(db: DatabaseSync, host: string, now: Date = new Date()): PurgeOfflineHostResult {
+  const target = normalizeHostKey(host);
+  if (onlineHosts(db, now).has(target)) {
+    throw new Error(`Cannot remove data for online device "${target}". Disconnect or deselect it first.`);
+  }
+
+  return transaction(db, () => {
+    const sourceRows = (target === 'unknown'
+      ? db.prepare("SELECT source_id FROM ingest_sources WHERE trim(coalesce(machine, '')) = ''").all()
+      : db.prepare("SELECT source_id FROM ingest_sources WHERE trim(coalesce(machine, '')) = ?").all(target)
+    ) as Array<{ source_id: string }>;
+    const sourceIds = sourceRows.map((r) => r.source_id);
+
+    // Select sessions owned by this host, skipping any session still observed by another host's source.
+    const primarySessions = db
+      .prepare(
+        `SELECT s.key FROM sessions s
+         WHERE ${HOST_KEY_EXPR} = ?1
+           AND NOT EXISTS (
+             SELECT 1 FROM session_sources o
+             JOIN ingest_sources src ON src.source_id = o.source_id
+             WHERE o.session_key = s.key
+               AND coalesce(nullif(trim(src.machine), ''), 'unknown') <> ?1
+           )`,
+      )
+      .all(target) as Array<{ key: string }>;
+    const sessionKeySet = new Set(primarySessions.map((r) => r.key));
+    if (sessionKeySet.size > 0) {
+      const aliasRows = db
+        .prepare('SELECT key FROM sessions WHERE merged_into IN (SELECT value FROM json_each(?))')
+        .all(JSON.stringify([...sessionKeySet])) as Array<{ key: string }>;
+      for (const alias of aliasRows) sessionKeySet.add(alias.key);
+    }
+    const sessionKeys = [...sessionKeySet];
+    const keysJson = JSON.stringify(sessionKeys);
+    const sourcesJson = JSON.stringify(sourceIds);
+
+    if (sessionKeys.length > 0 || sourceIds.length > 0) {
+      db.prepare(
+        `DELETE FROM chunk_sources
+         WHERE chunk_id IN (
+           SELECT id FROM chunks
+           WHERE session_key IN (SELECT value FROM json_each(?1))
+              OR source_id IN (SELECT value FROM json_each(?2))
+         )
+         OR source_event_id IN (
+           SELECT id FROM source_events
+           WHERE session_key IN (SELECT value FROM json_each(?1))
+              OR source_id IN (SELECT value FROM json_each(?2))
+         )`,
+      ).run(keysJson, sourcesJson);
+    }
+
+    if (sessionKeys.length > 0) {
+      for (const table of [
+        'turn_items',
+        'turns',
+        'session_turn_headers',
+        'session_chapters',
+        'session_maps',
+        'chapter_routes',
+        'digests',
+        'digest_blocks',
+        'contributions',
+      ]) {
+        db.prepare(`DELETE FROM ${table} WHERE session_key IN (SELECT value FROM json_each(?))`).run(keysJson);
+      }
+    }
+
+    if (sessionKeys.length > 0 || sourceIds.length > 0) {
+      db.prepare(
+        `DELETE FROM chunks
+         WHERE session_key IN (SELECT value FROM json_each(?1))
+            OR source_id IN (SELECT value FROM json_each(?2))`,
+      ).run(keysJson, sourcesJson);
+      db.prepare(
+        `DELETE FROM source_events
+         WHERE session_key IN (SELECT value FROM json_each(?1))
+            OR source_id IN (SELECT value FROM json_each(?2))`,
+      ).run(keysJson, sourcesJson);
+      db.prepare(
+        `DELETE FROM session_sources
+         WHERE session_key IN (SELECT value FROM json_each(?1))
+            OR source_id IN (SELECT value FROM json_each(?2))`,
+      ).run(keysJson, sourcesJson);
+      db.prepare(
+        `DELETE FROM source_offsets
+         WHERE session_key IN (SELECT value FROM json_each(?1))
+            OR source_id IN (SELECT value FROM json_each(?2))`,
+      ).run(keysJson, sourcesJson);
+      db.prepare(
+        `DELETE FROM content_handovers
+         WHERE session_key IN (SELECT value FROM json_each(?1))
+            OR from_source IN (SELECT value FROM json_each(?2))
+            OR to_source IN (SELECT value FROM json_each(?2))`,
+      ).run(keysJson, sourcesJson);
+    }
+
+    if (sessionKeys.length > 0) {
+      db.prepare('DELETE FROM sessions WHERE key IN (SELECT value FROM json_each(?))').run(keysJson);
+    }
+
+    if (sourceIds.length > 0) {
+      for (const table of ['ingest_gaps', 'ingest_batches', 'ingest_streams', 'ingest_sources']) {
+        db.prepare(`DELETE FROM ${table} WHERE source_id IN (SELECT value FROM json_each(?))`).run(sourcesJson);
+      }
+    }
+
+    if (target !== 'unknown') {
+      db.prepare("DELETE FROM machines WHERE trim(label) = ?").run(target);
+    }
+
+    // Clear any stale per-host pause flag for the deleted host.
+    const paused = readPausedWeavingHosts(db);
+    if (paused.includes(target)) {
+      writePausedWeavingHosts(db, paused.filter((h) => h !== target), now);
+    }
+
+    return {
+      host: target,
+      sessionsDeleted: sessionKeys.length,
+      sourcesDeleted: sourceIds.length,
+    };
+  });
+}
+
 /**
  * Closes the last chapter of every session that has ended with its map complete: nothing due, nothing waiting for a
  * digest, no turn the map has not read. From then on that chapter is frozen like the others; a session that is
@@ -641,13 +875,14 @@ export function closeEndedChapters(db: DatabaseSync): void {
  * running this again takes the next `limit`. Returns how many were queued.
  */
 export function queueMapBackfill(db: DatabaseSync, now: Date, limit: number): number {
-  const { changes } = db
-    .prepare(
-      `INSERT INTO session_maps (session_key, due_since, backfill, updated_at)
-       SELECT s.key, ?1, 1, ?1 FROM sessions s WHERE ${UNMAPPED}
-       ORDER BY ${ON_FOCUS_PROJECT} DESC, s.last_seen DESC, s.key LIMIT ?2`,
-    )
-    .run(now.toISOString(), limit);
+  const paused = readPausedWeavingHosts(db);
+  const pausedClause = paused.length > 0 ? `AND ${HOST_KEY_EXPR} NOT IN (SELECT value FROM json_each(?3))` : '';
+  const sql = `INSERT INTO session_maps (session_key, due_since, backfill, updated_at)
+       SELECT s.key, ?1, 1, ?1 FROM sessions s WHERE ${UNMAPPED} ${pausedClause}
+       ORDER BY ${ON_FOCUS_PROJECT} DESC, s.last_seen DESC, s.key LIMIT ?2`;
+  const { changes } = paused.length > 0
+    ? db.prepare(sql).run(now.toISOString(), limit, JSON.stringify(paused))
+    : db.prepare(sql).run(now.toISOString(), limit);
   return Number(changes);
 }
 
@@ -687,9 +922,10 @@ function latestEligibleMapTurn(db: DatabaseSync, sessionKey: string, lifecycle: 
  */
 export function requestSessionMapNow(db: DatabaseSync, now: Date, sessionKey: string): boolean {
   const session = db
-    .prepare('SELECT lifecycle, coalesce(ignored, 0) AS ignored, merged_into FROM sessions WHERE key=?')
-    .get(sessionKey) as { lifecycle: string; ignored: number; merged_into: string | null } | undefined;
+    .prepare('SELECT lifecycle, machine, coalesce(ignored, 0) AS ignored, merged_into FROM sessions WHERE key=?')
+    .get(sessionKey) as { lifecycle: string; machine: string | null; ignored: number; merged_into: string | null } | undefined;
   if (!session || session.ignored !== 0 || session.merged_into !== null) return false;
+  if (isHostWeavingPaused(db, session.machine)) return false;
 
   const latestTurn = latestEligibleMapTurn(db, sessionKey, session.lifecycle, now);
   if (latestTurn === 0) return false;
@@ -719,9 +955,10 @@ export function requestSessionMapNow(db: DatabaseSync, now: Date, sessionKey: st
  */
 export function reweaveSessionMap(db: DatabaseSync, now: Date, sessionKey: string): boolean {
   const session = db
-    .prepare('SELECT coalesce(ignored, 0) AS ignored, merged_into FROM sessions WHERE key=?')
-    .get(sessionKey) as { ignored: number; merged_into: string | null } | undefined;
+    .prepare('SELECT machine, coalesce(ignored, 0) AS ignored, merged_into FROM sessions WHERE key=?')
+    .get(sessionKey) as { machine: string | null; ignored: number; merged_into: string | null } | undefined;
   if (!session || session.ignored !== 0 || session.merged_into !== null) return false;
+  if (isHostWeavingPaused(db, session.machine)) return false;
   const { n } = db.prepare('SELECT count(*) AS n FROM turns WHERE session_key=?').get(sessionKey) as { n: number };
   if (n === 0) return false;
   const nowIso = now.toISOString();

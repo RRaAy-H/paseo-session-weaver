@@ -239,7 +239,13 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
     onSuccess(result, session) {
       if (session !== currentSessionRef.current) return;
       setSelectedTopic(null);
-      setReweaveState(startReweave(result.weavingMode, chaptersSignature(chaptersRef.current), Date.now()));
+      setReweaveState(
+        result.changed > 0
+          ? startReweave(result.weavingMode, chaptersSignature(chaptersRef.current), Date.now())
+          : result.weavingMode === 'paused'
+            ? { status: 'paused' }
+            : IDLE_REWEAVE_STATE,
+      );
       if (fetchStatusRef.current !== 'fetching') void refetchRef.current();
     },
   });
@@ -257,9 +263,17 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
       if (fetchStatusRef.current !== 'fetching') void refetchRef.current();
     },
   });
+  const resumeHost = useMutation({
+    mutationFn: (targetHost: string) => sessionMaps({ action: 'set_host_paused', host: targetHost, paused: false }),
+    onSuccess() {
+      void cache.invalidateQueries({ queryKey: [BASE_QUERY_PREFIX, host.id, 'map-queue'] });
+      if (fetchStatusRef.current !== 'fetching') void refetchRef.current();
+    },
+  });
   const resetReweave = reweave.reset;
   const resetRetry = retryMaps.reset;
   const resetResume = resumeWeaving.reset;
+  const resetResumeHost = resumeHost.reset;
 
   useEffect(() => {
     setSelectedTopic(null);
@@ -267,7 +281,8 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
     resetReweave();
     resetRetry();
     resetResume();
-  }, [map?.session, resetReweave, resetRetry, resetResume]);
+    resetResumeHost();
+  }, [map?.session, resetReweave, resetRetry, resetResume, resetResumeHost]);
 
   useEffect(() => {
     if (selectedTopic !== null && !topics.some((topic) => topic.key === selectedTopic)) {
@@ -312,12 +327,14 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
 
   const weavingCtrl: WeavingController = {
     notice: weavingNotice,
-    isBusy: reweave.isPending || retryMaps.isPending || resumeWeaving.isPending,
+    isBusy: reweave.isPending || retryMaps.isPending || resumeWeaving.isPending || resumeHost.isPending,
     error: retryMaps.isError
       ? retryMaps.error.message
       : resumeWeaving.isError
         ? resumeWeaving.error.message
-        : undefined,
+        : resumeHost.isError
+          ? resumeHost.error.message
+          : undefined,
     run(kind) {
       if (kind === 'weave') {
         if (map) reweave.mutate(map.session);
@@ -325,6 +342,8 @@ function SessionMapView({ map, query, inAgentPanel, panelRef: externalPanelRef, 
         retryMaps.mutate();
       } else if (kind === 'resume') {
         resumeWeaving.mutate();
+      } else if (kind === 'resume_host') {
+        if (weavingNotice?.pausedHost) resumeHost.mutate(weavingNotice.pausedHost);
       } else if (kind === 'open_models') {
         openSettings('models');
       } else if (kind === 'open_sync') {

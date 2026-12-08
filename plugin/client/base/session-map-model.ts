@@ -375,13 +375,14 @@ export function reweaveNoteOf(state: ReweaveState): ReweaveNote {
 }
 
 export type SessionMapWeaving = NonNullable<SessionMap['weaving']>;
-export type SessionMapWeavingAction = 'weave' | 'retry' | 'resume' | 'open_models' | 'open_sync' | 'open_projects';
+export type SessionMapWeavingAction = 'weave' | 'retry' | 'resume' | 'resume_host' | 'open_models' | 'open_sync' | 'open_projects';
 
 export type SessionMapWeavingNotice = {
   state: SessionMapWeaving['state'];
   tone: 'muted' | 'accent' | 'warning';
   title: string;
   detail: string;
+  pausedHost?: string;
   action?: { kind: SessionMapWeavingAction; label: string };
   shouldPoll: boolean;
 };
@@ -446,7 +447,19 @@ export function summarizeSessionMapWeaving(
         action: { kind: 'open_models', label: 'Open Models' },
         shouldPoll: false,
       };
-    case 'paused':
+    case 'paused': {
+      const pausedHost = weaving.reason?.startsWith('host:') ? weaving.reason.slice(5).trim() : '';
+      if (pausedHost) {
+        return {
+          state: 'paused',
+          tone: 'warning',
+          title: `Weaving paused for ${pausedHost}`,
+          detail: 'Session weaving is paused for this device. Resume it to build or update this Session Map.',
+          pausedHost,
+          action: { kind: 'resume_host', label: 'Resume device' },
+          shouldPoll: false,
+        };
+      }
       return {
         state: 'paused',
         tone: 'warning',
@@ -455,6 +468,7 @@ export function summarizeSessionMapWeaving(
         action: { kind: 'resume', label: 'Resume' },
         shouldPoll: false,
       };
+    }
     case 'cooling_down': {
       const cause = concisePauseCause(weaving.reason);
       const until = weaving.paused_until ? localTime(weaving.paused_until, now) : null;
