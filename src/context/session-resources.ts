@@ -1,5 +1,6 @@
 import { basename, extname, isAbsolute, posix, relative } from 'node:path';
 
+import { ContextIgnoreCache, findContextIgnoreRoot, type ContextIgnoreMatcher } from './ignore.ts';
 import type { Chapter } from './session-map.ts';
 import type { ParsedItem } from './session-nodes.ts';
 
@@ -29,6 +30,19 @@ export type SessionResource = {
 
 const MAX_SESSION_RESOURCES = 80;
 const MAX_SIGNAL_ITEMS = 3;
+const defaultIgnoreCache = new ContextIgnoreCache();
+
+function resolveIgnoreContext(
+  sessionCwd?: string | null,
+  explicitIgnore?: ContextIgnoreMatcher | null,
+): { matcher: ContextIgnoreMatcher | null; root: string | null } {
+  if (explicitIgnore) {
+    return { matcher: explicitIgnore, root: sessionCwd ? findContextIgnoreRoot(sessionCwd) : null };
+  }
+  if (!sessionCwd) return { matcher: null, root: null };
+  const root = findContextIgnoreRoot(sessionCwd);
+  return { matcher: defaultIgnoreCache.get(root), root };
+}
 
 const WRITE_TOOL_RE = /^(?:write_file|write|create_file|write_to_file|notebookedit)$/i;
 const EDIT_TOOL_RE = /^(?:edit_file|edit|multiedit|multi_replace_file_content|replace_file_content|patch_file|apply_patch|str_replace_editor|str_replace_based_edit_tool)$/i;
@@ -438,8 +452,10 @@ export function extractSessionResources(
   chapters: readonly Chapter[],
   byTurn: Map<number, readonly ParsedItem[]>,
   sessionCwd?: string | null,
+  options?: { ignore?: ContextIgnoreMatcher | null },
 ): SessionResource[] {
   const byKey = new Map<string, SessionResource>();
+  const { matcher: ignoreMatcher, root: ignoreRoot } = resolveIgnoreContext(sessionCwd, options?.ignore);
 
   const upsert = (candidate: Omit<SessionResource, 'mentions'>): void => {
     const existing = byKey.get(candidate.key);
@@ -484,6 +500,7 @@ export function extractSessionResources(
     const parsed = parseFilePathAndLine(rawPath);
     if (!parsed || !isUsefulFilePath(parsed.path, fromProse)) return;
     const resolved = resolveDisplayPaths(parsed.path, sessionCwd);
+    if (ignoreMatcher && ignoreMatcher.isIgnoredPath(resolved.canonicalPath, ignoreRoot, false)) return;
     const kind = classifyPathKind(resolved.canonicalPath);
     const key = `file:${resolved.canonicalPath.toLowerCase()}`;
     const label = explicitLabel && explicitLabel.trim().length >= 2 && !explicitLabel.includes('://')
@@ -635,7 +652,9 @@ export function extractSessionResources(
 export function extractTurnSignalSummary(
   items: readonly ParsedItem[],
   sessionCwd?: string | null,
+  options?: { ignore?: ContextIgnoreMatcher | null },
 ): string | null {
+  const { matcher: ignoreMatcher, root: ignoreRoot } = resolveIgnoreContext(sessionCwd, options?.ignore);
   const editedFiles = new Set<string>();
   const artifacts = new Set<string>();
   const prs = new Set<string>();
@@ -657,7 +676,9 @@ export function extractTurnSignalSummary(
         for (const raw of extractPathFromToolInput(item.tool.input)) {
           const parsed = parseFilePathAndLine(raw);
           if (!parsed || !isUsefulFilePath(parsed.path, false)) continue;
-          const display = resolveDisplayPaths(parsed.path, sessionCwd).title;
+          const resolved = resolveDisplayPaths(parsed.path, sessionCwd);
+          if (ignoreMatcher && ignoreMatcher.isIgnoredPath(resolved.canonicalPath, ignoreRoot, false)) continue;
+          const display = resolved.title;
           if (classifyPathKind(parsed.path) === 'artifact') artifacts.add(display);
           else editedFiles.add(display);
         }
@@ -665,7 +686,9 @@ export function extractTurnSignalSummary(
         for (const raw of [...extractPathFromToolInput(item.tool.input), ...extractPathFromToolInput(item.tool.output)]) {
           const parsed = parseFilePathAndLine(raw);
           if (parsed && isUsefulFilePath(parsed.path, false)) {
-            artifacts.add(resolveDisplayPaths(parsed.path, sessionCwd).title);
+            const resolved = resolveDisplayPaths(parsed.path, sessionCwd);
+            if (ignoreMatcher && ignoreMatcher.isIgnoredPath(resolved.canonicalPath, ignoreRoot, false)) continue;
+            artifacts.add(resolved.title);
           }
         }
       } else if (QUESTION_TOOL_RE.test(name)) {

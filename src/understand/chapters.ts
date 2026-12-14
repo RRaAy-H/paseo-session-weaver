@@ -6,6 +6,7 @@ import { ISOLATED_TEXT } from '../context/read.ts';
 import { CHAPTER_RELATIONS, getSessionMap, parseChapterRelation } from '../context/session-map.ts';
 import type { ChapterRelation, StoredHeader, StoredMoment, StoredStatement } from '../context/session-map.ts';
 import { loadSessionCwd, loadSessionItemsByTurn } from '../context/session-nodes.ts';
+import { syncSessionChaptersContext } from '../context/session-context-sync.ts';
 import { extractTurnSignalSummary } from '../context/session-resources.ts';
 import { TITLE_MAX_CJK_CHARS, TITLE_MAX_WORDS, titleLength } from '../domain/modules/definition.ts';
 import { sessionProjectName } from '../domain/project-names.ts';
@@ -563,8 +564,10 @@ export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: 
       `INSERT INTO session_chapters (session_key, position, tag, parent_chapter, relation, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
+    const writtenPositions: number[] = [];
     for (const [index, chapter] of draft.chapters.entries()) {
       const chapterPos = closed + index + 1;
+      writtenPositions.push(chapterPos);
       const topo = normalizeChapterTopology(chapter.parent_chapter, chapter.relation, chapterPos);
       const cleanedTag = normalizeChapterTag(chapter.tag);
       const normKey = cleanedTag.toLowerCase();
@@ -590,6 +593,7 @@ export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: 
     // A backlog longer than one slice stays due until its last slice is in.
     db.prepare('UPDATE session_maps SET header=?, title=?, as_of_turn=?, due_since=CASE WHEN ? THEN NULL ELSE due_since END, failures=0, updated_at=? WHERE session_key=?')
       .run(header, draft.header.title.trim(), slice.lastTurn, slice.isLast ? 1 : 0, nowIso, sessionKey);
+    syncSessionChaptersContext(db, sessionKey, { updatedPositions: writtenPositions, asOfTurn: slice.lastTurn, nowIso });
   });
   return { status: 'mapped', asOfTurn: slice.lastTurn };
 }
@@ -1058,6 +1062,12 @@ export async function runRegroupSessionMap(
        VALUES (?, ?, ?, ?, NULL, 0, 0, ?)
        ON CONFLICT(session_key) DO UPDATE SET header=excluded.header, title=excluded.title, failures=0, updated_at=excluded.updated_at`,
     ).run(sessionKey, header, draft.header.title.trim(), oldLastTurn, nowIso);
+    syncSessionChaptersContext(db, sessionKey, {
+      updatedPositions: Array.from({ length: position }, (_, i) => i + 1),
+      asOfTurn: oldLastTurn,
+      nowIso,
+      regrouped: true,
+    });
 
     return position;
   });

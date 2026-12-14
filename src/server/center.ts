@@ -4,6 +4,7 @@ import type { Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { ContextIndexerCoordinator, type ContextCoordinatorOptions } from '../context/coordinator.ts';
 import { defaultDeps } from '../domain/types.ts';
 import { modelRef, parseModelRef, type CatalogModel } from '../shared/model-settings.ts';
 import { exclusiveLock } from '../shared/exclusive-lock.ts';
@@ -44,6 +45,11 @@ export type CenterOptions = {
   mountExtra?: AppOptions['mountExtra'];
   /** Optional TLS key/cert to serve the center over HTTPS instead of plain HTTP. */
   tls?: Pick<CenterTlsMaterial, 'key' | 'cert'> & { fingerprintSha256?: string };
+  /**
+   * Controls automatic local Git & file context indexing for repositories referenced by sessions.
+   * Defaults to enabled on file-backed DBs and disabled on `:memory:` test DBs unless explicitly set to `true` or an options object.
+   */
+  contextIndexing?: boolean | ContextCoordinatorOptions;
 };
 
 export type RunningCenter = {
@@ -53,6 +59,7 @@ export type RunningCenter = {
   tlsFingerprintSha256: string | null;
   previews: ReturnType<typeof createMergePreviews>;
   scheduler: (NonNullable<AppOptions['scheduler']> & Partial<Pick<Scheduler, 'prioritizeSessionMap' | 'prioritizeRegroupSessionMap' | 'prioritizeTurnHeaders' | 'activity' | 'resetErrors' | 'getWeavingMode' | 'setWeavingMode' | 'resumeNow' | 'requestManualWeave' | 'wake'>>) | null;
+  contextCoordinator: ContextIndexerCoordinator | null;
   feed: ChangeFeed;
   settings: Settings;
   /** Runs one model call on the provider its model names. */
@@ -83,7 +90,7 @@ function readTokenFile(path: string): string {
   return token;
 }
 
-export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, directRunner, claudeModels, paseoModels, fetchImpl, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb, mountExtra, tls }: CenterOptions): Promise<RunningCenter> {
+export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, directRunner, claudeModels, paseoModels, fetchImpl, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb, mountExtra, tls, contextIndexing }: CenterOptions): Promise<RunningCenter> {
   const understanding = understandingSettings(config);
   let guard: DatabaseSync | undefined;
   let db: DatabaseSync | undefined;
@@ -182,11 +189,20 @@ export async function startCenter({ config, configDir, webDir, log, runner, pase
       if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
       throw err;
     }
+    const enableContextCoordinator = contextIndexing !== false && (contextIndexing !== undefined || config.dbPath !== ':memory:');
+    const contextCoordinator = enableContextCoordinator
+      ? new ContextIndexerCoordinator(database, {
+          ...(typeof contextIndexing === 'object' ? contextIndexing : {}),
+          log,
+        })
+      : null;
     scheduler?.start();
+    contextCoordinator?.start();
     const listening = `agent-pm server: listening on ${protocol}://:${address} (${config.listen ?? 'all interfaces'})`;
     log(plugin ? listening : `${listening}, db ${config.dbPath}, ${Object.keys(config.collectors).length} collector(s)`);
     let stopping: Promise<void> | undefined;
     async function shutdown() {
+      contextCoordinator?.stop();
       stream.close();
       feed.stop();
       const closed = new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
@@ -203,7 +219,7 @@ export async function startCenter({ config, configDir, webDir, log, runner, pase
         }
       }
     }
-    return { db: database, port: address, protocol, tlsFingerprintSha256, previews, scheduler, feed, settings, run, catalog, status, stop: () => stopping ??= shutdown() };
+    return { db: database, port: address, protocol, tlsFingerprintSha256, previews, scheduler, contextCoordinator, feed, settings, run, catalog, status, stop: () => stopping ??= shutdown() };
   } catch (err) {
     db?.close();
     guard?.close();

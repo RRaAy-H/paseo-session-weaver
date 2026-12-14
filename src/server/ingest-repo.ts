@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
+import { syncSessionTurnsContext } from '../context/session-context-sync.ts';
 import { LEASE_TTL_MS } from '../shared/ingest-v2.ts';
 import type {
   AgentObservation,
@@ -422,6 +423,12 @@ export function commitBatch(db: DatabaseSync, src: PaseoSource, batch: BatchV2, 
     }
 
     updateTurns(db, key, inserted, shouldRegroup);
+    if (inserted.length > 0) {
+      const liveAssistantEventIds = toMaterialize
+        .filter((m) => !m.event.backfill && m.event.kind === 'assistant')
+        .map((m) => m.id);
+      syncSessionTurnsContext(db, key, { insertedEventIds: inserted, liveAssistantEventIds, nowIso });
+    }
 
     // Chunks: the batch's analysable events in order, packed; each chunk remembers the source events it holds.
     insertPaseoChunks(

@@ -785,6 +785,98 @@ CREATE TRIGGER index_turn_items_insert AFTER INSERT ON turn_items BEGIN INSERT I
   // `position` (< current position), and `relation` names how this chapter relates (`branch`, `follow_up`, `fix`).
   `ALTER TABLE session_chapters ADD COLUMN parent_chapter INTEGER;
    ALTER TABLE session_chapters ADD COLUMN relation TEXT;`,
+  // Layer 1 pure domain-agnostic Context Engine tables: three-source abstraction (sessions + repos/git + project files),
+  // monotonic incremental event log (`context_events`), and dedicated FTS5 search index (`context_search_docs` +
+  // `context_search_index`) isolated from legacy `pm_*` `search_index` slots.
+  `CREATE TABLE context_repos (
+     repo_id TEXT PRIMARY KEY,
+     host_id TEXT NOT NULL,
+     root_path TEXT NOT NULL,
+     remote_url TEXT,
+     default_branch TEXT,
+     branch TEXT,
+     head_sha TEXT,
+     ahead INTEGER,
+     behind INTEGER,
+     dirty_count INTEGER NOT NULL DEFAULT 0,
+     enabled INTEGER NOT NULL DEFAULT 1,
+     last_scanned_at TEXT,
+     updated_at TEXT NOT NULL,
+     UNIQUE(host_id, root_path)
+   );
+   CREATE INDEX idx_context_repos_host ON context_repos(host_id, enabled);
+
+   CREATE TABLE context_git_commits (
+     repo_id TEXT NOT NULL,
+     sha TEXT NOT NULL,
+     parent_sha TEXT,
+     author TEXT NOT NULL,
+     authored_at TEXT NOT NULL,
+     subject TEXT NOT NULL,
+     body TEXT NOT NULL DEFAULT '',
+     summary_l1 TEXT,
+     files_changed INTEGER NOT NULL DEFAULT 0,
+     redacted_files_count INTEGER NOT NULL DEFAULT 0,
+     indexed_at TEXT NOT NULL,
+     PRIMARY KEY (repo_id, sha)
+   );
+   CREATE INDEX idx_context_git_commits_recent ON context_git_commits(repo_id, authored_at DESC);
+
+   CREATE TABLE context_git_commit_files (
+     repo_id TEXT NOT NULL,
+     sha TEXT NOT NULL,
+     rel_path TEXT NOT NULL,
+     status TEXT NOT NULL,
+     additions INTEGER,
+     deletions INTEGER,
+     index_mode TEXT NOT NULL DEFAULT 'abstracted',
+     PRIMARY KEY (repo_id, sha, rel_path)
+   );
+   CREATE INDEX idx_context_git_commit_files_path ON context_git_commit_files(repo_id, rel_path);
+
+   CREATE TABLE context_files (
+     repo_id TEXT NOT NULL,
+     rel_path TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     index_mode TEXT NOT NULL,
+     sha256 TEXT NOT NULL,
+     size_bytes INTEGER NOT NULL,
+     mtime_ms INTEGER NOT NULL,
+     mime_hint TEXT,
+     summary_l1 TEXT,
+     summary_hash TEXT,
+     indexed_at TEXT NOT NULL,
+     deleted_at TEXT,
+     PRIMARY KEY (repo_id, rel_path)
+   );
+   CREATE INDEX idx_context_files_active ON context_files(repo_id, deleted_at, index_mode);
+
+   CREATE TABLE context_events (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT,
+     kind TEXT NOT NULL,
+     scope_repo TEXT,
+     scope_session TEXT,
+     uri TEXT NOT NULL,
+     payload_json TEXT NOT NULL,
+     ts TEXT NOT NULL
+   );
+   CREATE INDEX idx_context_events_kind ON context_events(kind, seq);
+   CREATE INDEX idx_context_events_repo ON context_events(scope_repo, seq);
+   CREATE INDEX idx_context_events_session ON context_events(scope_session, seq);
+
+   CREATE TABLE context_search_docs (
+     doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
+     doc_key TEXT NOT NULL UNIQUE,
+     uri TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     scope_repo TEXT,
+     scope_session TEXT,
+     seq INTEGER NOT NULL DEFAULT 0,
+     ts TEXT NOT NULL,
+     title TEXT NOT NULL
+   );
+   CREATE INDEX idx_context_search_docs_scope ON context_search_docs(kind, scope_repo, scope_session, seq);
+   CREATE VIRTUAL TABLE context_search_index USING fts5(title, body, tokenize='trigram');`,
 ];
 
 /** Opens (creating if needed) the central database in WAL mode and applies pending migrations. */
