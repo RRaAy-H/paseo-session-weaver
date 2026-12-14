@@ -21,17 +21,19 @@ import {
 } from './session-chat-bridge.ts';
 import {
   advanceRegroup, advanceReweave, buildKeyTimeline, buildThreadMinimap, buildTopicTree, chapterOutcomeAnchor,
-  chaptersSignature, chapterTopicOf, collectChapterTopics, collectMomentCounts, collectResourceCounts,
-  collectSessionAttention, defaultOpenKeyChapters, defaultOpenTopicBranches, filterChaptersByTopic,
-  filterKeyTimelineBySearch, formatMapMetricsSummary, groupByTurn, IDLE_REGROUP_STATE, IDLE_REWEAVE_STATE,
-  liveRoadmapChildren, MOMENT_KIND_ORDER, resolveOutlineViewMode, REWEAVE_POLL_INTERVAL_MS, reweaveNoteOf,
-  roadmapChildren, shortTurnSpan, shouldHighlightRegroup, shouldShowRegroupButton, startRegroup, startReweave,
-  summarizeSessionMapWeaving, turnOf, WEAVING_POLL_INTERVAL_MS,
-  type Chapter, type ChapterTopic, type KeyChapterEntry, type KeyMomentItem, type MapPanelTab, type MomentCounts,
-  type MomentKind, type OutlineViewMode, type RegroupState, type ResourceTopicFilter, type ReweaveNote,
-  type ReweaveState, type RoadmapChild, type RoadmapChildKind, type RoutineGroupEntry, type SessionAttentionItem,
-  type SessionMap, type SessionMapWeavingAction, type SessionMapWeavingNotice, type SessionNode, type SessionResource,
-  type ThreadMinimapSegment, type TopicBranch, type TopicChapterGap, type TurnGroup, type TurnHeader,
+  chaptersSignature, chapterTopicOf, collectBranchKeyEntries, collectChapterTopics, collectMomentCounts,
+  collectResourceCounts, collectSessionAttention, defaultOpenKeyChapters, defaultOpenTopicBranches,
+  filterChaptersByTopic, filterKeyTimelineBySearch, formatMapMetricsSummary, groupByTurn, hasChapterHierarchy,
+  IDLE_REGROUP_STATE, IDLE_REWEAVE_STATE, liveRoadmapChildren, MAX_TOPIC_TREE_DEPTH, MOMENT_KIND_ORDER,
+  resolveOutlineViewMode, REWEAVE_POLL_INTERVAL_MS, reweaveNoteOf, roadmapChildren, shortTurnSpan,
+  shouldHighlightRegroup, shouldShowRegroupButton, startRegroup, startReweave, summarizeSessionMapWeaving, turnOf,
+  WEAVING_POLL_INTERVAL_MS,
+  type Chapter, type ChapterRelation, type ChapterTopic, type CrossTopicLink, type KeyChapterEntry,
+  type KeyMomentItem, type MapPanelTab, type MomentCounts, type MomentKind, type OutlineViewMode, type RegroupState,
+  type ResourceTopicFilter, type ReweaveNote, type ReweaveState, type RoadmapChild, type RoadmapChildKind,
+  type RoutineGroupEntry, type SessionAttentionItem, type SessionMap, type SessionMapWeavingAction,
+  type SessionMapWeavingNotice, type SessionNode, type SessionResource, type ThreadMinimapSegment, type TopicBranch,
+  type TopicChapterGap, type TopicTreeNode, type TurnGroup, type TurnHeader,
 } from './session-map-model.ts';
 import { MapSearchBar, ResourcesCard } from './session-resources-panel.tsx';
 import {
@@ -57,6 +59,18 @@ const MOMENT_META: Record<MomentKind, { label: string; shortLabel: string; icon:
   pivot: { label: 'Pivot', shortLabel: 'Pivot', icon: 'CornerUpRight', tone: 'warning' },
   failure: { label: 'Failure', shortLabel: 'Failure', icon: 'CircleX', tone: 'danger' },
 };
+
+const RELATION_META: Record<ChapterRelation, { label: string; icon: 'GitBranch' | 'CornerDownRight' | 'Wrench'; tone: 'accent' | 'muted' | 'warning' }> = {
+  branch: { label: 'branch', icon: 'GitBranch', tone: 'accent' },
+  follow_up: { label: 'follow-up', icon: 'CornerDownRight', tone: 'muted' },
+  fix: { label: 'fix', icon: 'Wrench', tone: 'warning' },
+};
+
+function relationToneColor(tone: 'accent' | 'muted' | 'warning', colors: ReturnType<typeof useBase>['theme']['colors']): string {
+  if (tone === 'warning') return colors.statusWarning;
+  if (tone === 'accent') return colors.accent;
+  return colors.foregroundMuted;
+}
 
 function momentToneColor(tone: 'accent' | 'success' | 'warning' | 'danger', colors: ReturnType<typeof useBase>['theme']['colors']): string {
   if (tone === 'success') return colors.statusSuccess;
@@ -252,7 +266,9 @@ function SessionMapView({ map, query, inAgentPanel, workspaceId, workspaceDirect
     [map, sessionNodes],
   );
   const topics = useMemo(() => collectChapterTopics(chapters), [chapters]);
-  const viewMode = resolveOutlineViewMode(viewModeOverride, topics.length);
+  const hasHierarchy = useMemo(() => hasChapterHierarchy(chapters), [chapters]);
+  const canUseTreeView = topics.length >= 2 || hasHierarchy;
+  const viewMode = resolveOutlineViewMode(viewModeOverride, topics.length, hasHierarchy);
   const handleViewModeChange = useCallback((next: OutlineViewMode) => {
     setViewModeOverride(next);
     if (next === 'topics') setSelectedTopic(null);
@@ -491,6 +507,7 @@ function SessionMapView({ map, query, inAgentPanel, workspaceId, workspaceDirect
     <OutlineHeader
       hasChapters={map.chapters.length > 0}
       canWeave={map.turns > 0}
+      canUseTreeView={canUseTreeView}
       viewMode={viewMode}
       onViewModeChange={handleViewModeChange}
       searchQuery={outlineSearch}
@@ -1209,12 +1226,14 @@ function TopicFilterStrip({
   );
 }
 
-/** Compact segmented switch letting multi-topic sessions flip between Topic Evolution Tree (`Topics`) and chronological `Timeline`. */
+/** Compact segmented switch letting multi-topic or hierarchical sessions flip between `Topics`/`Tree` and `Timeline`. */
 function OutlineModeSwitch({
   value,
+  treeLabel = 'Topics',
   onChange,
 }: {
   value: OutlineViewMode;
+  treeLabel?: 'Topics' | 'Tree';
   onChange(next: OutlineViewMode): void;
 }): ReactElement {
   const { colors } = useBase().theme;
@@ -1222,7 +1241,7 @@ function OutlineModeSwitch({
   const textSize = Math.max(10, base - 3.5);
   const lineHeight = Math.round(textSize * 1.32);
   const options: ReadonlyArray<{ id: OutlineViewMode; label: string; icon: 'GitBranch' | 'Clock' }> = [
-    { id: 'topics', label: 'Topics', icon: 'GitBranch' },
+    { id: 'topics', label: treeLabel, icon: 'GitBranch' },
     { id: 'timeline', label: 'Timeline', icon: 'Clock' },
   ];
   return (
@@ -1349,6 +1368,7 @@ function MomentKindFilterStrip({
 function OutlineHeader({
   hasChapters,
   canWeave,
+  canUseTreeView,
   viewMode,
   onViewModeChange,
   searchQuery,
@@ -1366,6 +1386,7 @@ function OutlineHeader({
 }: {
   hasChapters: boolean;
   canWeave: boolean;
+  canUseTreeView: boolean;
   viewMode: OutlineViewMode;
   onViewModeChange(next: OutlineViewMode): void;
   searchQuery: string;
@@ -1405,7 +1426,9 @@ function OutlineHeader({
         <Spacer />
         {(hasChapters || canWeave) && (
           <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 4 }}>
-            {hasChapters && topics.length >= 2 && <OutlineModeSwitch value={viewMode} onChange={onViewModeChange} />}
+            {hasChapters && canUseTreeView && (
+              <OutlineModeSwitch value={viewMode} treeLabel={topics.length >= 2 ? 'Topics' : 'Tree'} onChange={onViewModeChange} />
+            )}
             {canWeave && regroup.canShow && (
               <Pressable
                 accessibilityRole="button"
@@ -1746,6 +1769,12 @@ function Roadmap({
       });
     };
 
+    const focusCrossTopic = (topicKey: string): void => {
+      if (topicBranches.length <= 1) return;
+      setFocusedTopicKey(topicKey);
+      setExpandedBranches((openPrev) => ({ ...openPrev, [topicKey]: true }));
+    };
+
     const isBranchOpen = (branchKey: string): boolean =>
       focusedTopicKey === branchKey || (expandedBranches[branchKey] ?? defaultBranchesOpen.has(branchKey));
     const toggleBranchOpen = (branchKey: string): void => {
@@ -1798,6 +1827,7 @@ function Roadmap({
                 isFocused={focusedTopicKey === branch.key}
                 hasActiveFilter={hasTopicFilter || focusedTopicKey === branch.key}
                 onToggle={() => toggleBranchOpen(branch.key)}
+                onFocusTopic={focusCrossTopic}
                 onOpenResources={onOpenTopicResources}
                 chapterTurnGroupsByPos={chapterTurnGroupsByPos}
                 expandedKeyChapters={expandedKeyChapters}
@@ -1817,6 +1847,8 @@ function Roadmap({
     );
   }
 
+  const chapterTitleByPos = new Map<number, string>();
+  for (const group of chapterGroups) chapterTitleByPos.set(group.chapter.position, group.chapter.title);
   const toggleTopic = (key: string): void => onSelectTopic(selectedTopic === key ? null : key);
   const lastKeyChapter = [...keyEntries].reverse().find((entry) => entry.kind === 'chapter');
   const currentKeyId = hasLiveSection ? 'live' : (lastKeyChapter?.key ?? '');
@@ -1852,6 +1884,15 @@ function Roadmap({
       const isCurrentNode = entry.key === currentKeyId;
       const topic = chapterTopicOf(chapter.tag, topics);
       const turnGroups = chapterTurnGroupsByPos.get(chapter.position) ?? EMPTY_TURN_GROUPS;
+      const parentPos = chapter.parent_chapter ?? null;
+      const parentTitle = parentPos !== null ? chapterTitleByPos.get(parentPos) ?? null : null;
+      const timelineRelation = parentPos !== null && parentTitle !== null ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginLeft: 14, marginTop: 3 }}>
+          <RelationPill relation={chapter.relation ?? 'follow_up'} parentPosition={parentPos} />
+          <Txt size="tiny" tone="muted" lines={1} style={{ flex: 1, minWidth: 0 }}>{parentTitle}</Txt>
+        </View>
+      ) : undefined;
+
       return <KeyChapterNode
         key={entry.key}
         entry={entry}
@@ -1871,6 +1912,7 @@ function Roadmap({
         onToggleTurn={toggleTurn}
         jump={jump}
         standalone={standalone}
+        extraTop={timelineRelation}
       />;
     })}
     {hasLiveSection && <LiveChapterNode turnGroups={liveTurnGroups} isFirst={keyEntries.length === 0}
@@ -2022,13 +2064,369 @@ function TopicResumeConnector({
   );
 }
 
-/** Expandable topic evolution card grouping one sub-topic's interleaved chapters on a continuous colored spine. */
+/** Compact semantic causal edge badge (`branch`, `fix`, `follow-up`, optionally annotated with `#N`). */
+function RelationPill({
+  relation,
+  parentPosition,
+}: {
+  relation: ChapterRelation;
+  parentPosition?: number | null;
+}): ReactElement {
+  const { colors } = useBase().theme;
+  const { base, fontFamily } = useUiFont();
+  const meta = RELATION_META[relation];
+  const color = relationToneColor(meta.tone, colors);
+  const textSize = Math.max(9.5, base - 4);
+  const lineHeight = Math.round(textSize * 1.3);
+  const text = parentPosition ? `${meta.label} #${parentPosition}` : meta.label;
+
+  return (
+    <View style={{
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: 5,
+      paddingVertical: 0.5,
+      borderRadius: 4,
+      borderWidth: 1,
+      borderColor: meta.tone === 'muted' ? colors.border : color,
+      backgroundColor: colors.surface1,
+      flexShrink: 0,
+    }}>
+      <Icon name={meta.icon} size={9.5} color={color} />
+      <Text numberOfLines={1} style={{
+        fontSize: textSize,
+        lineHeight,
+        fontFamily,
+        fontWeight: '600',
+        color,
+      }}>{text}</Text>
+    </View>
+  );
+}
+
+/** Clickable bidirectional cross-topic causal chip linking a chapter to a parent or spawned chapter in another topic. */
+function CrossTopicChip({
+  direction,
+  link,
+  onFocusTopic,
+}: {
+  direction: 'from' | 'spawned';
+  link: CrossTopicLink;
+  onFocusTopic(topicKey: string): void;
+}): ReactElement {
+  const { colors } = useBase().theme;
+  const [hovered, setHovered] = useState(false);
+  const relMeta = RELATION_META[link.relation];
+  const prefix = direction === 'from' ? `${relMeta.label} from` : `spawned (${relMeta.label})`;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${direction === 'from' ? 'Jump to parent' : 'Jump to spawned'} topic ${link.topicLabel}, chapter ${link.chapterPosition}: ${link.chapterTitle}`}
+      hitSlop={4}
+      onPress={() => onFocusTopic(link.topicKey)}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4.5,
+        alignSelf: 'flex-start',
+        maxWidth: '100%',
+        paddingVertical: 2,
+        paddingHorizontal: 6,
+        borderRadius: 5,
+        borderWidth: 1,
+        borderColor: hovered ? link.topicColor : colors.border,
+        backgroundColor: hovered ? colors.surface2 : colors.surface1,
+        opacity: pressed ? 0.72 : 1,
+      })}
+    >
+      <Icon
+        name={direction === 'from' ? 'CornerDownRight' : 'ArrowUpRight'}
+        size={10}
+        color={hovered ? link.topicColor : colors.foregroundMuted}
+      />
+      <Txt size="tiny" tone="muted" lines={1} style={{ flexShrink: 0 }}>{prefix}</Txt>
+      <View style={{ width: 6.5, height: 6.5, borderRadius: 3.25, backgroundColor: link.topicColor, flexShrink: 0 }} />
+      <Txt size="tiny" isBold lines={1} style={{ flexShrink: 0 }}>{link.topicLabel}</Txt>
+      <Txt size="tiny" tone="muted" lines={1} style={{ flexShrink: 1, minWidth: 0 }}>
+        {`#${link.chapterPosition} · ${link.chapterTitle}`}
+      </Txt>
+    </Pressable>
+  );
+}
+
+/** Recursive nested sub-branch node rendered beneath a same-topic parent inside `TopicBranchCard`. */
+function TopicSubBranchNode({
+  node,
+  branchColor,
+  onFocusTopic,
+  chapterTurnGroupsByPos,
+  expandedKeyChapters,
+  defaultOpenChapters,
+  onToggleKeyChapter,
+  isTurnsOpen,
+  onToggleTurns,
+  isTurnOpen,
+  onToggleTurn,
+  jump,
+}: {
+  node: TopicTreeNode<{ chapter: Chapter; children: readonly RoadmapChild[] }>;
+  branchColor: string;
+  onFocusTopic(topicKey: string): void;
+  chapterTurnGroupsByPos: ReadonlyMap<number, TurnGroup[]>;
+  expandedKeyChapters: Record<string, boolean>;
+  defaultOpenChapters: ReadonlySet<string>;
+  onToggleKeyChapter(key: string, defaultOpen: boolean): void;
+  isTurnsOpen(key: string): boolean;
+  onToggleTurns(key: string): void;
+  isTurnOpen(fullKey: string): boolean;
+  onToggleTurn(fullKey: string): void;
+  jump: JumpController;
+}): ReactElement {
+  const { colors } = useBase().theme;
+  const { base, fontFamily } = useUiFont();
+  const [isHovered, setHovered] = useState(false);
+  const [turnsHover, setTurnsHover] = useState(false);
+
+  const { entry } = node;
+  const { chapter } = entry.group;
+  const chapterKey = entry.key;
+  const turnGroups = chapterTurnGroupsByPos.get(chapter.position) ?? EMPTY_TURN_GROUPS;
+  const outcomeText = chapter.outcome.text.trim();
+  const turnsLabel = shortTurnSpan(chapter.first_turn, chapter.last_turn);
+  const isLocating = jump.locatingKey === chapterKey;
+  const isLocated = jump.locatedKey === chapterKey;
+  const chapterSuffix = isLocating ? ' …' : isLocated ? ' ✓' : ' ›';
+  const hasBody = entry.moments.length > 0 || outcomeText !== '' || turnGroups.length > 0;
+  const isOpen = expandedKeyChapters[chapterKey] ?? defaultOpenChapters.has(chapterKey);
+  const areTurnsOpen = isTurnsOpen(chapterKey);
+  const summarySize = Math.max(10, base - 3.5);
+  const summaryLineHeight = Math.round(summarySize * 1.3);
+  const showClampedParent = node.logicalDepth > MAX_TOPIC_TREE_DEPTH ? node.parentPosition : null;
+
+  const momentSummary = useMemo(() => {
+    const byKind: Partial<Record<MomentKind, number>> = {};
+    for (const m of entry.moments) byKind[m.kind] = (byKind[m.kind] ?? 0) + 1;
+    return MOMENT_KIND_ORDER.filter((kind) => (byKind[kind] ?? 0) > 0).map((kind) => ({
+      kind,
+      count: byKind[kind]!,
+    }));
+  }, [entry.moments]);
+
+  return (
+    <View style={{ gap: 3 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 5 }}>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+            {node.relation && <RelationPill relation={node.relation} parentPosition={showClampedParent} />}
+            <Txt size="tiny" tone="muted" style={{ flexShrink: 0 }}>{`#${chapter.position}`}</Txt>
+            {!chapter.closed && <ToneChip label="open" tone="accent" />}
+          </View>
+          {hasBody ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: isOpen }}
+              accessibilityLabel={`Sub-chapter ${chapter.position}: ${chapter.title}`}
+              onPress={() => onToggleKeyChapter(chapterKey, defaultOpenChapters.has(chapterKey))}
+              onHoverIn={() => setHovered(true)}
+              onHoverOut={() => setHovered(false)}
+              style={({ pressed }) => ({
+                paddingVertical: 1,
+                paddingHorizontal: 4,
+                marginHorizontal: -4,
+                borderRadius: 5,
+                backgroundColor: isHovered ? colors.surface2 : 'transparent',
+                opacity: pressed ? 0.75 : 1,
+              })}
+            >
+              <Txt size="small" isBold lines={2}>{chapter.title}</Txt>
+            </Pressable>
+          ) : (
+            <Txt size="small" isBold lines={2}>{chapter.title}</Txt>
+          )}
+        </View>
+        <JumpLink
+          label={`${turnsLabel}${chapterSuffix}`}
+          accessibilityLabel={`Jump to concluding answer of chapter ${chapter.position}`}
+          isActive={isLocating || isLocated}
+          onPress={() => jump.jump({
+            key: chapterKey,
+            address: entry.outcomeAnchor.address,
+            turn: entry.outcomeAnchor.turn,
+            kind: 'output',
+            matchTexts: entry.outcomeAnchor.matchTexts,
+            fallbackSummary: outcomeText || chapter.title,
+          })}
+        />
+      </View>
+
+      {!isOpen && momentSummary.length > 0 && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Expand ${entry.moments.length} key moments in chapter ${chapter.position}`}
+          onPress={() => onToggleKeyChapter(chapterKey, defaultOpenChapters.has(chapterKey))}
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            columnGap: 9,
+            rowGap: 3,
+            opacity: pressed ? 0.7 : 0.9,
+          })}
+        >
+          {momentSummary.map(({ kind, count }) => {
+            const meta = MOMENT_META[kind];
+            const color = momentToneColor(meta.tone, colors);
+            return (
+              <View key={kind} style={{ flexDirection: 'row', alignItems: 'center', gap: 3.5 }}>
+                <Icon name={meta.icon} size={10.5} color={color} />
+                <Text numberOfLines={1} style={{
+                  fontSize: summarySize,
+                  lineHeight: summaryLineHeight,
+                  fontFamily,
+                  color: colors.foregroundMuted,
+                  fontVariant: ['tabular-nums'],
+                }}>{count > 1 ? `${meta.shortLabel} ×${count}` : meta.shortLabel}</Text>
+              </View>
+            );
+          })}
+        </Pressable>
+      )}
+
+      {!isOpen && momentSummary.length === 0 && outcomeText !== '' && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Expand chapter ${chapter.position} outcome`}
+          onPress={() => onToggleKeyChapter(chapterKey, defaultOpenChapters.has(chapterKey))}
+          style={({ pressed }) => ({ opacity: pressed ? 0.7 : 0.85 })}
+        >
+          <Txt size="tiny" tone="muted" lines={1}>{outcomeText}</Txt>
+        </Pressable>
+      )}
+
+      {isOpen && hasBody && (
+        <View style={{ marginTop: 2, gap: 4 }}>
+          {entry.moments.length > 0
+            ? entry.moments.map((moment) => <KeyMomentRow key={moment.key} moment={moment} jump={jump} />)
+            : outcomeText !== ''
+              ? <KeyOutcomeRow
+                  jumpKey={`${chapterKey}/outcome`}
+                  text={outcomeText}
+                  turn={entry.outcomeAnchor.turn}
+                  address={entry.outcomeAnchor.address}
+                  matchTexts={entry.outcomeAnchor.matchTexts}
+                  jump={jump}
+                />
+              : null}
+
+          {turnGroups.length > 0 && (
+            <View style={{ marginTop: 1 }}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: areTurnsOpen }}
+                accessibilityLabel={areTurnsOpen ? `Hide ${turnGroups.length} turns in chapter ${chapter.position}` : `Show ${turnGroups.length} turns in chapter ${chapter.position}`}
+                onPress={() => onToggleTurns(chapterKey)}
+                onHoverIn={() => setTurnsHover(true)}
+                onHoverOut={() => setTurnsHover(false)}
+                hitSlop={4}
+                style={({ pressed }) => ({
+                  alignSelf: 'flex-start',
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  paddingVertical: 2,
+                  paddingHorizontal: 5,
+                  marginHorizontal: -5,
+                  borderRadius: 4,
+                  backgroundColor: turnsHover ? colors.surface2 : 'transparent',
+                  opacity: pressed ? 0.72 : 1,
+                })}
+              >
+                <Txt size="tiny" tone={turnsHover ? 'accent' : 'muted'}>
+                  {areTurnsOpen
+                    ? `▾ Hide ${turnGroups.length} ${turnGroups.length === 1 ? 'turn' : 'turns'}`
+                    : `▸ Show ${turnGroups.length} ${turnGroups.length === 1 ? 'turn' : 'turns'}`}
+                </Txt>
+              </Pressable>
+              {areTurnsOpen && (
+                <View style={{ marginLeft: 4, marginTop: 4, gap: 2 }}>
+                  {turnGroups.map((group) => {
+                    const fullKey = `${chapterKey}/${group.key}`;
+                    return <TurnNode key={fullKey} group={group} isOpen={isTurnOpen(fullKey)} onToggle={() => onToggleTurn(fullKey)} jump={jump} />;
+                  })}
+                </View>
+              )}
+            </View>
+          )}
+        </View>
+      )}
+
+      {node.spawnedCrossTopic.length > 0 && (
+        <View style={{ gap: 4, marginTop: 2 }}>
+          {node.spawnedCrossTopic.map((link) => (
+            <CrossTopicChip
+              key={`spawn/${chapter.position}/${link.chapterPosition}`}
+              direction="spawned"
+              link={link}
+              onFocusTopic={onFocusTopic}
+            />
+          ))}
+        </View>
+      )}
+
+      {node.children.length > 0 && (
+        <View style={{
+          position: 'relative',
+          marginTop: 5,
+          paddingLeft: node.depth < MAX_TOPIC_TREE_DEPTH ? 11 : 0,
+          gap: 8,
+        }}>
+          {node.depth < MAX_TOPIC_TREE_DEPTH && (
+            <View style={{
+              position: 'absolute',
+              left: 0,
+              top: 2,
+              bottom: 3,
+              width: 1.5,
+              borderRadius: 1,
+              backgroundColor: branchColor,
+              opacity: 0.42,
+            }} />
+          )}
+          {node.children.map((child) => (
+            <TopicSubBranchNode
+              key={child.entry.key}
+              node={child}
+              branchColor={branchColor}
+              onFocusTopic={onFocusTopic}
+              chapterTurnGroupsByPos={chapterTurnGroupsByPos}
+              expandedKeyChapters={expandedKeyChapters}
+              defaultOpenChapters={defaultOpenChapters}
+              onToggleKeyChapter={onToggleKeyChapter}
+              isTurnsOpen={isTurnsOpen}
+              onToggleTurns={onToggleTurns}
+              isTurnOpen={isTurnOpen}
+              onToggleTurn={onToggleTurn}
+              jump={jump}
+            />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** Expandable topic evolution card grouping one sub-topic's interleaved chapters and nested sub-branches on a continuous colored spine. */
 function TopicBranchCard({
   branch,
   isOpen,
   isFocused,
   hasActiveFilter,
   onToggle,
+  onFocusTopic,
   onOpenResources,
   chapterTurnGroupsByPos,
   expandedKeyChapters,
@@ -2046,6 +2444,7 @@ function TopicBranchCard({
   isFocused: boolean;
   hasActiveFilter: boolean;
   onToggle(): void;
+  onFocusTopic(topicKey: string): void;
   onOpenResources(filter: ResourceTopicFilter): void;
   chapterTurnGroupsByPos: ReadonlyMap<number, TurnGroup[]>;
   expandedKeyChapters: Record<string, boolean>;
@@ -2062,18 +2461,19 @@ function TopicBranchCard({
   const [headerHovered, setHeaderHovered] = useState(false);
   const [resHovered, setResHovered] = useState(false);
 
-  const rawEntries = useMemo(
-    () => branch.entries.map((item) => item.entry),
+  const flatEntries = useMemo(
+    () => collectBranchKeyEntries(branch.entries),
     [branch.entries],
   );
   const defaultOpenChapters = useMemo(
-    () => defaultOpenKeyChapters(rawEntries, branch.momentCount, hasActiveFilter),
-    [rawEntries, branch.momentCount, hasActiveFilter],
+    () => defaultOpenKeyChapters(flatEntries, branch.momentCount, hasActiveFilter),
+    [flatEntries, branch.momentCount, hasActiveFilter],
   );
 
   const span = shortTurnSpan(branch.firstTurn, branch.lastTurn);
   const summaryParts = [
     `${branch.chapterCount} ${branch.chapterCount === 1 ? 'chapter' : 'chapters'}`,
+    ...(branch.subBranchCount > 0 ? [`${branch.subBranchCount} ${branch.subBranchCount === 1 ? 'sub-branch' : 'sub-branches'}`] : []),
     ...(branch.momentCount > 0 ? [`${branch.momentCount} ${branch.momentCount === 1 ? 'moment' : 'moments'}`] : []),
   ].join(' · ');
 
@@ -2159,19 +2559,20 @@ function TopicBranchCard({
             const isFirst = index === 0;
             const isLast = index === branch.entries.length - 1;
             const firstTurnNum = item.kind === 'chapter'
-              ? turnOf(item.entry.group.chapter.first_turn)
+              ? turnOf(item.node.entry.group.chapter.first_turn)
               : turnOf(item.entry.firstTurn);
+            const itemKey = item.kind === 'chapter' ? item.node.entry.key : item.entry.key;
 
-            return (
-              <View key={item.entry.key}>
-                {item.gapFromPrevious !== null && (
-                  <TopicResumeConnector
-                    gap={item.gapFromPrevious}
-                    turn={firstTurnNum}
-                    railColor={branch.color}
-                  />
-                )}
-                {item.kind === 'routine_group' ? (
+            if (item.kind === 'routine_group') {
+              return (
+                <View key={itemKey}>
+                  {item.gapFromPrevious !== null && (
+                    <TopicResumeConnector
+                      gap={item.gapFromPrevious}
+                      turn={firstTurnNum}
+                      railColor={branch.color}
+                    />
+                  )}
                   <RoutineGroupNode
                     entry={item.entry}
                     isFirst={isFirst}
@@ -2182,29 +2583,111 @@ function TopicBranchCard({
                     railColor={branch.color}
                     surfaceBg={colors.surface0}
                   />
-                ) : (
-                  <KeyChapterNode
-                    entry={item.entry}
-                    topic={undefined}
-                    canFilterTopics={false}
-                    isTopicSelected={false}
-                    onToggleTopic={() => {}}
-                    turnGroups={chapterTurnGroupsByPos.get(item.entry.group.chapter.position) ?? EMPTY_TURN_GROUPS}
-                    isFirst={isFirst}
-                    isLast={isLast}
-                    isCurrent={!item.entry.group.chapter.closed}
-                    isOpen={expandedKeyChapters[item.entry.key] ?? defaultOpenChapters.has(item.entry.key)}
-                    onToggle={() => onToggleKeyChapter(item.entry.key, defaultOpenChapters.has(item.entry.key))}
-                    areTurnsOpen={isTurnsOpen(item.entry.key)}
-                    onToggleTurns={() => onToggleTurns(item.entry.key)}
-                    isTurnOpen={isTurnOpen}
-                    onToggleTurn={onToggleTurn}
-                    jump={jump}
+                </View>
+              );
+            }
+
+            const { node } = item;
+            const chapterEntry = node.entry;
+            const chapter = chapterEntry.group.chapter;
+
+            const extraTop = node.crossTopicParent ? (
+              <View style={{ marginLeft: 14, marginTop: 3 }}>
+                <CrossTopicChip
+                  direction="from"
+                  link={node.crossTopicParent}
+                  onFocusTopic={onFocusTopic}
+                />
+              </View>
+            ) : node.parentPosition !== null && node.relation ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginLeft: 14, marginTop: 3 }}>
+                <RelationPill relation={node.relation} parentPosition={node.parentPosition} />
+                {node.parentTitle && (
+                  <Txt size="tiny" tone="muted" lines={1} style={{ flex: 1, minWidth: 0 }}>{node.parentTitle}</Txt>
+                )}
+              </View>
+            ) : undefined;
+
+            const extraBottom = (node.spawnedCrossTopic.length > 0 || node.children.length > 0) ? (
+              <View style={{ marginLeft: 10, marginTop: 5, gap: 6 }}>
+                {node.spawnedCrossTopic.length > 0 && (
+                  <View style={{ gap: 4 }}>
+                    {node.spawnedCrossTopic.map((link) => (
+                      <CrossTopicChip
+                        key={`spawn/${chapter.position}/${link.chapterPosition}`}
+                        direction="spawned"
+                        link={link}
+                        onFocusTopic={onFocusTopic}
+                      />
+                    ))}
+                  </View>
+                )}
+                {node.children.length > 0 && (
+                  <View style={{ position: 'relative', paddingLeft: 11, gap: 9 }}>
+                    <View style={{
+                      position: 'absolute',
+                      left: 0,
+                      top: 2,
+                      bottom: 3,
+                      width: 1.5,
+                      borderRadius: 1,
+                      backgroundColor: branch.color,
+                      opacity: 0.45,
+                    }} />
+                    {node.children.map((child) => (
+                      <TopicSubBranchNode
+                        key={child.entry.key}
+                        node={child}
+                        branchColor={branch.color}
+                        onFocusTopic={onFocusTopic}
+                        chapterTurnGroupsByPos={chapterTurnGroupsByPos}
+                        expandedKeyChapters={expandedKeyChapters}
+                        defaultOpenChapters={defaultOpenChapters}
+                        onToggleKeyChapter={onToggleKeyChapter}
+                        isTurnsOpen={isTurnsOpen}
+                        onToggleTurns={onToggleTurns}
+                        isTurnOpen={isTurnOpen}
+                        onToggleTurn={onToggleTurn}
+                        jump={jump}
+                      />
+                    ))}
+                  </View>
+                )}
+              </View>
+            ) : undefined;
+
+            return (
+              <View key={itemKey}>
+                {item.gapFromPrevious !== null && (
+                  <TopicResumeConnector
+                    gap={item.gapFromPrevious}
+                    turn={firstTurnNum}
                     railColor={branch.color}
-                    surfaceBg={colors.surface0}
-                    inBranch
                   />
                 )}
+                <KeyChapterNode
+                  entry={chapterEntry}
+                  topic={undefined}
+                  canFilterTopics={false}
+                  isTopicSelected={false}
+                  onToggleTopic={() => {}}
+                  turnGroups={chapterTurnGroupsByPos.get(chapter.position) ?? EMPTY_TURN_GROUPS}
+                  isFirst={isFirst}
+                  isLast={isLast}
+                  isCurrent={!chapter.closed}
+                  isOpen={expandedKeyChapters[chapterEntry.key] ?? defaultOpenChapters.has(chapterEntry.key)}
+                  onToggle={() => onToggleKeyChapter(chapterEntry.key, defaultOpenChapters.has(chapterEntry.key))}
+                  areTurnsOpen={isTurnsOpen(chapterEntry.key)}
+                  onToggleTurns={() => onToggleTurns(chapterEntry.key)}
+                  isTurnOpen={isTurnOpen}
+                  onToggleTurn={onToggleTurn}
+                  jump={jump}
+                  railColor={branch.color}
+                  surfaceBg={colors.surface0}
+                  inBranch
+                  extraTop={extraTop}
+                  extraBottom={extraBottom}
+                />
               </View>
             );
           })}
@@ -2492,6 +2975,8 @@ function KeyChapterNode({
   railColor,
   surfaceBg,
   inBranch = false,
+  extraTop,
+  extraBottom,
 }: {
   entry: KeyChapterEntry<{ chapter: Chapter; children: readonly RoadmapChild[] }>;
   topic: ChapterTopic | undefined;
@@ -2513,6 +2998,8 @@ function KeyChapterNode({
   railColor?: string;
   surfaceBg?: string;
   inBranch?: boolean;
+  extraTop?: ReactNode;
+  extraBottom?: ReactNode;
 }): ReactElement {
   const { colors } = useBase().theme;
   const { base, fontFamily } = useUiFont();
@@ -2605,6 +3092,8 @@ function KeyChapterNode({
         </View>}
         {jumpButton}
       </View>
+
+      {extraTop}
 
       {!isOpen && momentSummary.length > 0 && (
         <Pressable
@@ -2708,6 +3197,7 @@ function KeyChapterNode({
           )}
         </View>
       )}
+      {extraBottom}
     </View>
   </View>;
 }

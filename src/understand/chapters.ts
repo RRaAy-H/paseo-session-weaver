@@ -3,8 +3,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 
 import { ISOLATED_TEXT } from '../context/read.ts';
-import { getSessionMap } from '../context/session-map.ts';
-import type { StoredHeader, StoredMoment, StoredStatement } from '../context/session-map.ts';
+import { CHAPTER_RELATIONS, getSessionMap, parseChapterRelation } from '../context/session-map.ts';
+import type { ChapterRelation, StoredHeader, StoredMoment, StoredStatement } from '../context/session-map.ts';
 import { loadSessionCwd, loadSessionItemsByTurn } from '../context/session-nodes.ts';
 import { extractTurnSignalSummary } from '../context/session-resources.ts';
 import { TITLE_MAX_CJK_CHARS, TITLE_MAX_WORDS, titleLength } from '../domain/modules/definition.ts';
@@ -146,11 +146,14 @@ const SECOND_SENTENCE = /[。！？!?]["'”’）)\]】」』]*\s*[^\s"'”’�
 const SPACED_CLAUSES = /\p{Script=Han}\s+\p{Script=Han}.*\p{Script=Han}\s+\p{Script=Han}/u;
 
 const statement = z.object({ text: z.string(), turns: z.array(z.int()) });
+const chapterRelationSchema = z.enum(CHAPTER_RELATIONS);
 const MAP_INPUT = {
   header: z.object({ title: z.string(), goal: statement, state: statement, next: statement.nullable() }),
   chapters: z.array(
     z.object({
       tag: z.string(),
+      parent_chapter: z.int().nullable().optional(),
+      relation: chapterRelationSchema.nullable().optional(),
       title: z.string(),
       asked: statement,
       outcome: statement,
@@ -161,6 +164,17 @@ const MAP_INPUT = {
   ),
 };
 export type MapDraft = z.infer<z.ZodObject<typeof MAP_INPUT>>;
+
+function normalizeChapterTopology(
+  parentChapter: number | null | undefined,
+  relation: ChapterRelation | null | undefined,
+  chapterPosition: number,
+): { parentChapter: number | null; relation: ChapterRelation | null } {
+  if (typeof parentChapter !== 'number' || !Number.isInteger(parentChapter) || parentChapter < 1 || parentChapter >= chapterPosition) {
+    return { parentChapter: null, relation: null };
+  }
+  return { parentChapter, relation: parseChapterRelation(relation) ?? 'follow_up' };
+}
 
 /**
  * What one update may write: chapters from `firstTurn` (the first turn after the last closed chapter) through
@@ -185,7 +199,7 @@ function titleViolations(where: string, title: string): string[] {
  * Everything wrong with a draft, in the words the model reads to correct it; empty when it may be written. Structured
  * output cannot hold lengths, counts or references to real turns, so they are checked here.
  */
-export function mapViolations(draft: MapDraft, slice: MapSlice): string[] {
+export function mapViolations(draft: MapDraft, slice: MapSlice, closedCount = 0): string[] {
   const violations: string[] = [];
   const known = new Set(slice.turns);
   const sentence = (where: string, text: string): void => {
@@ -213,6 +227,14 @@ export function mapViolations(draft: MapDraft, slice: MapSlice): string[] {
   let expected: number | undefined = slice.firstTurn;
   for (const [index, chapter] of draft.chapters.entries()) {
     const where = `第 ${index + 1} 个章节`;
+    const chapterPos = closedCount + index + 1;
+    if (chapter.parent_chapter !== undefined && chapter.parent_chapter !== null) {
+      if (chapterPos <= 1) {
+        violations.push(`${where}（第 1 章）前面没有章节，parent_chapter 必须填 null`);
+      } else if (chapter.parent_chapter < 1 || chapter.parent_chapter >= chapterPos) {
+        violations.push(`${where}（第 ${chapterPos} 章）的 parent_chapter (${chapter.parent_chapter}) 必须指向更早的章节（1 到 ${chapterPos - 1}），或填 null`);
+      }
+    }
     if (chapter.first_turn !== expected) {
       violations.push(
         index === 0
@@ -281,6 +303,7 @@ function mapSystemPrompt(language: MapLanguage): string {
     '3. 已结束的章节不可更改，也不要提交。你提交的章节从"未结束的章节"的起始回合开始，可以改写它、续写它，并在它之后开新章节；',
     '   各章首尾相接，最后一章结束于大纲的最后一个回合。回合号可能不连续，下一章从大纲里紧接着的那个回合开始。',
     `4. 每章：tag 是本章所属的主题或功能模块标签（回答"在围绕哪一块事/哪个模块工作"，如"Session Map"、"多机配对"、"权限校验"，不要用"开发/修复/优化"这类泛动词），中文尽量 2–6 个字、英文 1–3 个词（总长度不超过 ${TAG_MAX_CJK_CHARS} 个字，英文词按两字算，不带方括号）；同一会话里围绕同一主题/模块的章节必须严格复用已使用的 tag，不要造近义词，只有确实切到新主题/新模块才新建，整个会话尽量收敛在 3–6 个核心主题内。title 中文不超过 ${TITLE_MAX_CJK_CHARS} 个字，英文不超过 ${TITLE_MAX_WORDS} 个词（混用时一个英文词算两个字），写清本章要达成的事情，不必重复 tag；asked 用一句话写用户核心诉求；outcome 用一句人话写最终结果或交付落点（禁止写"修改了 A.ts 和 B.tsx 并跑了测试"这种流水账，要写清解决了什么问题、产出了什么，还没做完就写目前到哪或卡在什么待确认点）。`,
+    `   parent_chapter 与 relation（可选拓扑边）：只有当本章明显是从某个更早章节派生出的子分支/临时支线（branch，例如做某章时拆出子模块或顺带排查问题）、专门修复更早某章暴露的故障或回归（fix）、或在穿插其他主题后直接回到并延续/迭代更早某章（follow_up）时，才将 parent_chapter 填为那个更早章节的序号（1 到当前章号-1）并选对应 relation；独立的新阶段或自然顺序推进直接填 null（切忌把所有章节机械串成单链）。`,
     `   key_moments 最多 ${KEY_MOMENTS_MAX} 个，坚持宁缺毋滥：只留真正影响后续走向、值得事后点回原回答查看的关键节点——拍板的方案/架构取舍（decision，写清选了什么与为什么）、核心定量结论或根因/关键产出（result）、推翻原假设的方向转变（pivot）、实质性阻塞或失败教训（failure）。例行跑测试、普通 git commit/push、简单状态查询或无实质决策的常规章节不要勉强凑数，直接留空数组 []（多数常规章 0–1 个即可，重大阶段再写 2–3 个）；每个一句话、写给决策者看的人话，turn 精确填模型给出该回答/做出该决策的那一个回合。`,
     `5. header：title 是这个会话的简短标题，让人一眼认出它在做什么，中文不超过 ${TITLE_MAX_CJK_CHARS} 个字、英文不超过 ${TITLE_MAX_WORDS} 个词，不含 agent id、UUID、哈希这类编号，不照抄用户的第一句话，现有标题仍然贴切就原样沿用；goal 是这个会话的目标，state 是现在的状态，next 是下一步或当前待用户拍板事项（没有就填 null），各一句话。`,
     `6. 一句话就是一个通顺的句子：不超过 ${SENTENCE_MAX_CHARS} 个字符，分句之间照常用逗号、顿号或分号，中间不出现句号、问号、感叹号或换行，也不要用空格代替标点。`,
@@ -292,7 +315,17 @@ function mapSystemPrompt(language: MapLanguage): string {
 
 type TurnRow = { n: number; ts_start: string | null; tool_calls: number; tool_failures: number };
 type MessageRow = { text: string | null; refused: number };
-type OpenChapter = { tag: string | null; title: string; asked: string; outcome: string; key_moments: string; turn_start: number; turn_end: number };
+type OpenChapter = {
+  tag: string | null;
+  parent_chapter: number | null;
+  relation: string | null;
+  title: string;
+  asked: string;
+  outcome: string;
+  key_moments: string;
+  turn_start: number;
+  turn_end: number;
+};
 
 function excerpt(row: MessageRow): string {
   if (row.refused) return ISOLATED_TEXT;
@@ -327,10 +360,19 @@ export function buildMapPrompt(db: DatabaseSync, sessionKey: string, slice: MapS
     as_of_turn: number;
   };
   const closed = db
-    .prepare('SELECT position, tag, title, outcome, turn_start, turn_end FROM session_chapters WHERE session_key=? AND closed=1 ORDER BY position')
-    .all(sessionKey) as Array<{ position: number; tag: string | null; title: string; outcome: string; turn_start: number; turn_end: number }>;
+    .prepare('SELECT position, tag, parent_chapter, relation, title, outcome, turn_start, turn_end FROM session_chapters WHERE session_key=? AND closed=1 ORDER BY position')
+    .all(sessionKey) as Array<{
+      position: number;
+      tag: string | null;
+      parent_chapter: number | null;
+      relation: string | null;
+      title: string;
+      outcome: string;
+      turn_start: number;
+      turn_end: number;
+    }>;
   const open = db
-    .prepare('SELECT tag, title, asked, outcome, key_moments, turn_start, turn_end FROM session_chapters WHERE session_key=? AND closed=0')
+    .prepare('SELECT tag, parent_chapter, relation, title, asked, outcome, key_moments, turn_start, turn_end FROM session_chapters WHERE session_key=? AND closed=0')
     .get(sessionKey) as OpenChapter | undefined;
   const { firstTurn, lastTurn } = slice;
   // Never further back than the chapters that may still change: after a session was resumed, the last turn read can
@@ -397,16 +439,20 @@ export function buildMapPrompt(db: DatabaseSync, sessionKey: string, slice: MapS
     '',
     '## 已结束的章节（不可更改，只供参考）',
     ...(closed.length > 0
-      ? closed.map((c) => `- ${c.position}. ${c.tag ? `[${c.tag}] ` : ''}${c.title}（回合 ${c.turn_start}–${c.turn_end}）：${(JSON.parse(c.outcome) as StoredStatement).text}`)
+      ? closed.map((c) => {
+          const parentNote = c.parent_chapter ? `（← #${c.parent_chapter} ${c.relation ?? 'follow_up'}）` : '';
+          return `- ${c.position}. ${c.tag ? `[${c.tag}] ` : ''}${c.title}${parentNote}（回合 ${c.turn_start}–${c.turn_end}）：${(JSON.parse(c.outcome) as StoredStatement).text}`;
+        })
       : ['（没有）']),
     '',
     '## 本会话已使用的标签（同一主题/模块必须严格复用，不要造近义词；只有确实切到新主题才新建）',
     ...(usedTags.length > 0 ? usedTags.map((tag) => `- ${tag}`) : ['（还没有，由你为本会话建立首批简洁主题标签）']),
     '',
-    `## 未结束的章节（你提交的第一章必须从回合 ${firstTurn} 开始）`,
+    `## 未结束的章节（将作为第 ${closed.length + 1} 章起始，后续新章依次编号 ${closed.length + 2}…；你提交的第一章必须从回合 ${firstTurn} 开始）`,
     open
       ? JSON.stringify({
           ...(open.tag ? { tag: open.tag } : {}),
+          ...(open.parent_chapter ? { parent_chapter: open.parent_chapter, relation: parseChapterRelation(open.relation) ?? 'follow_up' } : {}),
           title: open.title,
           asked: JSON.parse(open.asked) as StoredStatement,
           outcome: JSON.parse(open.outcome) as StoredStatement,
@@ -456,6 +502,9 @@ export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: 
     return { status: 'mapped', asOfTurn };
   }
   const { system, prompt } = buildMapPrompt(db, sessionKey, slice);
+  const { n: closedCount } = db
+    .prepare('SELECT count(*) AS n FROM session_chapters WHERE session_key=? AND closed=1')
+    .get(sessionKey) as { n: number };
   const submission: { draft: MapDraft | null; attempts: number } = { draft: null, attempts: 0 };
   const call: LlmCall = {
     role: 'digest',
@@ -469,7 +518,7 @@ export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: 
           if (submission.draft !== null) return { text: '已经接受过一次提交，不要再提交。', isError: true };
           if (submission.attempts >= MAP_ATTEMPTS) return { text: '重试次数已用完，这次更新作废。', isError: true };
           submission.attempts += 1;
-          const violations = mapViolations(draft, slice);
+          const violations = mapViolations(draft, slice, closedCount);
           if (violations.length > 0) return { text: `被拒收，逐条改正后重新提交完整结果：\n- ${violations.join('\n- ')}`, isError: true };
           submission.draft = draft;
           return { text: '已接受。' };
@@ -511,18 +560,22 @@ export async function runSessionMap(db: DatabaseSync, deps: DomainDeps, runner: 
     const { lifecycle } = db.prepare('SELECT lifecycle FROM sessions WHERE key=?').get(sessionKey) as { lifecycle: string };
     const closesLast = slice.isLast && lifecycle !== 'live';
     const insert = db.prepare(
-      `INSERT INTO session_chapters (session_key, position, tag, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO session_chapters (session_key, position, tag, parent_chapter, relation, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const [index, chapter] of draft.chapters.entries()) {
+      const chapterPos = closed + index + 1;
+      const topo = normalizeChapterTopology(chapter.parent_chapter, chapter.relation, chapterPos);
       const cleanedTag = normalizeChapterTag(chapter.tag);
       const normKey = cleanedTag.toLowerCase();
       const canonicalTag = canonicalTags.get(normKey) ?? cleanedTag;
       if (canonicalTag && !canonicalTags.has(normKey)) canonicalTags.set(normKey, canonicalTag);
       insert.run(
         sessionKey,
-        closed + index + 1,
+        chapterPos,
         canonicalTag || null,
+        topo.parentChapter,
+        topo.relation,
         chapter.title.trim(),
         cited(chapter.asked),
         cited(chapter.outcome),
@@ -553,6 +606,8 @@ const REGROUP_INPUT = {
       from_chapter: z.int(),
       to_chapter: z.int(),
       tag: z.string(),
+      parent_chapter: z.int().nullable().optional(),
+      relation: chapterRelationSchema.nullable().optional(),
       title: z.string(),
       asked: statement,
       outcome: statement,
@@ -567,6 +622,8 @@ export type RegroupTargetRange = { min: number; idealMin: number; idealMax: numb
 export type RegroupSourceChapter = {
   position: number;
   tag: string | null;
+  parent_chapter?: number | null;
+  relation?: ChapterRelation | null;
   title: string;
   asked: StoredStatement;
   outcome: StoredStatement;
@@ -643,6 +700,14 @@ export function regroupViolations(
   let expectedChapter = 1;
   for (const [index, group] of draft.chapters.entries()) {
     const where = `第 ${index + 1} 个合并章节`;
+    const newPos = index + 1;
+    if (group.parent_chapter !== undefined && group.parent_chapter !== null) {
+      if (newPos <= 1) {
+        violations.push(`${where}（新第 1 章）前面没有章节，parent_chapter 必须填 null`);
+      } else if (group.parent_chapter < 1 || group.parent_chapter >= newPos) {
+        violations.push(`${where}（新第 ${newPos} 章）的 parent_chapter (${group.parent_chapter}) 必须指向更早的新合并章节（1 到 ${newPos - 1}），或填 null`);
+      }
+    }
     if (group.from_chapter !== expectedChapter) {
       violations.push(
         index === 0
@@ -711,6 +776,7 @@ function regroupSystemPrompt(language: MapLanguage, chapterCount: number, target
     `2. 严格按时间顺序把连续相邻的原章节合并为更大粒度的阶段：每个合并章节填 from_chapter 和 to_chapter（1 到 ${chapterCount} 的整数），首尾相接（第一组 from_chapter=1，下一组紧接上一组 to_chapter+1，最后一组 to_chapter=${chapterCount}）。`,
     `3. 压缩力度必须明显：把围绕同一需求、同一功能迭代、连续调试修复或连续验证的小章节合并成同一大阶段，总章节数控制在 ${target.idealMin}–${target.idealMax} 个（上限 ${target.max} 个）。`,
     `4. 每章：tag 是主题/功能模块标签（中文尽量 2–6 个字、英文 1–3 个词，总长度不超过 ${TAG_MAX_CJK_CHARS} 个字，不带方括号），整份会话尽量收敛在 3–6 个核心标签内并严格复用；title 中文不超过 ${TITLE_MAX_CJK_CHARS} 个字、英文不超过 ${TITLE_MAX_WORDS} 个词，像写给产品经理/复盘者看的人话一样概括整个合并阶段；asked 用一句话总结该阶段用户核心诉求；outcome 用一句人话总结该阶段最终交付或结论（不要写代码流水账）。`,
+    `   parent_chapter 与 relation（可选拓扑边）：只有当该合并阶段明显是从某个更早的合并阶段派生出的子分支（branch）、修复更早合并阶段的故障（fix）、或隔开其他话题后回到并延续更早合并阶段（follow_up）时，才把 parent_chapter 填为那个更早新合并章节的序号（1 到当前新章号-1）并选对应 relation；独立主线阶段填 null。`,
     `   key_moments 最多 ${KEY_MOMENTS_MAX} 个，宁缺毋滥：从被合并的原章节中只精选最关键、最值得回看原回答的 0–${KEY_MOMENTS_MAX} 个里程碑决定（decision，写清选了什么与为什么）、核心结论（result）、阻塞失败（failure）或路线转向（pivot），剔除例行提交/跑测等琐碎事项；每个一句话，turn 精确填模型给出该回答/决策的原本有效回合号。没有就留空数组。`,
     `5. header：保留或精炼会话的 title（不超过 ${TITLE_MAX_CJK_CHARS} 字 / ${TITLE_MAX_WORDS} 词，不含编号）、goal、state、next（无则 null），各一句话。`,
     `6. 一句话就是一个通顺的句子：不超过 ${SENTENCE_MAX_CHARS} 个字符，分句用逗号/顿号/分号，中间不出现句号、问号、感叹号或换行，也不要用空格代替标点。`,
@@ -723,12 +789,14 @@ function regroupSystemPrompt(language: MapLanguage, chapterCount: number, target
 function loadRegroupChapters(db: DatabaseSync, sessionKey: string): RegroupSourceChapter[] {
   const rows = db
     .prepare(
-      `SELECT position, tag, title, asked, outcome, key_moments, turn_start, turn_end, closed
+      `SELECT position, tag, parent_chapter, relation, title, asked, outcome, key_moments, turn_start, turn_end, closed
        FROM session_chapters WHERE session_key=? ORDER BY position`,
     )
     .all(sessionKey) as Array<{
       position: number;
       tag: string | null;
+      parent_chapter: number | null;
+      relation: string | null;
       title: string;
       asked: string;
       outcome: string;
@@ -740,6 +808,8 @@ function loadRegroupChapters(db: DatabaseSync, sessionKey: string): RegroupSourc
   return rows.map((row) => ({
     position: row.position,
     tag: row.tag,
+    parent_chapter: row.parent_chapter,
+    relation: parseChapterRelation(row.relation),
     title: row.title,
     asked: JSON.parse(row.asked) as StoredStatement,
     outcome: JSON.parse(row.outcome) as StoredStatement,
@@ -791,8 +861,9 @@ export function buildRegroupPrompt(
     const moments = ch.key_moments
       .slice(0, maxMoments)
       .map((m) => `[${m.kind}@${m.turn}] ${cleanText(m.text, compact ? 70 : 110)}`);
+    const parentNote = ch.parent_chapter ? `（← #${ch.parent_chapter} ${ch.relation ?? 'follow_up'}）` : '';
     return [
-      `#${num} ${ch.tag ? `[${cleanText(ch.tag, 40)}] ` : ''}${cleanText(ch.title, 80)}（回合 ${ch.turn_start}–${ch.turn_end}；有效回合：${citedTurns.join('、')}）`,
+      `#${num} ${ch.tag ? `[${cleanText(ch.tag, 40)}] ` : ''}${cleanText(ch.title, 80)}${parentNote}（回合 ${ch.turn_start}–${ch.turn_end}；有效回合：${citedTurns.join('、')}）`,
       `  要求：${cleanText(ch.asked.text, askedCap)}`,
       `  结果：${cleanText(ch.outcome.text, outcomeCap)}`,
       ...(moments.length > 0 ? [`  节点：${moments.join('；')}`] : []),
@@ -913,8 +984,8 @@ export async function runRegroupSessionMap(
 
     db.prepare('DELETE FROM session_chapters WHERE session_key=?').run(sessionKey);
     const insert = db.prepare(
-      `INSERT INTO session_chapters (session_key, position, tag, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO session_chapters (session_key, position, tag, parent_chapter, relation, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 
     const canonicalTags = new Map<string, string>();
@@ -929,9 +1000,15 @@ export async function runRegroupSessionMap(
       return cleaned;
     };
 
+    const oldPosToNewPos = new Map<number, number>();
     let position = 0;
     for (const [index, group] of draft.chapters.entries()) {
       position += 1;
+      for (let src = group.from_chapter - 1; src <= group.to_chapter - 1; src += 1) {
+        const oldChapter = existing[src];
+        if (oldChapter) oldPosToNewPos.set(oldChapter.position, position);
+      }
+      const topo = normalizeChapterTopology(group.parent_chapter, group.relation, position);
       const firstTurn = existing[group.from_chapter - 1]!.turn_start;
       const lastTurn = existing[group.to_chapter - 1]!.turn_end;
       const isLastMerged = index === draft.chapters.length - 1;
@@ -940,6 +1017,8 @@ export async function runRegroupSessionMap(
         sessionKey,
         position,
         canonicalizeTag(group.tag),
+        topo.parentChapter,
+        topo.relation,
         group.title.trim(),
         cited(group.asked),
         cited(group.outcome),
@@ -953,10 +1032,15 @@ export async function runRegroupSessionMap(
 
     for (const extra of trailing) {
       position += 1;
+      const mappedParent = extra.parent_chapter ? (oldPosToNewPos.get(extra.parent_chapter) ?? null) : null;
+      const topo = normalizeChapterTopology(mappedParent, extra.relation ?? null, position);
+      oldPosToNewPos.set(extra.position, position);
       insert.run(
         sessionKey,
         position,
         canonicalizeTag(extra.tag),
+        topo.parentChapter,
+        topo.relation,
         extra.title,
         JSON.stringify(extra.asked),
         JSON.stringify(extra.outcome),

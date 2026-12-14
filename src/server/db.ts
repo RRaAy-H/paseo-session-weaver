@@ -781,6 +781,10 @@ CREATE TRIGGER index_turn_items_insert AFTER INSERT ON turn_items BEGIN INSERT I
   // settings row leaves the one-time module repairs due (understand/module-migration.ts `runDueRepairs`).
   `ALTER TABLE session_maps ADD COLUMN title TEXT;
    INSERT INTO settings (key, value, updated_at) VALUES ('module_repairs_due', 'true', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));`,
+  // Optional causal/sub-branch topology on Session Map chapters: `parent_chapter` points to an earlier chapter's
+  // `position` (< current position), and `relation` names how this chapter relates (`branch`, `follow_up`, `fix`).
+  `ALTER TABLE session_chapters ADD COLUMN parent_chapter INTEGER;
+   ALTER TABLE session_chapters ADD COLUMN relation TEXT;`,
 ];
 
 /** Opens (creating if needed) the central database in WAL mode and applies pending migrations. */

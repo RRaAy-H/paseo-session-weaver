@@ -92,6 +92,8 @@ describe('session-nodes item-level roadmap extractor', () => {
       position: 1,
       title: 'WAL concurrency migration',
       tag: 'Storage',
+      parent_chapter: null,
+      relation: null,
       asked: { text: 'Fix SQLITE_BUSY', sources: ['s:ab12#1'] },
       outcome: { text: 'WAL migration passes 42 concurrency tests', sources: ['s:ab12#14'] },
       key_moments: [
@@ -145,6 +147,8 @@ describe('session-nodes item-level roadmap extractor', () => {
       position: 1,
       title: 'Design & ship',
       tag: 'Map',
+      parent_chapter: null,
+      relation: null,
       asked: { text: 'Add resources', sources: ['s:ab12#1'] },
       outcome: { text: 'Shipped', sources: ['s:ab12#2'] },
       key_moments: [],

@@ -6,8 +6,10 @@ import type { Bucket } from './fixtures.ts';
 
 export type Session = { short: string; title: string; bucket: Bucket; reason: string | null; since: string; project: string | null };
 type MomentKind = 'decision' | 'result' | 'failure' | 'pivot';
-/** Tag, title, what was asked, how it ended, key moments (kind, text, turn), first and last turn, and when it started and ran. */
-type Outline = Array<[string, string, string, string, Array<[MomentKind, string, number]>, number, number, { startedBefore: number; lasted: number } | null]>;
+type ChapterRelation = 'branch' | 'follow_up' | 'fix';
+type ChapterParent = { parent: number; relation: ChapterRelation };
+/** Tag, title, what was asked, how it ended, key moments (kind, text, turn), first and last turn, when it started/ran, and optional causal parent. */
+type Outline = Array<[string, string, string, string, Array<[MomentKind, string, number]>, number, number, { startedBefore: number; lasted: number } | null, ChapterParent?]>;
 
 const MINUTE_MS = 60_000;
 const DAY = 24 * 60;
@@ -29,24 +31,24 @@ const LONG: { outline: Outline; header: Record<'goal' | 'state' | 'next', [strin
     ['Replay order', 'Reproduce the out-of-order replay', 'Find why two devices replay edits in different orders.', 'Reproduced with two devices reconnecting together.',
       [['result', 'Failing case isolated in the two-devices test', 5]], 1, 6, { startedBefore: 11 * DAY, lasted: 68 }],
     ['Replay order', 'Rule out clock skew', 'Check whether device clocks cause it.', 'Not the cause; the order is already right when edits are written.',
-      [['failure', 'Clock-skew fix changed nothing', 8], ['pivot', 'Stop looking at clocks; look at replay', 9]], 7, 9, { startedBefore: 11 * DAY - 70, lasted: 36 }],
+      [['failure', 'Clock-skew fix changed nothing', 8], ['pivot', 'Stop looking at clocks; look at replay', 9]], 7, 9, { startedBefore: 11 * DAY - 70, lasted: 36 }, { parent: 1, relation: 'branch' }],
     ['Replay order', 'Find the per-device log flaw', 'Show the smallest case that fails and say why.', 'The log is keyed by device, so a device replays its own edits first.',
-      [['result', 'Smallest failing case: 2 devices, 2 edits each', 11], ['decision', 'Store edits per document, not per device', 12]], 10, 12, { startedBefore: 9 * DAY, lasted: 38 }],
-    ['Replay order', 'Move the log to per-document keys', 'Do it per document.', 'Done; all 13 replay tests pass.', [['result', '13 replay tests pass', 13]], 13, 16, { startedBefore: 9 * DAY - 42, lasted: 18 }],
+      [['result', 'Smallest failing case: 2 devices, 2 edits each', 11], ['decision', 'Store edits per document, not per device', 12]], 10, 12, { startedBefore: 9 * DAY, lasted: 38 }, { parent: 1, relation: 'branch' }],
+    ['Replay order', 'Move the log to per-document keys', 'Do it per document.', 'Done; all 13 replay tests pass.', [['result', '13 replay tests pass', 13]], 13, 16, { startedBefore: 9 * DAY - 42, lasted: 18 }, { parent: 3, relation: 'fix' }],
     ['Replay order', 'Add an ordering fuzz test', 'Add a fuzz test for ordering before moving on.', '2,000 interleavings run in CI with no failure.',
       [['result', '200 interleavings, 0 failures', 18], ['failure', 'CI timed out at 2,000 runs', 22], ['result', '0 failures in 2,000 runs, sharded four ways', 27]], 17, 27,
-      { startedBefore: 9 * DAY - 63, lasted: 2 * DAY + 315 }],
+      { startedBefore: 9 * DAY - 63, lasted: 2 * DAY + 315 }, { parent: 4, relation: 'follow_up' }],
     ['Retention', 'Decide the retention window', 'How long should the relay keep edits?', '30 days, because field crews can be offline for three weeks.',
       [['decision', 'Keep 30 days of edits (was 7)', 31]], 28, 31, { startedBefore: 5 * DAY, lasted: 35 }],
     ['Streaming', 'Measure a far-behind device', 'What happens when a device is 10k edits behind?', 'Slow but correct at 10k; the relay runs out of memory at 50k.',
-      [['result', 'A 10k-edit backlog takes 41 s to replay', 35], ['failure', 'Relay memory hits the limit at 50k edits', 38]], 32, 39, { startedBefore: 4 * DAY, lasted: 150 }],
+      [['result', 'A 10k-edit backlog takes 41 s to replay', 35], ['failure', 'Relay memory hits the limit at 50k edits', 38]], 32, 39, { startedBefore: 4 * DAY, lasted: 150 }, { parent: 6, relation: 'branch' }],
     ['Streaming', 'Try streaming replay', 'Make a 50k-edit backlog replay without the memory spike.', 'Replay streams in pages of 500 and memory stays flat.',
       [['pivot', 'Batch replay dropped; stream in pages of 500', 43], ['decision', 'Replay in pages of 500 edits', 44], ['result', '50k backlog replays in constant memory', 51]], 40, 52,
-      { startedBefore: 3 * DAY, lasted: 495 }],
+      { startedBefore: 3 * DAY, lasted: 495 }, { parent: 7, relation: 'fix' }],
     ['Streaming', 'Check replay after a relay restart', 'Does a restart in the middle of a replay lose anything?', 'No; the cursor resumes from the last acknowledged edit.',
-      [['result', 'Restart mid-replay: 0 edits lost in 50 runs', 55]], 53, 55, { startedBefore: 2 * DAY, lasted: 50 }],
+      [['result', 'Restart mid-replay: 0 edits lost in 50 runs', 55]], 53, 55, { startedBefore: 2 * DAY, lasted: 50 }, { parent: 8, relation: 'follow_up' }],
     ['Backpressure', 'Add backpressure for far-behind devices', 'Slow the senders when a device is 10k edits behind.', 'The draft passes 3 of 5 cases.',
-      [['decision', 'Signal backpressure per document', 57], ['failure', 'Reconnect-storm case still fails', 59]], 56, 59, { startedBefore: DAY, lasted: 0 }],
+      [['decision', 'Signal backpressure per document', 57], ['failure', 'Reconnect-storm case still fails', 59]], 56, 59, { startedBefore: DAY, lasted: 0 }, { parent: 7, relation: 'follow_up' }],
   ],
 };
 const DRAWN: Record<string, typeof LONG> = { 'Relay replay ordering': LONG };
@@ -77,11 +79,12 @@ export function chaptersOf(session: Session) {
   const outline = outlineOf(session);
   const last = Date.parse(session.since);
   const started = last - 3 * 60 * MINUTE_MS;
-  return outline.map(([tag, title, asked, outcome, moments, first, end, times], index) => {
+  return outline.map(([tag, title, asked, outcome, moments, first, end, times, link], index) => {
     const isCurrent = isOpen && index === outline.length - 1;
     const from = times ? last - times.startedBefore * MINUTE_MS : started + index * 60 * MINUTE_MS;
     return {
-      position: index + 1, tag, title, asked: told(asked, first), outcome: told(outcome, ...(end > first ? [end - 1, end] : [end])),
+      position: index + 1, tag, parent_chapter: link?.parent ?? null, relation: link?.relation ?? null,
+      title, asked: told(asked, first), outcome: told(outcome, ...(end > first ? [end - 1, end] : [end])),
       key_moments: moments.map(([kind, line, at]) => ({ kind, text: line, turn: turn(at) })), first_turn: turn(first), last_turn: turn(end),
       started_at: new Date(from).toISOString(), ended_at: isCurrent ? null : new Date(times ? from + times.lasted * MINUTE_MS : from + 60 * MINUTE_MS).toISOString(),
       closed: !isCurrent,

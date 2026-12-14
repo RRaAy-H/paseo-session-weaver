@@ -107,8 +107,15 @@ export const baseModule = read('module', z.strictObject({ project: id, module: m
 }).array().nullable());
 
 const sourced = z.object({ text, sources: texts });
+const chapterRelation = z.enum(['branch', 'follow_up', 'fix']);
 const chapter = z.object({
-  position: z.int(), tag: optionalText.optional(), title: text, asked: sourced, outcome: sourced,
+  position: z.int(),
+  tag: optionalText.optional(),
+  parent_chapter: z.int().nullable().optional(),
+  relation: chapterRelation.nullable().optional(),
+  title: text,
+  asked: sourced,
+  outcome: sourced,
   key_moments: z.object({ kind: z.enum(['decision', 'result', 'failure', 'pivot']), text, turn: text }).array(),
   first_turn: text, last_turn: text, started_at: optionalText, ended_at: optionalText, closed: z.boolean(),
 });

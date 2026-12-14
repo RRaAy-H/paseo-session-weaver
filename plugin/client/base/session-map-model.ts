@@ -34,6 +34,7 @@ export const CHAPTER_TAG_PALETTE = [
 export type SessionMap = NonNullable<Extract<RpcOutput<typeof baseSessionMap>, { value: unknown }>['value']>;
 export type Chapter = SessionMap['chapters'][number];
 export type MomentKind = Chapter['key_moments'][number]['kind'];
+export type ChapterRelation = 'branch' | 'follow_up' | 'fix';
 export type SessionNodeKind = NonNullable<SessionMap['nodes']>[number]['kind'];
 export type RoadmapChildKind = SessionNodeKind | 'summary';
 
@@ -44,6 +45,8 @@ export type MapMoment = { kind: MomentKind; text: string; turn: string };
 export type MapChapter = {
   position: number;
   tag?: string | null;
+  parent_chapter?: number | null;
+  relation?: ChapterRelation | null;
   title: string;
   asked: { text: string };
   outcome: { text: string };
@@ -118,7 +121,7 @@ export const IDLE_REGROUP_STATE: RegroupState = { status: 'idle' };
 export const shouldShowRegroupButton = (chapterCount: number): boolean => chapterCount >= REGROUP_UI_MIN_CHAPTERS;
 export const shouldHighlightRegroup = (chapterCount: number): boolean => chapterCount >= REGROUP_RECOMMEND_CHAPTERS;
 
-export type ReweaveChapterSnapshot = Pick<MapChapter, 'position' | 'tag' | 'title' | 'last_turn'>;
+export type ReweaveChapterSnapshot = Pick<MapChapter, 'position' | 'tag' | 'parent_chapter' | 'relation' | 'title' | 'last_turn'>;
 
 /** Canonical lookup key for a chapter topic tag (`null` when absent or blank). */
 export function normalizeTopicKey(tag: string | null | undefined): string | null {
@@ -317,7 +320,10 @@ export function groupByTurn(
 /** Stable fingerprint of a session's chapters used to detect when a background reweave produces fresh output. */
 export function chaptersSignature(chapters: readonly ReweaveChapterSnapshot[]): string {
   return chapters
-    .map((chapter) => `${chapter.position}:${chapter.tag ?? ''}:${chapter.title}:${chapter.last_turn}`)
+    .map((chapter) => {
+      const link = chapter.parent_chapter ? `:${chapter.parent_chapter}/${chapter.relation ?? 'follow_up'}` : '';
+      return `${chapter.position}:${chapter.tag ?? ''}:${chapter.title}:${chapter.last_turn}${link}`;
+    })
     .join('|');
 }
 
@@ -542,13 +548,31 @@ export type OutlineViewMode = 'topics' | 'timeline';
 export const UNTAGGED_TOPIC_KEY = '__general__';
 export const UNTAGGED_TOPIC_LABEL = 'General';
 export const UNTAGGED_TOPIC_COLOR = '#6e7b8b';
+export const MAX_TOPIC_TREE_DEPTH = 2;
+
+/** Whether any chapter in the session carries a valid causal `parent_chapter` link to an earlier chapter. */
+export function hasChapterHierarchy(
+  chapters: ReadonlyArray<Pick<MapChapter, 'position' | 'parent_chapter'>>,
+): boolean {
+  const positions = new Set(chapters.map((chapter) => chapter.position));
+  return chapters.some(
+    (chapter) => typeof chapter.parent_chapter === 'number'
+      && chapter.parent_chapter >= 1
+      && chapter.parent_chapter < chapter.position
+      && positions.has(chapter.parent_chapter),
+  );
+}
 
 /**
- * Resolves the active Outline view mode: multi-topic sessions (`>= 2` named topics) default to the Topic Evolution Tree
- * (`topics`), while single-topic or untagged sessions always render the chronological signal-first `timeline`.
+ * Resolves the active Outline view mode: sessions with 2+ named topics OR causal parent-child chapter hierarchy
+ * default to the tree view (`topics`), while flat single-topic/untagged sessions render the chronological `timeline`.
  */
-export function resolveOutlineViewMode(override: OutlineViewMode | null, topicCount: number): OutlineViewMode {
-  if (topicCount < 2) return 'timeline';
+export function resolveOutlineViewMode(
+  override: OutlineViewMode | null,
+  topicCount: number,
+  hasHierarchy = false,
+): OutlineViewMode {
+  if (topicCount < 2 && !hasHierarchy) return 'timeline';
   return override ?? 'topics';
 }
 export const MOMENT_KIND_ORDER: readonly MomentKind[] = ['decision', 'result', 'pivot', 'failure'];
@@ -1090,8 +1114,36 @@ export type TopicChapterGap = {
   interleavedTopics: string[];
 };
 
+/** Causal link connecting a chapter to another chapter living in a different topic branch. */
+export type CrossTopicLink = {
+  chapterPosition: number;
+  chapterTitle: string;
+  topicKey: string;
+  topicLabel: string;
+  topicColor: string;
+  relation: ChapterRelation;
+};
+
+/** Recursive tree node representing one chapter and its nested same-topic sub-branches. */
+export type TopicTreeNode<T> = {
+  entry: KeyChapterEntry<T>;
+  /** Visual nesting depth clamped to `[0, MAX_TOPIC_TREE_DEPTH]` for narrow sidebar readability. */
+  depth: number;
+  /** True logical depth in the parent-child hierarchy (`>= depth`). */
+  logicalDepth: number;
+  relation: ChapterRelation | null;
+  parentPosition: number | null;
+  parentTitle: string | null;
+  /** Non-null when `parentPosition` belongs to a different topic branch. */
+  crossTopicParent: CrossTopicLink | null;
+  /** Chapters in other topic branches whose `parent_chapter` points to this chapter. */
+  spawnedCrossTopic: CrossTopicLink[];
+  /** Same-topic child chapters nested directly beneath this node in chronological order. */
+  children: TopicTreeNode<T>[];
+};
+
 export type TopicBranchEntry<T> =
-  | { kind: 'chapter'; entry: KeyChapterEntry<T>; gapFromPrevious: TopicChapterGap | null }
+  | { kind: 'chapter'; node: TopicTreeNode<T>; gapFromPrevious: TopicChapterGap | null }
   | { kind: 'routine_group'; entry: RoutineGroupEntry<T>; gapFromPrevious: TopicChapterGap | null };
 
 export type TopicBranch<T> = {
@@ -1102,8 +1154,10 @@ export type TopicBranch<T> = {
   entries: TopicBranchEntry<T>[];
   /** All chapter positions belonging to this topic in the session (used to scope Resources cleanly). */
   chapterPositions: number[];
-  /** Number of visible/matched chapters represented inside `entries`. */
+  /** Number of visible/matched chapters represented inside `entries` (roots, nested sub-branches, and routine chapters). */
   chapterCount: number;
+  /** Number of nested same-topic child chapters (`depth >= 1`) inside this branch. */
+  subBranchCount: number;
   momentCount: number;
   resourceCount: number;
   firstTurn: string;
@@ -1112,6 +1166,23 @@ export type TopicBranch<T> = {
   isMostRecent: boolean;
   hasOpenChapter: boolean;
 };
+
+/** Flattens every `KeyChapterEntry` inside a branch's nested tree entries (in display order) for default-open sizing. */
+export function collectBranchKeyEntries<T>(entries: readonly TopicBranchEntry<T>[]): KeyTimelineEntry<T>[] {
+  const flat: KeyTimelineEntry<T>[] = [];
+  const walk = (node: TopicTreeNode<T>): void => {
+    flat.push(node.entry);
+    for (const child of node.children) walk(child);
+  };
+  for (const item of entries) {
+    if (item.kind === 'routine_group') {
+      flat.push(item.entry);
+    } else {
+      walk(item.node);
+    }
+  }
+  return flat;
+}
 
 function resolveTopicMeta(
   tag: string | null | undefined,
@@ -1169,10 +1240,12 @@ export function buildThreadMinimap(
 }
 
 /**
- * Groups interleaved session chapters into continuous per-topic evolution branches:
- * - Each branch preserves chronological chapter evolution and marks interleaved resumes (`gapFromPrevious`) whenever
+ * Groups interleaved session chapters into continuous per-topic evolution branches with causal sub-branch nesting:
+ * - Same-topic `parent_chapter` links nest child chapters directly under their parent (clamped at `MAX_TOPIC_TREE_DEPTH`).
+ * - Cross-topic `parent_chapter` links surface bidirectionally via `crossTopicParent` and `spawnedCrossTopic`.
+ * - Top-level branch chapters preserve chronological evolution and mark interleaved resumes (`gapFromPrevious`) whenever
  *   other topics ran between two chapters of the same branch.
- * - Routine zero-moment closed chapters fold quietly within each branch (using `buildKeyTimeline` rules).
+ * - Routine zero-moment closed top-level chapters with no children or cross-topic links fold quietly into routine clusters.
  * - Counts associated resources per branch across all chapters belonging to that topic.
  * - Supports semantic moment-kind filtering and multi-token search (matching a topic's label keeps its whole branch).
  * - Orders branches most-recently-active first (`hasOpenChapter`, then `lastTurnNumber DESC`).
@@ -1194,6 +1267,7 @@ export function buildTopicTree<
     return { group, fullIndex, ...meta };
   });
 
+  const annotatedByPos = new Map<number, (typeof annotated)[number]>();
   const fullIndexByPos = new Map<number, number>();
   const buckets = new Map<string, {
     meta: { key: string; label: string; color: string; isUntagged: boolean };
@@ -1201,7 +1275,9 @@ export function buildTopicTree<
   }>();
 
   for (const item of annotated) {
-    fullIndexByPos.set(item.group.chapter.position, item.fullIndex);
+    const pos = item.group.chapter.position;
+    annotatedByPos.set(pos, item);
+    fullIndexByPos.set(pos, item.fullIndex);
     let bucket = buckets.get(item.key);
     if (!bucket) {
       bucket = {
@@ -1213,34 +1289,239 @@ export function buildTopicTree<
     bucket.items.push(item);
   }
 
+  // Resolve validated parent links and precompute cross-topic spawned children across the session.
+  const validParentByPos = new Map<number, { parentPos: number; relation: ChapterRelation }>();
+  const spawnedCrossTopicByPos = new Map<number, CrossTopicLink[]>();
+  for (const item of annotated) {
+    const { chapter } = item.group;
+    const rawParent = chapter.parent_chapter;
+    if (typeof rawParent !== 'number' || rawParent < 1 || rawParent >= chapter.position) continue;
+    const parentItem = annotatedByPos.get(rawParent);
+    if (!parentItem) continue;
+    const relation: ChapterRelation = chapter.relation ?? 'follow_up';
+    validParentByPos.set(chapter.position, { parentPos: rawParent, relation });
+    if (parentItem.key !== item.key) {
+      let list = spawnedCrossTopicByPos.get(rawParent);
+      if (!list) {
+        list = [];
+        spawnedCrossTopicByPos.set(rawParent, list);
+      }
+      list.push({
+        chapterPosition: chapter.position,
+        chapterTitle: chapter.title,
+        topicKey: item.key,
+        topicLabel: item.label,
+        topicColor: item.color,
+        relation,
+      });
+    }
+  }
+
+  const headerByTurn = new Map<number, string>();
+  for (const th of turnHeaders) headerByTurn.set(th.turn, th.title);
+
   const tokens = normalizeSearchQuery(searchQuery);
   const branches: Array<TopicBranch<T> & { maxFullIndex: number }> = [];
 
-  for (const { meta, items } of buckets.values()) {
-    const bucketGroups = items.map((item) => item.group);
-    const rawEntries = buildKeyTimeline(bucketGroups, selectedMomentKind);
-    if (rawEntries.length === 0) continue;
+  const childrenMatchTokens = (children: readonly RoadmapChild[]): boolean => {
+    const parts: string[] = [];
+    const seenTurns = new Set<number>();
+    for (const c of children) {
+      parts.push(c.text, `t${c.turn}`);
+      if (!seenTurns.has(c.turn)) {
+        seenTurns.add(c.turn);
+        const h = headerByTurn.get(c.turn);
+        if (h) parts.push(h);
+      }
+    }
+    return parts.length > 0 && matchesSearchTokens(parts.join(' '), tokens);
+  };
 
+  for (const { meta, items } of buckets.values()) {
     const labelMatched = tokens.length > 0 && matchesSearchTokens(meta.label, tokens);
-    const filteredEntries = tokens.length === 0 || labelMatched
-      ? rawEntries
-      : filterKeyTimelineBySearch(rawEntries, searchQuery, turnHeaders);
-    if (filteredEntries.length === 0) continue;
+    const survivingEntries: KeyChapterEntry<T>[] = [];
+    const survivingByPos = new Map<number, KeyChapterEntry<T>>();
+
+    for (const item of items) {
+      const { group } = item;
+      const allMoments = chapterKeyMoments(group.chapter, group.children);
+      const kindMoments = selectedMomentKind === null ? allMoments : allMoments.filter((m) => m.kind === selectedMomentKind);
+      if (selectedMomentKind !== null && kindMoments.length === 0) continue;
+
+      let moments = kindMoments;
+      if (tokens.length > 0 && !labelMatched) {
+        const headerMatches = matchesSearchTokens(chapterHeaderHaystack(group.chapter), tokens);
+        if (!headerMatches) {
+          const matchedMoments = kindMoments.filter((m) => matchesSearchTokens(`${m.kind} ${m.text} t${m.turn}`, tokens));
+          if (matchedMoments.length > 0) {
+            moments = matchedMoments;
+          } else if (!childrenMatchTokens(group.children)) {
+            continue;
+          }
+        }
+      }
+
+      const entry: KeyChapterEntry<T> = {
+        kind: 'chapter',
+        key: `chapter/${group.chapter.position}`,
+        group,
+        moments,
+        outcomeAnchor: chapterOutcomeAnchor(group.chapter, group.children),
+      };
+      survivingEntries.push(entry);
+      survivingByPos.set(group.chapter.position, entry);
+    }
+
+    if (survivingEntries.length === 0) continue;
+
+    // Partition surviving chapters into same-topic children vs top-level branch roots.
+    const sameTopicChildrenByParent = new Map<number, KeyChapterEntry<T>[]>();
+    const topLevelEntries: KeyChapterEntry<T>[] = [];
+    for (const entry of survivingEntries) {
+      const pos = entry.group.chapter.position;
+      const link = validParentByPos.get(pos);
+      const parentItem = link ? annotatedByPos.get(link.parentPos) : undefined;
+      if (link && parentItem && parentItem.key === meta.key && survivingByPos.has(link.parentPos)) {
+        let kids = sameTopicChildrenByParent.get(link.parentPos);
+        if (!kids) {
+          kids = [];
+          sameTopicChildrenByParent.set(link.parentPos, kids);
+        }
+        kids.push(entry);
+      } else {
+        topLevelEntries.push(entry);
+      }
+    }
+
+    const hasAnyMomentsInBranch = survivingEntries.some((entry) => entry.moments.length > 0);
+    const visited = new Set<number>();
+
+    const buildTreeNode = (entry: KeyChapterEntry<T>, logicalDepth: number): TopicTreeNode<T> => {
+      const pos = entry.group.chapter.position;
+      visited.add(pos);
+      const link = validParentByPos.get(pos);
+      const parentItem = link ? annotatedByPos.get(link.parentPos) : undefined;
+      const crossTopicParent: CrossTopicLink | null = link && parentItem && parentItem.key !== meta.key
+        ? {
+            chapterPosition: parentItem.group.chapter.position,
+            chapterTitle: parentItem.group.chapter.title,
+            topicKey: parentItem.key,
+            topicLabel: parentItem.label,
+            topicColor: parentItem.color,
+            relation: link.relation,
+          }
+        : null;
+      const rawKids = sameTopicChildrenByParent.get(pos) ?? [];
+      const children: TopicTreeNode<T>[] = [];
+      for (const kid of rawKids) {
+        if (!visited.has(kid.group.chapter.position)) {
+          children.push(buildTreeNode(kid, logicalDepth + 1));
+        }
+      }
+      return {
+        entry,
+        depth: Math.min(MAX_TOPIC_TREE_DEPTH, logicalDepth),
+        logicalDepth,
+        relation: link ? link.relation : null,
+        parentPosition: link ? link.parentPos : null,
+        parentTitle: parentItem ? parentItem.group.chapter.title : null,
+        crossTopicParent,
+        spawnedCrossTopic: spawnedCrossTopicByPos.get(pos) ?? [],
+        children,
+      };
+    };
+
+    // Fold consecutive zero-moment closed top-level roots only when they carry no nested sub-branches or cross-topic links.
+    const rawRootItems: Array<
+      | { kind: 'chapter'; node: TopicTreeNode<T> }
+      | { kind: 'routine_group'; entry: RoutineGroupEntry<T> }
+    > = [];
+    let routineBuffer: T[] = [];
+    const flushRoutine = (): void => {
+      if (routineBuffer.length === 0) return;
+      const first = routineBuffer[0]!.chapter;
+      const last = routineBuffer[routineBuffer.length - 1]!.chapter;
+      rawRootItems.push({
+        kind: 'routine_group',
+        entry: {
+          kind: 'routine_group',
+          key: `routine/${first.position}-${last.position}`,
+          groups: routineBuffer,
+          firstTurn: first.first_turn,
+          lastTurn: last.last_turn,
+        },
+      });
+      routineBuffer = [];
+    };
+
+    for (const entry of topLevelEntries) {
+      const pos = entry.group.chapter.position;
+      const link = validParentByPos.get(pos);
+      const parentItem = link ? annotatedByPos.get(link.parentPos) : undefined;
+      const hasCrossParent = Boolean(link && parentItem && parentItem.key !== meta.key);
+      const hasKids = (sameTopicChildrenByParent.get(pos)?.length ?? 0) > 0;
+      const hasSpawned = (spawnedCrossTopicByPos.get(pos)?.length ?? 0) > 0;
+      const canFoldRoutine = selectedMomentKind === null
+        && hasAnyMomentsInBranch
+        && entry.moments.length === 0
+        && entry.group.chapter.closed
+        && !hasKids
+        && !hasCrossParent
+        && !hasSpawned;
+
+      if (canFoldRoutine) {
+        routineBuffer.push(entry.group);
+        continue;
+      }
+      flushRoutine();
+      rawRootItems.push({ kind: 'chapter', node: buildTreeNode(entry, 0) });
+    }
+    flushRoutine();
+
+    const subtreeSpanIndices = (node: TopicTreeNode<T>): { firstIdx: number; lastIdx: number } => {
+      const ownIdx = fullIndexByPos.get(node.entry.group.chapter.position) ?? 0;
+      let firstIdx = ownIdx;
+      let lastIdx = ownIdx;
+      const walk = (curr: TopicTreeNode<T>): void => {
+        const idx = fullIndexByPos.get(curr.entry.group.chapter.position) ?? ownIdx;
+        if (idx < firstIdx) firstIdx = idx;
+        if (idx > lastIdx) lastIdx = idx;
+        for (const child of curr.children) walk(child);
+      };
+      walk(node);
+      return { firstIdx, lastIdx };
+    };
+
+    const countSubtreeStats = (node: TopicTreeNode<T>): { chapters: number; subBranches: number; moments: number } => {
+      let chapters = 1;
+      let subBranches = node.depth > 0 ? 1 : 0;
+      let moments = node.entry.moments.length;
+      for (const child of node.children) {
+        const sub = countSubtreeStats(child);
+        chapters += sub.chapters;
+        subBranches += sub.subBranches;
+        moments += sub.moments;
+      }
+      return { chapters, subBranches, moments };
+    };
 
     let prevLastFullIndex: number | null = null;
     const entries: TopicBranchEntry<T>[] = [];
     let momentCount = 0;
     let chapterCount = 0;
+    let subBranchCount = 0;
 
-    for (const entry of filteredEntries) {
-      const firstPos = entry.kind === 'chapter'
-        ? entry.group.chapter.position
-        : entry.groups[0]!.chapter.position;
-      const lastPos = entry.kind === 'chapter'
-        ? entry.group.chapter.position
-        : entry.groups[entry.groups.length - 1]!.chapter.position;
-      const firstIdx = fullIndexByPos.get(firstPos) ?? 0;
-      const lastIdx = fullIndexByPos.get(lastPos) ?? firstIdx;
+    for (const rootItem of rawRootItems) {
+      let firstIdx: number;
+      let lastIdx: number;
+      if (rootItem.kind === 'chapter') {
+        const span = subtreeSpanIndices(rootItem.node);
+        firstIdx = span.firstIdx;
+        lastIdx = span.lastIdx;
+      } else {
+        firstIdx = fullIndexByPos.get(rootItem.entry.groups[0]!.chapter.position) ?? 0;
+        lastIdx = fullIndexByPos.get(rootItem.entry.groups[rootItem.entry.groups.length - 1]!.chapter.position) ?? firstIdx;
+      }
 
       let gapFromPrevious: TopicChapterGap | null = null;
       if (prevLastFullIndex !== null && firstIdx > prevLastFullIndex + 1) {
@@ -1262,15 +1543,17 @@ export function buildTopicTree<
           };
         }
       }
-      prevLastFullIndex = lastIdx;
+      prevLastFullIndex = Math.max(prevLastFullIndex ?? lastIdx, lastIdx);
 
-      if (entry.kind === 'chapter') {
-        momentCount += entry.moments.length;
-        chapterCount += 1;
-        entries.push({ kind: 'chapter', entry, gapFromPrevious });
+      if (rootItem.kind === 'chapter') {
+        const stats = countSubtreeStats(rootItem.node);
+        chapterCount += stats.chapters;
+        subBranchCount += stats.subBranches;
+        momentCount += stats.moments;
+        entries.push({ kind: 'chapter', node: rootItem.node, gapFromPrevious });
       } else {
-        chapterCount += entry.groups.length;
-        entries.push({ kind: 'routine_group', entry, gapFromPrevious });
+        chapterCount += rootItem.entry.groups.length;
+        entries.push({ kind: 'routine_group', entry: rootItem.entry, gapFromPrevious });
       }
     }
 
@@ -1292,6 +1575,7 @@ export function buildTopicTree<
       entries,
       chapterPositions,
       chapterCount,
+      subBranchCount,
       momentCount,
       resourceCount,
       firstTurn: firstChapter.first_turn,

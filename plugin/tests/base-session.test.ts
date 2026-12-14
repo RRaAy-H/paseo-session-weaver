@@ -8,14 +8,15 @@ import {
 import { addressLabel, citedRange, sessionOf } from '../client/base/record-model.ts';
 import {
   advanceRegroup, advanceReweave, buildKeyTimeline, buildThreadMinimap, buildTopicTree, CHAPTER_TAG_PALETTE,
-  chapterKeyMoments, chapterOutcomeAnchor, chaptersSignature, chapterTopicOf, collectChapterTopics,
-  collectMomentCounts, collectResourceCounts, collectSessionAttention, defaultOpenKeyChapters,
+  chapterKeyMoments, chapterOutcomeAnchor, chaptersSignature, chapterTopicOf, collectBranchKeyEntries,
+  collectChapterTopics, collectMomentCounts, collectResourceCounts, collectSessionAttention, defaultOpenKeyChapters,
   defaultOpenTopicBranches, filterChaptersByTopic, filterKeyTimelineBySearch, filterResourcesByKind,
-  filterResourcesBySearch, filterResourcesByTopic, formatMapMetricsSummary, groupByTurn, IDLE_REGROUP_STATE,
-  IDLE_REWEAVE_STATE, liveRoadmapChildren, localFileLinkTarget, normalizeSearchQuery, normalizeTopicKey,
-  REGROUP_RECOMMEND_CHAPTERS, REGROUP_UI_MIN_CHAPTERS, resolveOutlineViewMode, REWEAVE_TIMEOUT_MS, reweaveNoteOf,
-  roadmapChildren, shortTurnSpan, shouldHighlightRegroup, shouldShowRegroupButton, stamp, startRegroup, startReweave,
-  summarizeSessionMapWeaving, timeSpan, turnOf, turnSpan, UNTAGGED_TOPIC_KEY, UNTAGGED_TOPIC_LABEL,
+  filterResourcesBySearch, filterResourcesByTopic, formatMapMetricsSummary, groupByTurn, hasChapterHierarchy,
+  IDLE_REGROUP_STATE, IDLE_REWEAVE_STATE, liveRoadmapChildren, localFileLinkTarget, MAX_TOPIC_TREE_DEPTH,
+  normalizeSearchQuery, normalizeTopicKey, REGROUP_RECOMMEND_CHAPTERS, REGROUP_UI_MIN_CHAPTERS,
+  resolveOutlineViewMode, REWEAVE_TIMEOUT_MS, reweaveNoteOf, roadmapChildren, shortTurnSpan, shouldHighlightRegroup,
+  shouldShowRegroupButton, stamp, startRegroup, startReweave, summarizeSessionMapWeaving, timeSpan, turnOf, turnSpan,
+  UNTAGGED_TOPIC_KEY, UNTAGGED_TOPIC_LABEL,
   type MapChapter, type SessionNode, type SessionResource,
 } from '../client/base/session-map-model.ts';
 import { createFakeBase } from '../preview/fake-base.ts';
@@ -694,13 +695,130 @@ test('Topic Evolution Tree groups interleaved chapters, computes resume gaps, bu
   const searchFailure = buildTopicTree(groups, topics, resources, null, 'concurrent refresh');
   expect(searchFailure.map((b) => b.key)).toEqual(['auth']);
   expect(searchFailure[0]!.entries).toHaveLength(1);
-  expect(searchFailure[0]!.entries[0]!.kind === 'chapter' && searchFailure[0]!.entries[0]!.entry.moments.map((m) => m.kind)).toEqual(['failure']);
+  expect(searchFailure[0]!.entries[0]!.kind === 'chapter' && searchFailure[0]!.entries[0]!.node.entry.moments.map((m) => m.kind)).toEqual(['failure']);
 
   // Default expansion: 3+ branches opens only the most recent; active filter opens all; compact 2-branch opens both.
   expect([...defaultOpenTopicBranches(tree, false)]).toEqual(['auth']);
   expect([...defaultOpenTopicBranches(tree, true)]).toEqual(['auth', UNTAGGED_TOPIC_KEY, 'session map']);
   const twoBranchTree = buildTopicTree(groups.filter((g) => g.chapter.position !== 4), topics, resources);
   expect([...defaultOpenTopicBranches(twoBranchTree, false)]).toEqual(['auth', 'session map']);
+});
+
+test('causal sub-branching nests same-topic children with depth clamp, preserves routine parents, and wires cross-topic links', () => {
+  // Single-topic session with parent-child hierarchy enables tree mode (`Tree | Timeline`).
+  const ch1 = {
+    ...sampleChapter(1, 'Initial architecture', []),
+    tag: 'Auth',
+    parent_chapter: null,
+    relation: null,
+    first_turn: 's:ab12#1',
+    last_turn: 's:ab12#3',
+    outcome: { text: 'Drafted initial flow', sources: ['s:ab12#3'] },
+  };
+  const ch2 = {
+    ...sampleChapter(2, 'Investigate token expiry', [{ kind: 'failure', text: 'Refresh race', turn: 's:ab12#5' }]),
+    tag: 'Auth',
+    parent_chapter: 1,
+    relation: 'branch' as const,
+    first_turn: 's:ab12#4',
+    last_turn: 's:ab12#6',
+    outcome: { text: 'Located race', sources: ['s:ab12#6'] },
+  };
+  const ch3 = {
+    ...sampleChapter(3, 'Fix refresh mutex', [{ kind: 'decision', text: 'Serialize refresh calls', turn: 's:ab12#8' }]),
+    tag: 'Auth',
+    parent_chapter: 2,
+    relation: 'fix' as const,
+    first_turn: 's:ab12#7',
+    last_turn: 's:ab12#9',
+    outcome: { text: 'Mutex shipped', sources: ['s:ab12#9'] },
+  };
+  const ch4 = {
+    ...sampleChapter(4, 'Add stress regression test', [{ kind: 'result', text: '500 concurrent refreshes pass', turn: 's:ab12#11' }]),
+    tag: 'Auth',
+    parent_chapter: 3,
+    relation: 'follow_up' as const,
+    first_turn: 's:ab12#10',
+    last_turn: 's:ab12#11',
+    outcome: { text: 'Regression test green', sources: ['s:ab12#11'] },
+  };
+  const ch5 = {
+    ...sampleChapter(5, 'Surface auth error banner', [{ kind: 'result', text: 'Banner warns user on expiry', turn: 's:ab12#13' }]),
+    tag: 'UI',
+    parent_chapter: 2,
+    relation: 'branch' as const,
+    first_turn: 's:ab12#12',
+    last_turn: 's:ab12#13',
+    outcome: { text: 'UI banner shipped', sources: ['s:ab12#13'] },
+  };
+
+  expect(hasChapterHierarchy([ch1])).toBe(false);
+  expect(hasChapterHierarchy([ch1, ch2])).toBe(true);
+  expect(resolveOutlineViewMode(null, 1, false)).toBe('timeline');
+  expect(resolveOutlineViewMode(null, 1, true)).toBe('topics');
+  expect(chaptersSignature([ch1, ch2])).toContain(':1/branch');
+
+  const chapters = [ch1, ch2, ch3, ch4, ch5];
+  const topics = collectChapterTopics(chapters);
+  const groups = chapters.map((chapter) => ({ chapter, children: [] as [] }));
+  const tree = buildTopicTree(groups, topics);
+
+  // UI is most recent (t13), Auth second (t11).
+  expect(tree.map((b) => [b.key, b.chapterCount, b.subBranchCount])).toEqual([
+    ['ui', 1, 0],
+    ['auth', 4, 3],
+  ]);
+
+  // Inside UI: ch5 carries incoming cross-topic parent pointing to Auth #2.
+  const uiRoot = tree[0]!.entries[0]!;
+  expect(uiRoot.kind).toBe('chapter');
+  if (uiRoot.kind === 'chapter') {
+    expect(uiRoot.node.crossTopicParent).toMatchObject({
+      chapterPosition: 2,
+      chapterTitle: 'Investigate token expiry',
+      topicKey: 'auth',
+      topicLabel: 'Auth',
+      relation: 'branch',
+    });
+  }
+
+  // Inside Auth: ch1 (0 moments!) is NOT folded into routine because it parents ch2 -> ch3 -> ch4 (depth clamped at 2).
+  const authRoot = tree[1]!.entries[0]!;
+  expect(authRoot.kind).toBe('chapter');
+  if (authRoot.kind === 'chapter') {
+    expect(authRoot.node.entry.group.chapter.position).toBe(1);
+    expect(authRoot.node.depth).toBe(0);
+    const n2 = authRoot.node.children[0]!;
+    expect(n2.entry.group.chapter.position).toBe(2);
+    expect(n2.depth).toBe(1);
+    expect(n2.relation).toBe('branch');
+    expect(n2.spawnedCrossTopic).toMatchObject([{ chapterPosition: 5, topicKey: 'ui', relation: 'branch' }]);
+    const n3 = n2.children[0]!;
+    expect(n3.entry.group.chapter.position).toBe(3);
+    expect(n3.depth).toBe(2);
+    expect(n3.relation).toBe('fix');
+    const n4 = n3.children[0]!;
+    expect(n4.entry.group.chapter.position).toBe(4);
+    expect(n4.depth).toBe(MAX_TOPIC_TREE_DEPTH);
+    expect(n4.logicalDepth).toBe(3);
+    expect(n4.parentPosition).toBe(3);
+  }
+
+  // collectBranchKeyEntries flattens the full nested Auth branch (4 chapters).
+  expect(collectBranchKeyEntries(tree[1]!.entries)).toHaveLength(4);
+
+  // When filtering by `decision` only, ch3 is promoted to root while preserving parentPosition=2 & relation='fix'.
+  const decisionOnly = buildTopicTree(groups, topics, [], 'decision');
+  expect(decisionOnly).toHaveLength(1);
+  const promoted = decisionOnly[0]!.entries[0]!;
+  expect(promoted.kind).toBe('chapter');
+  if (promoted.kind === 'chapter') {
+    expect(promoted.node.entry.group.chapter.position).toBe(3);
+    expect(promoted.node.depth).toBe(0);
+    expect(promoted.node.parentPosition).toBe(2);
+    expect(promoted.node.parentTitle).toBe('Investigate token expiry');
+    expect(promoted.node.relation).toBe('fix');
+  }
 });
 
 test('floating overlay scrollbar geometry hides when content fits and maps scroll/drag/track presses cleanly', () => {

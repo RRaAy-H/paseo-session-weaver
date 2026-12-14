@@ -217,6 +217,8 @@ describe('one update', () => {
         {
           position: 1,
           tag: 'Core flow',
+          parent_chapter: null,
+          relation: null,
           title: 'Chapter 1 to 3',
           asked: { text: 'The user asked for 1.', sources: ['s:abcd1234#1'] },
           outcome: { text: 'It ended at 3.', sources: ['s:abcd1234#3'] },
@@ -230,6 +232,8 @@ describe('one update', () => {
         {
           position: 2,
           tag: 'Core flow',
+          parent_chapter: null,
+          relation: null,
           title: 'Chapter 4 to 5',
           asked: { text: 'The user asked for 4.', sources: ['s:abcd1234#4'] },
           outcome: { text: 'It ended at 5.', sources: ['s:abcd1234#5'] },
@@ -1237,5 +1241,102 @@ describe('regroup long outline into coarser Level-1 chapters', () => {
     expect(okScheduler.activity().pendingRegroupKeys).toBeUndefined();
     expect(getSessionMap(center.db, center.now, key).chapters).toHaveLength(2);
     expect(buildRegroupPrompt(center.db, key, []).prompt).toContain('当前一级章节数：0');
+  });
+
+  test('causal chapter topology validates parent bounds, persists across weaving and regroup, and remaps mid-flight trailing chapters', async () => {
+    await turnsThrough(12);
+    due();
+
+    // 1) mapViolations rejects invalid parent_chapter (chapter 1 cannot have a parent; chapter N cannot reference >= N).
+    const baseSlice = { firstTurn: 1, lastTurn: 6, turns: [1, 2, 3, 4, 5, 6], isLast: false };
+    const badFirst = mapViolations(
+      {
+        header: { title: 'Causal test', goal: says('Test topology', 1), state: says('In progress', 6), next: null },
+        chapters: [
+          { tag: 'Core', parent_chapter: 1, relation: 'branch', title: 'Root step', asked: says('Start', 1), outcome: says('Started', 3), key_moments: [], first_turn: 1, last_turn: 3 },
+          { tag: 'Core', parent_chapter: 3, relation: 'fix', title: 'Second step', asked: says('Next', 4), outcome: says('Done', 6), key_moments: [], first_turn: 4, last_turn: 6 },
+        ],
+      },
+      baseSlice,
+      0,
+    );
+    expect(badFirst.some((v) => v.includes('第 1 章') && v.includes('parent_chapter'))).toBe(true);
+    expect(badFirst.some((v) => v.includes('第 2 章') && v.includes('parent_chapter'))).toBe(true);
+
+    // 2) Weaving writes parent_chapter + relation and exposes them on getSessionMap & subsequent buildMapPrompt.
+    const weaveRunner: LlmRunner = async (call) => {
+      const tool = call.tools![0]!;
+      const res = await tool.handler({
+        header: { title: 'Causal session', goal: says('Ship auth & UI', 1), state: says('Fixing auth', 12), next: null },
+        chapters: [
+          { tag: 'Auth', parent_chapter: null, relation: null, title: 'Design auth flow', asked: says('Design auth', 1), outcome: says('Auth drafted', 3), key_moments: [], first_turn: 1, last_turn: 3 },
+          { tag: 'Auth', parent_chapter: 1, relation: 'branch', title: 'Audit token expiry', asked: says('Check expiry', 4), outcome: says('Found race bug', 6), key_moments: [], first_turn: 4, last_turn: 6 },
+          { tag: 'UI', parent_chapter: 1, relation: 'branch', title: 'Build login form', asked: says('Build UI', 7), outcome: says('UI built', 9), key_moments: [], first_turn: 7, last_turn: 9 },
+          { tag: 'Auth', parent_chapter: 2, relation: 'fix', title: 'Serialize token refresh', asked: says('Fix race', 10), outcome: says('Race fixed', 12), key_moments: [], first_turn: 10, last_turn: 12 },
+        ],
+      } satisfies MapDraft);
+      expect(res.isError).toBeFalsy();
+      return SUCCESS;
+    };
+    const mapped = await runSessionMap(center.db, deps, weaveRunner, key, { model: MODEL });
+    expect(mapped.status).toBe('mapped');
+
+    const mapAfterWeave = getSessionMap(center.db, center.now, key);
+    expect(mapAfterWeave.chapters.map((c) => [c.position, c.tag, c.parent_chapter, c.relation])).toEqual([
+      [1, 'Auth', null, null],
+      [2, 'Auth', 1, 'branch'],
+      [3, 'UI', 1, 'branch'],
+      [4, 'Auth', 2, 'fix'],
+    ]);
+
+    // Subsequent prompt surfaces existing closed parent annotations and exact starting chapter index.
+    await turnsThrough(14);
+    const nextSlice = mapSlice(center.db, key)!;
+    const nextPrompt = buildMapPrompt(center.db, key, nextSlice).prompt;
+    expect(nextPrompt).toContain('← #1 branch');
+    expect(nextPrompt).toContain('将作为第 4 章起始');
+
+    // 3) Regroup validates parent_chapter against new chapter indices, writes new links, and remaps trailing chapter parents.
+    await turnsThrough(16);
+    seedChapters(6, 2, 1);
+    const nowIso = center.now.toISOString();
+    const regroupRunner: LlmRunner = async (call) => {
+      // Simulate mid-flight chapter #7 branching off old chapter #5 (which will be merged into new chapter #2).
+      center.db
+        .prepare(
+          `INSERT INTO session_chapters (session_key, position, tag, parent_chapter, relation, title, asked, outcome, key_moments, turn_start, turn_end, closed, updated_at)
+           VALUES (?, 7, 'Rollout', 5, 'fix', 'Hotfix trailing issue', ?, ?, '[]', 13, 14, 0, ?)`,
+        )
+        .run(key, JSON.stringify(says('Fix trailing', 13)), JSON.stringify(says('Fixed trailing', 14)), nowIso);
+
+      const tool = call.tools![0]!;
+      const invalid = await tool.handler({
+        header: { title: 'Regrouped', goal: says('Ship', 1), state: says('Done', 12), next: null },
+        chapters: [
+          { from_chapter: 1, to_chapter: 3, tag: 'Design', parent_chapter: 1, relation: 'branch', title: 'Phase 1', asked: says('A', 1), outcome: says('B', 6), key_moments: [] },
+          { from_chapter: 4, to_chapter: 6, tag: 'Rollout', parent_chapter: null, relation: null, title: 'Phase 2', asked: says('C', 7), outcome: says('D', 12), key_moments: [] },
+        ],
+      } satisfies RegroupDraft);
+      expect(invalid.isError).toBe(true);
+
+      const valid = await tool.handler({
+        header: { title: 'Regrouped', goal: says('Ship', 1), state: says('Done', 12), next: null },
+        chapters: [
+          { from_chapter: 1, to_chapter: 3, tag: 'Design', parent_chapter: null, relation: null, title: 'Phase 1', asked: says('A', 1), outcome: says('B', 6), key_moments: [] },
+          { from_chapter: 4, to_chapter: 6, tag: 'Rollout', parent_chapter: 1, relation: 'follow_up', title: 'Phase 2', asked: says('C', 7), outcome: says('D', 12), key_moments: [] },
+        ],
+      } satisfies RegroupDraft);
+      expect(valid.isError).toBeFalsy();
+      return SUCCESS;
+    };
+    const regrouped = await runRegroupSessionMap(center.db, deps, regroupRunner, key, { model: MODEL });
+    expect(regrouped).toEqual({ status: 'regrouped', fromCount: 6, toCount: 3 });
+
+    const mapAfterRegroup = getSessionMap(center.db, center.now, key);
+    expect(mapAfterRegroup.chapters.map((c) => [c.position, c.title, c.parent_chapter, c.relation])).toEqual([
+      [1, 'Phase 1', null, null],
+      [2, 'Phase 2', 1, 'follow_up'],
+      [3, 'Hotfix trailing issue', 2, 'fix'],
+    ]);
   });
 });

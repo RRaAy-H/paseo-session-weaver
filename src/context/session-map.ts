@@ -10,6 +10,14 @@ import type { SessionContext } from './read.ts';
 // down (to a turn) from any line.
 
 export type MomentKind = 'decision' | 'result' | 'failure' | 'pivot';
+export const CHAPTER_RELATIONS = ['branch', 'follow_up', 'fix'] as const;
+export type ChapterRelation = (typeof CHAPTER_RELATIONS)[number];
+
+/** Normalizes a stored chapter relation, returning `null` when absent or invalid. */
+export function parseChapterRelation(raw: string | null | undefined): ChapterRelation | null {
+  if (!raw) return null;
+  return (CHAPTER_RELATIONS as readonly string[]).includes(raw) ? (raw as ChapterRelation) : null;
+}
 
 /** How a statement is stored: its text and the numbers of the turns it rests on. */
 export type StoredStatement = { text: string; turns: number[] };
@@ -22,6 +30,10 @@ export type Sourced = { text: string; sources: string[] };
 export type Chapter = {
   position: number;
   tag: string | null;
+  /** Earlier chapter position (`1 <= parent_chapter < position`) this chapter branches from or follows up on, or null. */
+  parent_chapter: number | null;
+  /** Semantic causal link to `parent_chapter` (`branch`, `follow_up`, `fix`), always null when `parent_chapter` is null. */
+  relation: ChapterRelation | null;
   title: string;
   asked: Sourced;
   outcome: Sourced;
@@ -54,6 +66,8 @@ export type SessionMap = {
 type ChapterRow = {
   position: number;
   tag: string | null;
+  parent_chapter: number | null;
+  relation: string | null;
   title: string;
   asked: string;
   outcome: string;
@@ -79,7 +93,7 @@ export function getSessionMap(db: DatabaseSync, now: Date, sessionKey: string): 
   const counts = db.prepare('SELECT count(*) AS turns, coalesce(sum(n>?), 0) AS behind FROM turns WHERE session_key=?').get(asOfTurn, session.key)!;
   const chapters = db
     .prepare(
-      `SELECT c.position, c.tag, c.title, c.asked, c.outcome, c.key_moments, c.turn_start, c.turn_end, c.closed,
+      `SELECT c.position, c.tag, c.parent_chapter, c.relation, c.title, c.asked, c.outcome, c.key_moments, c.turn_start, c.turn_end, c.closed,
          (SELECT ts_start FROM turns WHERE session_key=c.session_key AND n=c.turn_start) AS started_at,
          (SELECT ts_end FROM turns WHERE session_key=c.session_key AND n=c.turn_end) AS ended_at
        FROM session_chapters c WHERE c.session_key=? ORDER BY c.position`,
@@ -92,19 +106,27 @@ export function getSessionMap(db: DatabaseSync, now: Date, sessionKey: string): 
     bucket_reason: session.bucket_reason,
     bucket_since: session.bucket_since,
     header: header && { goal: sourced(header.goal), state: sourced(header.state), next: header.next && sourced(header.next) },
-    chapters: chapters.map((row) => ({
-      position: row.position,
-      tag: row.tag,
-      title: row.title,
-      asked: sourced(JSON.parse(row.asked) as StoredStatement),
-      outcome: sourced(JSON.parse(row.outcome) as StoredStatement),
-      key_moments: (JSON.parse(row.key_moments) as StoredMoment[]).map((moment) => ({ kind: moment.kind, text: moment.text, turn: `${address}#${moment.turn}` })),
-      first_turn: `${address}#${row.turn_start}`,
-      last_turn: `${address}#${row.turn_end}`,
-      started_at: row.started_at,
-      ended_at: row.ended_at,
-      closed: row.closed === 1 || session.lifecycle !== 'live',
-    })),
+    chapters: chapters.map((row) => {
+      const parentChapter = typeof row.parent_chapter === 'number' && row.parent_chapter >= 1 && row.parent_chapter < row.position
+        ? row.parent_chapter
+        : null;
+      const relation = parentChapter !== null ? (parseChapterRelation(row.relation) ?? 'follow_up') : null;
+      return {
+        position: row.position,
+        tag: row.tag,
+        parent_chapter: parentChapter,
+        relation,
+        title: row.title,
+        asked: sourced(JSON.parse(row.asked) as StoredStatement),
+        outcome: sourced(JSON.parse(row.outcome) as StoredStatement),
+        key_moments: (JSON.parse(row.key_moments) as StoredMoment[]).map((moment) => ({ kind: moment.kind, text: moment.text, turn: `${address}#${moment.turn}` })),
+        first_turn: `${address}#${row.turn_start}`,
+        last_turn: `${address}#${row.turn_end}`,
+        started_at: row.started_at,
+        ended_at: row.ended_at,
+        closed: row.closed === 1 || session.lifecycle !== 'live',
+      };
+    }),
     as_of_turn: asOfTurn,
     turns: Number(counts.turns),
     turns_behind: Number(counts.behind),
