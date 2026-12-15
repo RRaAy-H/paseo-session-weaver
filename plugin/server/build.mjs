@@ -1,5 +1,6 @@
 import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
@@ -48,3 +49,11 @@ const revision = spawnSync('git', ['describe', '--always', '--dirty', '--abbrev=
 await build({ loader: { '.jpg': 'dataurl', '.png': 'dataurl', '.md': 'text' }, define: { TASK_MANAGER_REVISION: JSON.stringify(revision.status === 0 ? revision.stdout.trim() : null) },
   entryPoints: ['client/plugin.tsx'], bundle: true, format: 'esm', platform: 'browser', jsx: 'automatic',
   external: [...external, 'react', 'react/jsx-runtime', 'react-native', '@tanstack/react-query'], outfile: 'client/bundle.mjs' });
+
+// Mirror bundled Layer 1 Agent Skills from repo root into `plugin/skills` so installed plugins always ship them locally.
+const repoSkillsDir = resolve('..', 'skills');
+if (existsSync(repoSkillsDir)) {
+  const destSkillsDir = resolve('skills');
+  mkdirSync(destSkillsDir, { recursive: true });
+  cpSync(repoSkillsDir, destSkillsDir, { recursive: true, force: true });
+}

@@ -10,7 +10,7 @@ import { askSteward } from '../shared/models.ts';
 import { classifyInstall, onboardingAct, onboardingStatus } from '../shared/onboarding.ts';
 import { latestRelease } from '../shared/releases.ts';
 import {
-  catalogOverview, centerStatus, importProgress, remoteCenterConfig, settings, storageState,
+  catalogOverview, centerStatus, contextSkills, importProgress, remoteCenterConfig, settings, storageState,
 } from '../shared/settings.ts';
 import { analysisAgents } from './analysis-agent.ts';
 import { registerBase } from './base.ts';
@@ -25,6 +25,7 @@ import { createLocalPaseoToolsController } from './paseo-tools.ts';
 import { readLatestRelease } from './releases.ts';
 import { createPluginRpcBridge } from './remote-center.ts';
 import { findPluginInstallDir, setPluginInstallDir } from './runtime-paths.ts';
+import { getBundledSkillsStatus, installBundledSkills } from './skills-installer.ts';
 import { createSteward, createStewardPermissionGuard, openSteward } from './steward.ts';
 import { upstreamReader } from './upstream.ts';
 
@@ -243,6 +244,9 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   server.handle(centerStatus, (input) => runtime.status(input));
   server.handle(remoteCenterConfig, (input) => runtime.configureRemote(input));
   server.handle(importProgress, () => collectors.importProgress(runtime.currentDb()));
+  server.handle(contextSkills, ({ action }) =>
+    action === 'install' ? installBundledSkills() : getBundledSkillsStatus(),
+  );
 
   let settingsChanged = false;
   function applySettings(state: Awaited<ReturnType<typeof stored.read>>) {

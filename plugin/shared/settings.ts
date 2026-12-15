@@ -82,3 +82,25 @@ export const storageState = defineRpc({
 export const catalogOverview = defineRpc({
   name: 'settings.catalog-overview', input: z.object({}), output: z.boolean(),
 });
+
+export const contextSkills = defineRpc({
+  name: 'settings.context-skills',
+  input: z.object({ action: z.enum(['status', 'install']).default('status') }),
+  output: z.object({
+    available: z.boolean(),
+    skills: z.array(z.object({
+      name: z.string(),
+      description: z.string(),
+      sha256: z.string(),
+    })),
+    targets: z.array(z.object({
+      id: z.string(),
+      label: z.string(),
+      dir: z.string(),
+      installed: z.boolean(),
+      upToDate: z.boolean(),
+    })),
+    allInstalled: z.boolean(),
+    allUpToDate: z.boolean(),
+  }),
+});

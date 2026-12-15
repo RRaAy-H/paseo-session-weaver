@@ -8,3 +8,4 @@ config/*.local.json
 *.bun-build
 .hallmark/
 .playwright-mcp/
+plugin/skills/

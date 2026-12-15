@@ -1,7 +1,7 @@
 import type { PluginTheme } from '@getpaseo/plugin';
 import { useRpc, useSettings, type PluginSurfaceProps } from '@getpaseo/plugin/client';
 import { Icon, Markdown, SettingsRow as HostRow } from '@getpaseo/plugin/client/ui';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { memo, useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 
@@ -12,7 +12,7 @@ import overviewZh from '../OVERVIEW.zh-CN.md';
 import { baseAreas, baseMapQueue, boardOverview } from '../shared/base.ts';
 import { GITHUB_REPO_SLUG } from '../shared/changelog.ts';
 import { setupEntryState } from '../shared/onboarding.ts';
-import { catalogOverview, settings } from '../shared/settings.ts';
+import { catalogOverview, contextSkills, settings } from '../shared/settings.ts';
 import {
   categoriesForMode, categoryTitle, hasSavedCategory, readCategory, resolveCategoryForMode, resolveSettingsCategory,
   SETTINGS_CATEGORIES, writeCategory, type SettingsCategory, type SettingsMode,
@@ -212,6 +212,55 @@ function SetupSection({
       actionLabel={entry.resume ? t('settingsSetupActionContinue') : t('settingsSetupActionOpen')}
       disabled={launcher.isPending}
       onPress={() => launcher.openFromSettings(onboarding.data, actualMode)}
+    />
+  </SettingsSection>;
+}
+
+/** Installs Session Weaver's bundled Context & Project Dashboard skills into local agent skill directories. */
+function ContextSkillsSection({ hostId }: { hostId: string }): ReactElement | null {
+  const rpc = useRpc(contextSkills);
+  const queryClient = useQueryClient();
+  const key = ['settings.context-skills', hostId] as const;
+  const status = useQuery({
+    queryKey: key,
+    queryFn: () => rpc({ action: 'status' }),
+    staleTime: SETTINGS_SUMMARY_STALE_MS,
+    retry: false,
+  });
+  const install = useMutation({
+    mutationFn: () => rpc({ action: 'install' }),
+    onSuccess: (next) => { queryClient.setQueryData(key, next); },
+  });
+
+  const data = status.data;
+  if (!data || !data.available) return null;
+
+  const targetList = data.targets.map((t) => t.label).join(', ');
+  const badge = data.allUpToDate
+    ? <SettingsBadge dot tone="success" label="Installed" />
+    : data.allInstalled
+      ? <SettingsBadge dot tone="warning" label="Update available" />
+      : <SettingsBadge tone="muted" label="Not installed" />;
+
+  const actionLabel = install.isPending
+    ? 'Installing…'
+    : data.allUpToDate
+      ? 'Reinstall skills'
+      : data.allInstalled
+        ? 'Update skills'
+        : 'Install skills';
+
+  const hint = install.isError
+    ? `Install failed: ${String((install.error as Error)?.message ?? install.error)}`
+    : `Installs ${data.skills.map((s) => s.name).join(' & ')} into ${targetList}.`;
+
+  return <SettingsSection title="Agent Skills" trailing={badge}>
+    <SettingsAction
+      label="Context & Project Dashboard skills"
+      hint={hint}
+      actionLabel={actionLabel}
+      disabled={install.isPending}
+      onPress={() => install.mutate()}
     />
   </SettingsSection>;
 }
@@ -441,6 +490,7 @@ export function SettingsScreen(props: SettingsScreenProps): ReactElement {
       {actualMode === 'client' && viewMode === 'host' && (
         <SwitchToHostCard hostId={props.host.id} remoteUrl={remoteUrl} onSwitched={() => setSelectedMode(undefined)} />
       )}
+      <ContextSkillsSection hostId={props.host.id} />
       <ReleaseNotesSection />
       <HelpSection mode={actualMode} revision={TASK_MANAGER_REVISION} />
     </>
