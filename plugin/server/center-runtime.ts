@@ -46,6 +46,7 @@ export type CenterRuntimeDeps = {
   webDir: string;
   log: (line: string) => void;
   upstream: AppOptions['upstream'];
+  jumpDispatcher?: AppOptions['jumpDispatcher'];
   paseoHostSelection: () => { selected: string[]; total: number };
   paseoRunner: LlmRunner;
   claudeModels: () => Promise<CatalogModel[]>;
@@ -168,6 +169,7 @@ export class CenterRuntime {
         webDir: this.deps.webDir,
         log: this.deps.log,
         upstream: this.deps.upstream,
+        jumpDispatcher: this.deps.jumpDispatcher,
         plugin: { paseoHostSelection: this.deps.paseoHostSelection },
         paseoRunner: this.deps.paseoRunner,
         claudeModels: this.deps.claudeModels,

@@ -18,6 +18,7 @@ import { CenterRuntime } from './center-runtime.ts';
 import { CollectorManager } from './collector-manager.ts';
 import { agentReads } from './collector/sdk.ts';
 import { pluginPaths } from './config.ts';
+import { createContextJumpBridge, createContextLifecycleHandlers } from './context-hooks.ts';
 import { listPaseoClaudeModels, listPaseoModels, registerModelHandlers } from './models.ts';
 import { OnboardingStore } from './onboarding.ts';
 import { createLocalPaseoToolsController } from './paseo-tools.ts';
@@ -105,12 +106,14 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   );
 
   const collectorHandlers = collectors.createRemoteCollectorHandlers(() => runtime.currentLocalCenter());
+  const contextJumpBridge = createContextJumpBridge();
 
   const runtime = new CenterRuntime({
     paths: cfg,
     webDir: checkoutWebDir(cfg.daemonHome),
     log,
     upstream,
+    jumpDispatcher: contextJumpBridge.dispatcher,
     paseoHostSelection: () => collectors.hostSelection(),
     paseoRunner: analysis.run,
     claudeModels: () => listPaseoClaudeModels(local),
@@ -180,6 +183,7 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     onSessionMapViewed: (sessionKey) => runtime.onSessionMapViewed(sessionKey),
     schedulerActivity: () => runtime.schedulerActivity(),
   });
+  contextJumpBridge.register(bridge.server);
 
   const paseoTools = createLocalPaseoToolsController(cfg.daemonUrl);
   registerModelHandlers(server, {
@@ -190,10 +194,15 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
   });
 
   const stewardGuard = createStewardPermissionGuard(cfg.stateRoot);
+  const contextHooks = createContextLifecycleHandlers({
+    serverId: cfg.daemonServerId,
+    currentDb: () => runtime.currentDb(),
+  });
   const removeStewardHook = server.addHook('agent.open.before', async ({ request }) =>
     analysis.open(request) ?? openSteward(request, () => runtime.stewardReadContext(), (agentId) => stewardGuard.track(agentId)),
   );
   const removeStewardPermissionHook = server.addHook('agent.permission.before', async ({ agent, request }, { paseo }) => {
+    contextHooks.onPermissionBefore({ agent, request });
     try {
       await stewardGuard.handlePermission({ agent, request }, (agentId, options) =>
         paseo.agents.ref(agentId).respondToPermission(options),
@@ -201,6 +210,12 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     } catch (error) {
       console.warn('Could not respond to Steward permission request', agent.id, request.id, String(error));
     }
+  });
+  const removeContextTurnAfterHook = server.addHook('agent.turn.after', async (payload) => {
+    contextHooks.onTurnAfter(payload);
+  });
+  const removeContextPermAfterHook = server.addHook('agent.permission.after', async (payload) => {
+    contextHooks.onPermissionAfter(payload);
   });
   const removeStewardArchiveHook = server.addHook('agent.archive.after', async ({ agent }) => {
     stewardGuard.forget(agent.id);
@@ -253,6 +268,8 @@ export default function contribute(server: Pick<PluginServerContext, 'registerSe
     removeStewardPermissionHook();
     removeStewardArchiveHook();
     removeStewardCloseHook();
+    removeContextTurnAfterHook();
+    removeContextPermAfterHook();
     await unsubscribe();
     try {
       await collectors.stop();

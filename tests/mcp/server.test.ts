@@ -96,9 +96,10 @@ test('the mcp token is not accepted on the write routes or on ingest', async () 
   expect(ingest.status).toBe(401);
 });
 
-test('a client lists exactly the read tools and pm_report', async () => {
+test('a client lists exactly the read tools, ctx_* progressive tools, and pm_report', async () => {
   const names = (await client.listTools()).tools.map((tool) => tool.name).sort();
   expect(names).toEqual([
+    'ctx_jump', 'ctx_map', 'ctx_overview', 'ctx_resolve', 'ctx_search', 'ctx_slice',
     'pm_board', 'pm_briefing', 'pm_get_brief', 'pm_get_project', 'pm_get_session', 'pm_get_source', 'pm_get_turn', 'pm_home', 'pm_list_projects',
     'pm_list_sessions', 'pm_module', 'pm_overview', 'pm_read_raw', 'pm_report', 'pm_search', 'pm_timeline',
   ]);

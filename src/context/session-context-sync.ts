@@ -2,8 +2,9 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 
-import { assignShortIds, shortIdSource } from '../shared/session-key.ts';
-import { appendContextEvent } from './events.ts';
+import { mergeTarget } from '../server/sessions-repo.ts';
+import { assignShortIds, paseoPendingKey, shortIdSource } from '../shared/session-key.ts';
+import { appendContextEvent, type ContextEventRecord } from './events.ts';
 import { deleteContextSearchDocsByPrefix, upsertContextSearchDoc } from './search-index.ts';
 import { sessionUri } from './uri.ts';
 
@@ -303,4 +304,109 @@ export function syncSessionChaptersContext(
       body: [title, headerBody].filter(Boolean).join('\n'),
     });
   }
+}
+
+export type AgentHookContextEventInput = {
+  kind: 'context.turn.completed' | 'context.agent.attention';
+  serverId: string;
+  machine: string;
+  agentId: string;
+  cwd?: string | null;
+  turnId?: string | null;
+  outcome?: string;
+  state?: 'pending' | 'resolved';
+  requestKind?: string | null;
+  ts: string;
+};
+
+function matchRepoByCwd(db: DatabaseSync, cwd: string | null | undefined): string | null {
+  if (!cwd) return null;
+  const normalizedCwd = canonicalPath(cwd);
+  const repos = db
+    .prepare('SELECT repo_id, root_path FROM context_repos ORDER BY length(root_path) DESC')
+    .all() as Array<{ repo_id: string; root_path: string }>;
+  for (const repo of repos) {
+    const root = canonicalPath(repo.root_path);
+    if (normalizedCwd === root || normalizedCwd.startsWith(`${root}/`)) {
+      return repo.repo_id;
+    }
+  }
+  return null;
+}
+
+/**
+ * Records an immediate Paseo lifecycle hook event (`agent.turn.after`, `agent.permission.before`,
+ * `agent.permission.after`) into `context_events`, resolving its session URI and repo scope even before
+ * the collector's next snapshot/batch finishes.
+ */
+export function recordAgentHookContextEvent(
+  db: DatabaseSync,
+  input: AgentHookContextEventInput,
+): ContextEventRecord {
+  const obs = db
+    .prepare(
+      `SELECT o.session_key, o.cwd
+       FROM session_sources o
+       JOIN ingest_sources s USING(source_id)
+       WHERE s.kind = 'paseo' AND s.server_id = ? AND o.external_id = ?
+       ORDER BY o.last_seen DESC LIMIT 1`,
+    )
+    .get(input.serverId, input.agentId) as { session_key: string; cwd: string | null } | undefined;
+
+  const sessionKey = obs ? mergeTarget(db, obs.session_key) : paseoPendingKey(input.serverId, input.agentId);
+  const shortId = resolveSessionShortId(db, sessionKey);
+  const sUri = sessionUri(shortId);
+  const repoId = (obs ? resolveSessionRepoId(db, sessionKey).repoId : null) ?? matchRepoByCwd(db, input.cwd ?? obs?.cwd);
+
+  if (input.kind === 'context.turn.completed') {
+    let turnNum: number | null = null;
+    if (obs) {
+      const turnRow = input.turnId
+        ? (db
+            .prepare('SELECT n FROM turns WHERE session_key = ? AND turn_id = ? ORDER BY n DESC LIMIT 1')
+            .get(sessionKey, input.turnId) as { n: number } | undefined)
+        : undefined;
+      const latestTurn = turnRow
+        ?? (db.prepare('SELECT n FROM turns WHERE session_key = ? ORDER BY n DESC LIMIT 1').get(sessionKey) as { n: number } | undefined);
+      if (latestTurn) turnNum = Number(latestTurn.n);
+    }
+
+    const uri = turnNum !== null ? sessionUri(shortId, { turn: turnNum }) : sUri;
+    return appendContextEvent(db, {
+      kind: 'context.turn.completed',
+      uri,
+      scopeRepo: repoId,
+      scopeSession: sUri,
+      ts: input.ts,
+      payload: {
+        session_uri: sUri,
+        host: input.machine,
+        server_id: input.serverId,
+        agent_id: input.agentId,
+        repo_id: repoId,
+        ...(turnNum !== null ? { turn: turnNum } : {}),
+        ...(input.turnId ? { turn_id: input.turnId } : {}),
+        outcome: input.outcome ?? 'completed',
+        source: 'paseo_hook',
+      },
+    });
+  }
+
+  return appendContextEvent(db, {
+    kind: 'context.agent.attention',
+    uri: sUri,
+    scopeRepo: repoId,
+    scopeSession: sUri,
+    ts: input.ts,
+    payload: {
+      session_uri: sUri,
+      host: input.machine,
+      server_id: input.serverId,
+      agent_id: input.agentId,
+      repo_id: repoId,
+      state: input.state ?? 'pending',
+      kind: input.requestKind ?? 'permission',
+      source: 'paseo_hook',
+    },
+  });
 }

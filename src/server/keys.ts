@@ -128,6 +128,7 @@ export function requireScope(
 
 export const isAdmin = (s: Scope) => s.kind === 'admin';
 export const isMcp = (s: Scope) => s.kind === 'mcp';
+export const isContextReader = (s: Scope) => s.kind === 'mcp' || s.kind === 'admin';
 
 // ---- management --------------------------------------------------------------------------------------------------
 

@@ -6,9 +6,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
+import type { CtxJumpDispatcher } from '../context/v2-read.ts';
 import type { DomainDeps } from '../domain/types.ts';
 import { isMcp, requireScope } from '../server/keys.ts';
 import type { ServerConfig } from '../server/config.ts';
+import { ctxTools } from './ctx-tools.ts';
 import { readTools } from './read-tools.ts';
 
 /** Largest request body `/mcp` takes, like the project API's. */
@@ -27,7 +29,15 @@ const VERSION = manifest.version;
  * session and nothing for the server to push, so GET (the event stream) and DELETE (session end) answer 405, which
  * clients take as "no stream here".
  */
-export function mountMcp(app: Hono, db: DatabaseSync, config: ServerConfig, deps: DomainDeps, upstream?: Upstream, toolUsage?: () => ToolUsage | undefined): void {
+export function mountMcp(
+  app: Hono,
+  db: DatabaseSync,
+  config: ServerConfig,
+  deps: DomainDeps,
+  upstream?: Upstream,
+  toolUsage?: () => ToolUsage | undefined,
+  jumpDispatcher?: CtxJumpDispatcher,
+): void {
   const startedAt = deps.now();
   const limitBody = bodyLimit({
     maxSize: MAX_BODY_BYTES,
@@ -40,7 +50,11 @@ export function mountMcp(app: Hono, db: DatabaseSync, config: ServerConfig, deps
       return c.json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null }, 405);
     }
     const server = new McpServer({ name: 'agent-pm', version: VERSION });
-    for (const tool of readTools(db, deps, c.get('keyPrincipal').id, { config, startedAt, upstream, toolUsage })) {
+    const tools = [
+      ...readTools(db, deps, c.get('keyPrincipal').id, { config, startedAt, upstream, toolUsage }),
+      ...ctxTools(db, deps, { upstream, jumpDispatcher }),
+    ];
+    for (const tool of tools) {
       server.registerTool(tool.name, { description: tool.description, inputSchema: tool.input }, async (args) => {
         const out = await tool.handler(args);
         return { content: [{ type: 'text', text: out.text }], isError: out.isError };

@@ -178,6 +178,8 @@ const WRITE_ROUTES: Array<[method: string, pattern: string, body?: unknown]> = [
   ['POST', '/merge-previews/:id/apply', {}],
   // Not a project write, but it starts model calls, so it takes the user token too (see http.test.ts).
   ['POST', '/sync'],
+  // Layer 1 Context Engine jump route: triggers UI navigation without mutating DB, takes mcp or admin token.
+  ['POST', '/api/v2/context/jump', { uri: 'ctx://session/1' }],
   // Keys and settings (admin-routes.test.ts): admin keys only.
   ['POST', '/admin/keys', { name: 'x', scope: 'mcp' }],
   ['DELETE', '/admin/keys/:id'],

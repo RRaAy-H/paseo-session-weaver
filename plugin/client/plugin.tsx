@@ -1,11 +1,12 @@
-import type { PluginClientContext } from '@getpaseo/plugin/client';
+import { openExternalUrl, type PluginClientContext } from '@getpaseo/plugin/client';
+import { contextJumpEvent } from '../shared/base.ts';
 import { onboardingAct } from '../shared/onboarding.ts';
 import { centerStatus } from '../shared/settings.ts';
 import { SESSION_WEAVER_ICON } from './brand.ts';
 import { SettingsScreen } from './settings-screen.tsx';
 import { createSettings } from './settings-screens.ts';
 import { StewardHost } from './steward.tsx';
-import { SCREENS } from './base/address.ts';
+import { recordRoute, SCREENS } from './base/address.ts';
 import { BaseSurface } from './base/data.ts';
 import { HomeSidebarRow } from './base/home.tsx';
 import { registerBaseScreens } from './base/index.tsx';
@@ -30,7 +31,31 @@ export default function contribute(client: PluginClientContext) {
     openScreen: client.openScreen,
     openSettings: (id: string) => settings.open(id),
   };
+  const jumpSub = typeof client.subscribe === 'function'
+    ? client.subscribe(contextJumpEvent, {}, (event) => {
+        if (event.target.type === 'paseo_agent_turn') {
+          if (event.target.agent_id && typeof client.composers === 'function') {
+            const composer = client.composers({ agentId: event.target.agent_id })[0];
+            if (composer) {
+              composer.focus();
+              if (event.target.workspace_id && typeof client.openPanel === 'function') {
+                client.openPanel('session-map', { workspaceId: event.target.workspace_id, agentId: event.target.agent_id });
+              }
+              return;
+            }
+          }
+          const route = recordRoute(event.target.legacy_address);
+          if (route) client.openScreen(route);
+          return;
+        }
+        const fileUrl = event.target.file_url;
+        if (fileUrl) {
+          void openExternalUrl(fileUrl).catch(() => undefined);
+        }
+      })
+    : null;
   const registrations = [
+    ...(jumpSub ? [() => jumpSub.close()] : []),
     ...registerBaseScreens({ ...client, openSettings: links.openSettings }),
     settings.remove,
     client.addCommandCenterItem({

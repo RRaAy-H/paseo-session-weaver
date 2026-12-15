@@ -2,6 +2,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { ZodType } from 'zod';
+import { z } from 'zod';
+import { latestContextCursor } from '../context/events.ts';
+import { recordAgentHookContextEvent } from '../context/session-context-sync.ts';
 import { BatchV2, LeaseRelease, LeaseRequest, MAX_V2_BODY_BYTES, SnapshotV2 } from '../shared/ingest-v2.ts';
 import type { V2Error } from '../shared/ingest-v2.ts';
 import { principalOf } from './keys.ts';
@@ -49,6 +52,24 @@ function refused(c: Context, err: unknown): Response {
   if (err instanceof IngestError) return c.json(errorBody(err.code, err.message, err.checkpoint), err.status);
   throw err;
 }
+
+const RemoteContextHookEvents = z.object({
+  source_id: z.string().min(1),
+  events: z
+    .array(
+      z.object({
+        kind: z.enum(['context.turn.completed', 'context.agent.attention']),
+        agent_id: z.string().min(1).max(200),
+        cwd: z.string().max(1000).optional(),
+        turn_id: z.string().max(200).nullable().optional(),
+        outcome: z.string().max(100).optional(),
+        state: z.enum(['pending', 'resolved']).optional(),
+        request_kind: z.string().max(100).optional(),
+      }),
+    )
+    .min(1)
+    .max(50),
+});
 
 export function mountIngestV2(app: Hono, db: DatabaseSync, config: ServerConfig, clock: () => Date, afterBatch?: () => void): void {
   const limit = bodyLimit({
@@ -110,5 +131,30 @@ export function mountIngestV2(app: Hono, db: DatabaseSync, config: ServerConfig,
     } catch (err) {
       return refused(c, err);
     }
+  });
+
+  // Allows remote Paseo plugin nodes in Client Mode to push low-latency lifecycle hook events
+  // (`agent.turn.after`, `agent.permission.before/after`) directly into the Center's `context_events` stream.
+  app.post('/ingest/v2/context-events', limit, async (c) => {
+    const src = authenticateSource(c, db, config, clock);
+    if (src instanceof Response) return src;
+    const read = await readBody(c, src, RemoteContextHookEvents);
+    if (read instanceof Response) return read;
+    const nowIso = clock().toISOString();
+    for (const ev of read.body.events) {
+      recordAgentHookContextEvent(db, {
+        kind: ev.kind,
+        serverId: src.serverId,
+        machine: src.machine,
+        agentId: ev.agent_id,
+        cwd: ev.cwd,
+        turnId: ev.turn_id,
+        outcome: ev.outcome,
+        state: ev.state,
+        requestKind: ev.request_kind,
+        ts: nowIso,
+      });
+    }
+    return c.json({ ok: true, accepted: read.body.events.length, cursor: latestContextCursor(db) });
   });
 }

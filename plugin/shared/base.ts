@@ -405,3 +405,49 @@ export const baseChanges = defineSubscription({
   input: empty,
   event: z.union([z.literal('ready'), z.object({ home: z.boolean(), projects: texts, sessions: texts })]),
 });
+
+/** Live navigation event dispatched to connected Paseo UI clients when `ctx_jump` / `POST /api/v2/context/jump` is invoked. */
+export const contextJumpEvent = defineSubscription({
+  name: 'context.jump',
+  input: empty,
+  event: z.object({
+    uri: text,
+    kind: z.enum(['session', 'git', 'file']),
+    target: z.union([
+      z.object({
+        type: z.literal('paseo_agent_turn'),
+        server_id: optionalText,
+        agent_id: optionalText,
+        workspace_id: optionalText,
+        session_uri: text,
+        legacy_address: text,
+        turn: z.int().optional(),
+        item: z.int().optional(),
+        chapter: z.int().optional(),
+        match_texts: texts,
+      }),
+      z.object({
+        type: z.literal('workspace_file'),
+        host_id: text,
+        repo_id: text,
+        root_path: text,
+        rel_path: text,
+        abs_path: text,
+        file_url: text,
+        lines: z.object({ start: z.int(), end: z.int() }).optional(),
+      }),
+      z.object({
+        type: z.literal('git_commit'),
+        host_id: text,
+        repo_id: text,
+        root_path: text,
+        sha: optionalText,
+        rel_path: text.optional(),
+        abs_path: text.optional(),
+        file_url: text.optional(),
+        lines: z.object({ start: z.int(), end: z.int() }).optional(),
+        subject: optionalText,
+      }),
+    ]),
+  }),
+});

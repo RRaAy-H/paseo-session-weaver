@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { ReminderSnooze } from '../shared/board-writes.ts';
 import type { ZodType } from 'zod';
 import type { ToolUsage } from './tool-storage.ts';
+import type { CtxJumpDispatcher } from '../context/v2-read.ts';
 import { explicitTurn, type Upstream } from '../context/upstream.ts';
 import { getActivity, MAX_ACTIVITY_DAYS } from '../domain/activity.ts';
 import { listReminders, snoozeReminder } from '../domain/reminders.ts';
@@ -20,6 +21,7 @@ import type { Scheduler } from '../understand/scheduler.ts';
 import { disabledStatus } from '../understand/status.ts';
 import type { ServerConfig } from './config.ts';
 import { mountAuthRoutes } from './auth-routes.ts';
+import { mountContextV2 } from './context-v2.ts';
 import { sourceCoverage, type SourceConfig } from './coverage.ts';
 import { mountAdminRoutes } from './admin-routes.ts';
 import { mountDomainRoutes, userAuth } from './domain-routes.ts';
@@ -123,7 +125,8 @@ export function createApp(
   mountDomainRoutes(app, db, config, deps, () => scheduler?.requestProjectReview?.());
   mountMergeRoutes(app, opts.previews ?? createMergePreviews(db, deps, opts.mergeLlm ?? null), requireUser, () => scheduler?.requestProjectReview?.());
   mountAdminRoutes(app, db, config, deps, opts.settings ?? new Settings(db, config, null, clock));
-  mountMcp(app, db, config, deps, opts.upstream, opts.toolUsage);
+  mountContextV2(app, db, config, clock, { upstream: opts.upstream, jumpDispatcher: opts.jumpDispatcher });
+  mountMcp(app, db, config, deps, opts.upstream, opts.toolUsage, opts.jumpDispatcher);
   opts.mountExtra?.(app, requireUser);
   mountWeb(app, opts.webDir ?? null);
 
@@ -143,7 +146,7 @@ export function requestSync(scheduler: Pick<Scheduler, 'requestSync'> | null): {
  * `settings`: the run-time settings (models, provider credential); without one, secrets cannot be set from the UI.
  * `mergeLlm`: the model that drafts merge previews; without one, previews answer `understanding_disabled`.
  */
-export type AppOptions = { previews?: ReturnType<typeof createMergePreviews>; plugin?: Pick<Required<SourceConfig>, 'paseoHostSelection'>; afterBatch?: () => void; toolUsage?: () => ToolUsage | undefined; upstream?: Upstream; scheduler?: Pick<Scheduler, 'status' | 'requestSync' | 'requestProjectReview'> | null; webDir?: string | null; settings?: Settings; mergeLlm?: MergeLlm | null; mountExtra?: (app: Hono, requireUser: MiddlewareHandler) => void };
+export type AppOptions = { previews?: ReturnType<typeof createMergePreviews>; plugin?: Pick<Required<SourceConfig>, 'paseoHostSelection'>; afterBatch?: () => void; toolUsage?: () => ToolUsage | undefined; upstream?: Upstream; jumpDispatcher?: CtxJumpDispatcher; scheduler?: Pick<Scheduler, 'status' | 'requestSync' | 'requestProjectReview'> | null; webDir?: string | null; settings?: Settings; mergeLlm?: MergeLlm | null; mountExtra?: (app: Hono, requireUser: MiddlewareHandler) => void };
 
 function mountHerdrIngest(app: Hono, db: DatabaseSync, config: ServerConfig, clock: () => Date): void {
   app.post('/ingest/snapshot', async (c) => {

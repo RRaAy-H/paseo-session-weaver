@@ -39,6 +39,7 @@ export type CenterOptions = {
   fetchImpl?: typeof fetch;
   plugin?: AppOptions['plugin'];
   upstream?: AppOptions['upstream'];
+  jumpDispatcher?: AppOptions['jumpDispatcher'];
   toolUsage?: AppOptions['toolUsage'];
   afterBatch?: () => void;
   openDatabase?: typeof openDb;
@@ -90,7 +91,7 @@ function readTokenFile(path: string): string {
   return token;
 }
 
-export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, directRunner, claudeModels, paseoModels, fetchImpl, plugin, upstream, toolUsage, afterBatch, openDatabase = openDb, mountExtra, tls, contextIndexing }: CenterOptions): Promise<RunningCenter> {
+export async function startCenter({ config, configDir, webDir, log, runner, paseoRunner, directRunner, claudeModels, paseoModels, fetchImpl, plugin, upstream, jumpDispatcher, toolUsage, afterBatch, openDatabase = openDb, mountExtra, tls, contextIndexing }: CenterOptions): Promise<RunningCenter> {
   const understanding = understandingSettings(config);
   let guard: DatabaseSync | undefined;
   let db: DatabaseSync | undefined;
@@ -157,7 +158,7 @@ export async function startCenter({ config, configDir, webDir, log, runner, pase
       }
     }
     const previews = createMergePreviews(database, defaultDeps(), mergeLlm);
-    const app = createApp(database, config, undefined, undefined, { scheduler, webDir, settings, previews, plugin, upstream, toolUsage, afterBatch, mountExtra });
+    const app = createApp(database, config, undefined, undefined, { scheduler, webDir, settings, previews, plugin, upstream, jumpDispatcher, toolUsage, afterBatch, mountExtra });
     const status = () => scheduler?.status() ?? disabledStatus();
     const feed = new ChangeFeed(database, { status, boardStatus: plugin ? () => [plugin.paseoHostSelection(), toolUsage?.()] : undefined });
     const protocol: 'http' | 'https' = tls ? 'https' : 'http';
