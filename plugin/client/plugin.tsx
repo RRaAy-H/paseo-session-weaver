@@ -55,7 +55,7 @@ export default function contribute(client: PluginClientContext) {
       })
     : null;
   const registrations = [
-    ...(jumpSub ? [() => jumpSub.close()] : []),
+    ...(jumpSub ? [() => jumpSub.release()] : []),
     ...registerBaseScreens({ ...client, openSettings: links.openSettings }),
     settings.remove,
     client.addCommandCenterItem({
